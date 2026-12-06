@@ -159,11 +159,11 @@ fn map_locale_to_tray_language(_locale: &str) -> &'static str {
 impl TrayTexts {
     pub fn from_language(_language: &str) -> Self {
         Self {
-            show_main: "打开 CC Switch",
-            open_website: "打开官方网站",
+            show_main: "打开 CC Switch Mine",
+            open_website: "打开项目主页",
             lightweight_mode: "轻量模式",
-            quit: "退出 CC Switch",
-            quit_stops_routing: "退出 CC Switch（路由服务会停止）",
+            quit: "退出 CC Switch Mine",
+            quit_stops_routing: "退出 CC Switch Mine（路由服务会停止）",
             install_update: "重启并更新到 v{version}",
             header_direct: "直连",
             header_route: "路由",
@@ -183,8 +183,8 @@ impl TrayTexts {
             problem_service_down: "路由服务没在运行（端口 {port}）",
             problem_attach_failed: "{app}：上次的{mode}没能接上，已回到直连",
             problem_switch_failed: "{app} 没切换成功：{reason}",
-            problem_more: "还有 {count} 个问题，打开 CC Switch 查看",
-            tooltip_problem: "CC Switch · 需要处理：{problem}",
+            problem_more: "还有 {count} 个问题，打开 CC Switch Mine 查看",
+            tooltip_problem: "CC Switch Mine · 需要处理：{problem}",
             feedback_switched: "{app} 已切换到 {name}，重启 {app} 后生效",
             feedback_stack_default: "{app} 的默认供应商改为 {name}，重启 {app} 后生效",
             feedback_added: "已把 {name} 添加到 {app}",
@@ -3211,8 +3211,8 @@ pub fn handle_tray_menu_event(app: &tauri::AppHandle, event_id: &str) {
             });
         }
         "open_website" => {
-            if let Err(e) = crate::host_open::open_url(app, "https://ccswitch.io") {
-                log::error!("打开官方网站失败: {e}");
+            if let Err(e) = crate::host_open::open_url(app, "https://github.com/dooooraemon/cc-switch-mine") {
+                log::error!("打开项目主页失败: {e}");
             }
         }
         "lightweight_mode" => {

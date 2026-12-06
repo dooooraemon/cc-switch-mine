@@ -4,7 +4,6 @@ import {
   Download,
   ExternalLink,
   Github,
-  Globe,
   GraduationCap,
   Info,
   Loader2,
@@ -352,24 +351,13 @@ export function AboutSection({
       )}
 
       <div className="flex flex-wrap items-center gap-2 px-5 py-4">
-        {starPromptDismissed && (
-          <Button
-            type="button"
-            variant="neutral"
-            size="compact"
-            onClick={handleOpenGithub}
-          >
-            <Github className="h-3.5 w-3.5" />
-            {t("settings.github")}
-          </Button>
-        )}
         <Button
           type="button"
           variant="neutral"
           size="compact"
-          onClick={() => settingsApi.openExternal("https://ccswitch.io")}
+          onClick={handleOpenGithub}
         >
-          <Globe className="h-3.5 w-3.5" />
+          <Github className="h-3.5 w-3.5" />
           {t("settings.officialWebsite")}
         </Button>
         <Button
@@ -403,7 +391,7 @@ export function AboutSection({
         </Button>
       </div>
 
-      {/* 下载与更新都走 ccswitch.io，用户不再经过仓库页，邀 Star 单独占一行；按钮即 GitHub 入口。
+      {/* 邀 Star 单独占一行；按钮即 GitHub 仓库入口。
           关掉后链接行补回 GitHub 按钮 */}
       {!starPromptDismissed && (
         <div className="flex flex-wrap items-center gap-x-4 gap-y-3 bg-action-soft py-3.5 ps-5 pe-3">

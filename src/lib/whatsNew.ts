@@ -86,11 +86,13 @@ export function resolveWhatsNewLanguage(_language: string): WhatsNewLanguage {
   return "zh";
 }
 
-/** 官网更新日志（固定中文页面）。 */
+/** 项目 GitHub Releases 更新日志地址。 */
 export function changelogUrl(
   _language: WhatsNewLanguage,
   version?: string,
 ): string {
-  const base = "https://ccswitch.io/zh/changelog";
-  return version ? `${base}/${version}` : base;
+  const base = "https://github.com/dooooraemon/cc-switch-mine/releases";
+  if (!version) return base;
+  const tag = version.startsWith("v") ? version : `v${version}`;
+  return `${base}/tag/${tag}`;
 }

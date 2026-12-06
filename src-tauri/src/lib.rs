@@ -1960,7 +1960,7 @@ fn show_migration_error_dialog(app: &tauri::AppHandle, error: &str) -> bool {
     let message = format!(
         "从旧版本迁移配置时发生错误：\n\n{error}\n\n\
         您的数据尚未丢失，旧配置文件仍然保留。\n\
-        建议回退到旧版本 CC Switch 以保护数据。\n\n\
+        建议回退到旧版本 CC Switch Mine 以保护数据。\n\n\
         点击「重试」重新尝试迁移\n\
         点击「退出」关闭程序（可回退版本后重新打开）"
     );

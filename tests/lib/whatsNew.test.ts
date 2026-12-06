@@ -89,8 +89,8 @@ describe("language and links", () => {
 
   it("links to the Chinese website changelog", () => {
     expect(changelogUrl("zh", "4.0.2")).toBe(
-      "https://ccswitch.io/zh/changelog/4.0.2",
+      "https://github.com/dooooraemon/cc-switch-mine/releases/tag/v4.0.2",
     );
-    expect(changelogUrl("zh")).toBe("https://ccswitch.io/zh/changelog");
+    expect(changelogUrl("zh")).toBe("https://github.com/dooooraemon/cc-switch-mine/releases");
   });
 });
