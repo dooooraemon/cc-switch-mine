@@ -89,11 +89,9 @@ mod tests {
         // lookup found the provider under the right app.
         for app in [
             AppType::Claude,
-            AppType::Kimi,
-            AppType::Omp,
+            AppType::Codex,
+            AppType::Agy,
             AppType::Copilot,
-            AppType::WorkBuddy,
-            AppType::Codebuddy,
         ] {
             let mut provider = Provider::with_id(
                 format!("official-{app}"),
@@ -139,11 +137,9 @@ mod tests {
             ("claude", "official-claude"),
             ("Claude", "official-claude"),
             (" CLAUDE ", "official-claude"),
-            ("kimi-code", "official-kimi"),
-            ("oh-my-pi", "official-omp"),
+            ("codex", "official-codex"),
+            ("agy", "official-agy"),
             ("github-copilot", "official-copilot"),
-            ("work_buddy", "official-workbuddy"),
-            ("codebuddy-code", "official-codebuddy"),
         ] {
             assert_eq!(check(app_type, provider_id), official, "{app_type}");
         }

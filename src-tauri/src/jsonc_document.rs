@@ -18,6 +18,7 @@ pub(crate) struct JsoncDocument {
 }
 
 impl JsoncDocument {
+    #[cfg(test)]
     pub(crate) fn parse(source: &str) -> Result<Self, AppError> {
         Self::parse_root(source, false)
     }
@@ -73,28 +74,6 @@ impl JsoncDocument {
             }
         }
         Ok(())
-    }
-
-    pub(crate) fn original_source(&self) -> &str {
-        &self.original_source
-    }
-
-    pub(crate) fn root_key_count(&self, name: &str) -> Result<usize, AppError> {
-        let RtJSONValue::JSONObject {
-            key_value_pairs, ..
-        } = &self.text.value
-        else {
-            return Err(AppError::Config(
-                "JSONC config root must be a JSON object".into(),
-            ));
-        };
-        let mut count = 0;
-        for pair in key_value_pairs {
-            if json5_key_name(&pair.key)? == name {
-                count += 1;
-            }
-        }
-        Ok(count)
     }
 
     pub(crate) fn apply(&mut self, desired: &Value) -> Result<bool, AppError> {

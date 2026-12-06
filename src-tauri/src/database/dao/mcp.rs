@@ -10,7 +10,7 @@ use indexmap::IndexMap;
 use rusqlite::{params, OptionalExtension, Row};
 
 const MCP_SERVER_SELECT: &str =
-    "SELECT id, name, server_config, description, homepage, docs, tags, enabled_claude, enabled_codex, enabled_gemini, enabled_grokbuild, enabled_opencode, enabled_hermes, enabled_mcode, enabled_pi, enabled_agy, enabled_kimi, enabled_omp, enabled_dsh, enabled_copilot, enabled_workbuddy, enabled_codebuddy, enabled_zcode, enabled_qoder FROM mcp_servers";
+    "SELECT id, name, server_config, description, homepage, docs, tags, enabled_claude, enabled_codex, enabled_agy, enabled_copilot FROM mcp_servers";
 
 fn row_to_mcp_server(row: &Row<'_>) -> rusqlite::Result<(String, McpServer)> {
     let id: String = row.get(0)?;
@@ -20,10 +20,8 @@ fn row_to_mcp_server(row: &Row<'_>) -> rusqlite::Result<(String, McpServer)> {
     let docs: Option<String> = row.get(5)?;
     let enabled_claude: bool = row.get(7)?;
     let enabled_codex: bool = row.get(8)?;
-    let enabled_gemini: bool = row.get(9)?;
-    let enabled_grokbuild: bool = row.get(10)?;
-    let enabled_opencode: bool = row.get(11)?;
-    let enabled_hermes: bool = row.get(12)?;
+    let enabled_agy: bool = row.get(9)?;
+    let enabled_copilot: bool = row.get(10)?;
 
     let entry = format!("MCP 服务器 {id}");
     let server = super::json_column(row, 2, &entry)?;
@@ -38,21 +36,8 @@ fn row_to_mcp_server(row: &Row<'_>) -> rusqlite::Result<(String, McpServer)> {
             apps: McpApps {
                 claude: enabled_claude,
                 codex: enabled_codex,
-                gemini: enabled_gemini,
-                grokbuild: enabled_grokbuild,
-                opencode: enabled_opencode,
-                hermes: enabled_hermes,
-                mcode: row.get(13)?,
-                pi: row.get(14)?,
-                agy: row.get(15)?,
-                kimi: row.get(16)?,
-                omp: row.get(17)?,
-                dsh: row.get(18)?,
-                copilot: row.get(19)?,
-                workbuddy: row.get(20)?,
-                codebuddy: row.get(21)?,
-                zcode: row.get(22)?,
-                qoder: row.get(23)?,
+                agy: enabled_agy,
+                copilot: enabled_copilot,
             },
             description,
             homepage,
@@ -62,27 +47,14 @@ fn row_to_mcp_server(row: &Row<'_>) -> rusqlite::Result<(String, McpServer)> {
     ))
 }
 
-/// 应用对应的 `enabled_*` 列；Claude Desktop、OpenClaw 在库里没有 MCP 标志。
+/// 应用对应的 `enabled_*` 列；Claude Desktop 在库里没有 MCP 标志。
 fn mcp_flag_column(app: &AppType) -> Option<&'static str> {
     match app {
         AppType::Claude => Some("enabled_claude"),
         AppType::Codex => Some("enabled_codex"),
-        AppType::Gemini => Some("enabled_gemini"),
-        AppType::GrokBuild => Some("enabled_grokbuild"),
-        AppType::OpenCode => Some("enabled_opencode"),
-        AppType::Hermes => Some("enabled_hermes"),
-        AppType::Mcode => Some("enabled_mcode"),
-        AppType::Kimi => Some("enabled_kimi"),
-        AppType::Dsh => Some("enabled_dsh"),
         AppType::Copilot => Some("enabled_copilot"),
-        AppType::WorkBuddy => Some("enabled_workbuddy"),
-        AppType::Pi => Some("enabled_pi"),
-        AppType::Omp => Some("enabled_omp"),
         AppType::Agy => Some("enabled_agy"),
-        AppType::Codebuddy => Some("enabled_codebuddy"),
-        AppType::ZCode => Some("enabled_zcode"),
-        AppType::Qoder => Some("enabled_qoder"),
-        AppType::ClaudeDesktop | AppType::OpenClaw => None,
+        AppType::ClaudeDesktop => None,
     }
 }
 
@@ -196,8 +168,8 @@ impl Database {
         conn.execute(
             "INSERT OR REPLACE INTO mcp_servers (
                 id, name, server_config, description, homepage, docs, tags,
-                enabled_claude, enabled_codex, enabled_gemini, enabled_grokbuild, enabled_opencode, enabled_hermes, enabled_mcode, enabled_pi, enabled_agy, enabled_kimi, enabled_omp, enabled_dsh, enabled_copilot, enabled_workbuddy, enabled_codebuddy, enabled_zcode, enabled_qoder
-            ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?18, ?19, ?20, ?21, ?22, ?23, ?24)",
+                enabled_claude, enabled_codex, enabled_agy, enabled_copilot
+            ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11)",
             params![
                 server.id,
                 server.name,
@@ -211,21 +183,8 @@ impl Database {
                     .map_err(|e| AppError::Database(format!("Failed to serialize tags: {e}")))?,
                 server.apps.claude,
                 server.apps.codex,
-                server.apps.gemini,
-                server.apps.grokbuild,
-                server.apps.opencode,
-                server.apps.hermes,
-                server.apps.mcode,
-                server.apps.pi,
                 server.apps.agy,
-                server.apps.kimi,
-                server.apps.omp,
-                server.apps.dsh,
                 server.apps.copilot,
-                server.apps.workbuddy,
-                server.apps.codebuddy,
-                server.apps.zcode,
-                server.apps.qoder,
             ],
         )
         .map_err(|e| AppError::Database(e.to_string()))?;
@@ -254,7 +213,7 @@ mod tests {
             name: "Shared Server".to_string(),
             server: json!({ "command": "echo", "args": ["hello"] }),
             apps: McpApps {
-                gemini: true,
+                agy: true,
                 ..McpApps::default()
             },
             description: Some("description".to_string()),
@@ -274,7 +233,7 @@ mod tests {
             .expect("enable Claude")
             .expect("server exists");
         assert!(after_claude.apps.claude);
-        assert!(after_claude.apps.gemini);
+        assert!(after_claude.apps.agy);
 
         let after_codex = db
             .update_mcp_server_app_enabled("shared-server", &AppType::Codex, true)
@@ -282,7 +241,7 @@ mod tests {
             .expect("server exists");
         assert!(after_codex.apps.claude);
         assert!(after_codex.apps.codex);
-        assert!(after_codex.apps.gemini);
+        assert!(after_codex.apps.agy);
         assert_eq!(after_codex.description.as_deref(), Some("description"));
         assert_eq!(after_codex.tags, vec!["shared"]);
 
@@ -323,7 +282,7 @@ mod tests {
             .expect("stored server");
         assert!(stored.apps.claude);
         assert!(stored.apps.codex);
-        assert!(stored.apps.gemini);
+        assert!(stored.apps.agy);
     }
 
     #[test]
@@ -344,25 +303,23 @@ mod tests {
         let original = test_server();
         db.save_mcp_server(&original).expect("seed server");
 
-        for app in [AppType::ClaudeDesktop, AppType::OpenClaw] {
-            let returned = db
-                .update_mcp_server_app_enabled("shared-server", &app, true)
-                .expect("toggle unsupported app")
-                .expect("server exists");
-            assert_eq!(returned.apps, original.apps);
-        }
+        let returned = db
+            .update_mcp_server_app_enabled("shared-server", &AppType::ClaudeDesktop, true)
+            .expect("toggle unsupported app")
+            .expect("server exists");
+        assert_eq!(returned.apps, original.apps);
     }
 
     #[test]
-    fn pi_mcp_flag_round_trips_through_the_database() {
+    fn copilot_mcp_flag_round_trips_through_the_database() {
         let db = Database::memory().expect("create memory db");
         db.save_mcp_server(&test_server()).expect("seed server");
         let returned = db
-            .update_mcp_server_app_enabled("shared-server", &AppType::Pi, true)
-            .expect("toggle pi")
+            .update_mcp_server_app_enabled("shared-server", &AppType::Copilot, true)
+            .expect("toggle copilot")
             .expect("server exists");
-        assert!(returned.apps.pi);
-        assert!(db.get_all_mcp_servers().unwrap()["shared-server"].apps.pi);
+        assert!(returned.apps.copilot);
+        assert!(db.get_all_mcp_servers().unwrap()["shared-server"].apps.copilot);
     }
 
     #[test]

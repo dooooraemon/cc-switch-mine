@@ -1,26 +1,102 @@
 use serde_json::{json, Value};
 use std::path::PathBuf;
+use std::sync::OnceLock;
 use tauri::State;
 use tauri_plugin_dialog::DialogExt;
 
-use crate::commands::sync_support::{
-    post_sync_warning_from_result, run_post_import_sync, success_payload_with_warning,
-};
 use crate::database::backup::BackupEntry;
 use crate::database::Database;
 use crate::error::AppError;
 use crate::services::provider::ProviderService;
 use crate::services::skill::skill_state_write_guard;
-use crate::services::sync_protocol::sync_mutex;
+use crate::services::{model_pricing, PromptService};
+use crate::settings;
 use crate::store::AppState;
+
+fn restore_mutex() -> &'static tokio::sync::Mutex<()> {
+    static LOCK: OnceLock<tokio::sync::Mutex<()>> = OnceLock::new();
+    LOCK.get_or_init(|| tokio::sync::Mutex::new(()))
+}
 
 async fn run_with_database_restore_lock<T, Start, Fut>(start_operation: Start) -> T
 where
     Start: FnOnce() -> Fut,
     Fut: std::future::Future<Output = T>,
 {
-    let _sync_guard = sync_mutex().lock().await;
+    let _restore_guard = restore_mutex().lock().await;
     start_operation().await
+}
+
+fn run_post_import_sync(app_state: &AppState) -> Result<(), AppError> {
+    let mut failures = Vec::new();
+
+    if let Err(error) = ProviderService::sync_current_to_live(app_state) {
+        failures.push(format!("live configuration: {error}"));
+    }
+    if let Err(error) = PromptService::sync_all_to_live(app_state) {
+        failures.push(format!("prompts: {error}"));
+    }
+    if let Err(error) = model_pricing::sync_local_model_pricing(&app_state.db) {
+        failures.push(format!("model pricing: {error}"));
+    }
+    if let Err(error) = settings::reload_settings() {
+        failures.push(format!("settings cache: {error}"));
+    }
+
+    match app_state.db.get_log_config() {
+        Ok(log_config) => log::set_max_level(log_config.to_level_filter()),
+        Err(error) => {
+            log::set_max_level(log::LevelFilter::Info);
+            failures.push(format!("runtime log level: {error}"));
+        }
+    }
+    app_state.usage_cache.invalidate_all();
+
+    if failures.is_empty() {
+        Ok(())
+    } else {
+        Err(AppError::Message(format!(
+            "部分导入后同步失败: {}",
+            failures.join("; ")
+        )))
+    }
+}
+
+fn post_sync_warning<E: std::fmt::Display>(err: E) -> String {
+    AppError::localized(
+        "sync.post_operation_sync_failed",
+        format!("后置同步状态失败: {err}"),
+        format!("Post-operation synchronization failed: {err}"),
+    )
+    .to_string()
+}
+
+fn post_sync_warning_from_result(result: Result<Result<(), AppError>, String>) -> Option<String> {
+    match result {
+        Ok(Ok(())) => None,
+        Ok(Err(err)) => Some(post_sync_warning(err)),
+        Err(err) => Some(post_sync_warning(err)),
+    }
+}
+
+fn attach_warning(mut value: Value, warning: Option<String>) -> Value {
+    if let Some(message) = warning {
+        if let Some(obj) = value.as_object_mut() {
+            obj.insert("warning".to_string(), Value::String(message));
+        }
+    }
+    value
+}
+
+fn success_payload_with_warning(backup_id: String, warning: Option<String>) -> Value {
+    attach_warning(
+        json!({
+            "success": true,
+            "message": "SQL imported successfully",
+            "backupId": backup_id
+        }),
+        warning,
+    )
 }
 
 // ─── File import/export ──────────────────────────────────────
@@ -247,15 +323,14 @@ pub async fn reveal_backup_location(handle: tauri::AppHandle, id: String) -> Res
 
 #[cfg(test)]
 mod tests {
-    use super::run_with_database_restore_lock;
-    use crate::services::sync_protocol::sync_mutex;
+    use super::{restore_mutex, run_with_database_restore_lock};
     use std::sync::atomic::{AtomicBool, Ordering};
     use std::sync::Arc;
     use std::time::Duration;
 
     #[tokio::test]
     async fn manual_restore_starts_blocking_work_after_global_lock_acquisition() {
-        let guard = sync_mutex().lock().await;
+        let guard = restore_mutex().lock().await;
         let entered = Arc::new(AtomicBool::new(false));
         let entered_in_task = Arc::clone(&entered);
         let restore = run_with_database_restore_lock(move || {

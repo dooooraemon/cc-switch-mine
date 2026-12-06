@@ -4,7 +4,7 @@ import { decodeBase64Utf8 } from "@/lib/utils/base64";
 import { isSensitiveConfigKey, maskSensitiveValue } from "@/utils/deeplinkRisk";
 
 export interface ParsedDeepLinkConfig {
-  type: "claude" | "codex" | "gemini" | "grokbuild" | "agy" | "copilot";
+  type: "claude" | "codex" | "agy" | "copilot";
   env?: Record<string, string>;
   model?: string;
   auth?: Record<string, string>;
@@ -51,15 +51,6 @@ export function parseDeepLinkConfigPreview(
 
   try {
     const decoded = decodeBase64Utf8(request.config);
-    const format = request.configFormat?.trim().toLowerCase();
-
-    if (request.app === "grokbuild" && format === "toml") {
-      return {
-        type: "grokbuild",
-        tomlConfig: sanitizeTomlForPreview(decoded),
-      };
-    }
-
     const parsed = JSON.parse(decoded) as Record<string, unknown>;
     if (request.app === "claude") {
       return {
@@ -123,22 +114,6 @@ export function parseDeepLinkConfigPreview(
         if (legacy) ids.add(legacy);
       }
       return { type: "copilot", env, model: [...ids].join(", ") || undefined };
-    }
-    if (request.app === "gemini") {
-      return {
-        type: "gemini",
-        env: parsed as Record<string, string>,
-      };
-    }
-    if (request.app === "grokbuild") {
-      const config =
-        typeof parsed.config === "string"
-          ? parsed.config
-          : stringifyToml(parsed);
-      return {
-        type: "grokbuild",
-        tomlConfig: sanitizeTomlForPreview(config),
-      };
     }
     return null;
   } catch (error) {

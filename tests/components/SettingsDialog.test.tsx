@@ -135,9 +135,6 @@ vi.mock("@/components/ui/dialog", () => ({
 vi.mock("@/components/settings/AboutSection", () => ({
   AboutSection: ({ isPortable }: any) => <div>about:{String(isPortable)}</div>,
 }));
-vi.mock("@/components/settings/WebdavSyncSection", () => ({
-  WebdavSyncSection: () => <div>webdav-sync-section</div>,
-}));
 vi.mock("@/components/settings/BackupListSection", () => ({
   BackupListSection: () => <div>backup-list-section</div>,
 }));
@@ -286,7 +283,6 @@ describe("SettingsPage", () => {
     fireEvent.click(screen.getByRole("button", { name: "common.clear" }));
     expect(importExportMock.clearSelection).toHaveBeenCalled();
 
-    expect(screen.getByText("webdav-sync-section")).toBeInTheDocument();
     expect(screen.getByText("backup-list-section")).toBeInTheDocument();
     expect(screen.getByText("log-config-panel")).toBeInTheDocument();
   });
@@ -428,12 +424,12 @@ describe("SettingsPage", () => {
     const startNavigation = () => {
       const view = renderSettingsPage({
         section: "appConfig",
-        appConfigScrollTarget: "pi",
+        appConfigScrollTarget: "agy",
       });
       const container =
         view.container.querySelector<HTMLDivElement>("#main-content")!;
       const target =
-        view.container.querySelector<HTMLElement>("#app-config-pi")!;
+        view.container.querySelector<HTMLElement>("#app-config-agy")!;
       Object.defineProperties(container, {
         clientHeight: { value: 500 },
         scrollHeight: { value: 1500 },

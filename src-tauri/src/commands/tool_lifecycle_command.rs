@@ -87,14 +87,6 @@ pub(super) fn build_tool_lifecycle_command(
 /// 先下载到 mktemp 文件再交给 bash,能让 curl 失败稳定变成整条命令失败。
 const CLAUDE_INSTALL_UNIX: &str =
     "bash -c 'tmp=$(mktemp) && curl -fsSL https://claude.ai/install.sh -o $tmp && bash $tmp; status=$?; rm -f $tmp; exit $status'";
-const OPENCODE_INSTALL_UNIX: &str =
-    "bash -c 'tmp=$(mktemp) && curl -fsSL https://opencode.ai/install -o $tmp && bash $tmp; status=$?; rm -f $tmp; exit $status'";
-pub(super) const GROK_INSTALL_UNIX: &str =
-    "bash -c 'tmp=$(mktemp) && curl -fsSL https://x.ai/cli/install.sh -o $tmp && bash $tmp; status=$?; rm -f $tmp; exit $status'";
-/// MiniMax Code 官方 installer：用 npm `--prefix` 装进 `~/.minimax-code`（`MCODE_INSTALL_DIR`
-/// 可改），系统 Node 不达标时自带隔离 Node；重跑即升级（已是最新则跳过），全程无交互提示。
-pub(super) const MCODE_INSTALL_UNIX: &str =
-    "bash -c 'tmp=$(mktemp) && curl -fsSL https://filecdn.minimax.chat/public/install.sh -o $tmp && bash $tmp; status=$?; rm -f $tmp; exit $status'";
 /// Codex 官方独立安装器（POSIX sh 脚本）。独立安装版的 `codex update` 内部跑的正是
 /// `curl ... | sh` 且没开 pipefail——实测断网时 curl 失败、sh 读到空脚本 exit 0，
 /// `codex update` 仍打印 "Update ran successfully" 并 exit 0。所以不走 `codex update`，
@@ -104,75 +96,12 @@ pub(super) const MCODE_INSTALL_UNIX: &str =
 pub(super) const CODEX_INSTALL_UNIX: &str =
     "bash -c 'tmp=$(mktemp) && curl -fsSL https://chatgpt.com/codex/install.sh -o $tmp && sh $tmp; status=$?; rm -f $tmp; exit $status'";
 
-/// Hermes 官方安装器会自带/选择合适的 Python 运行时。不要再用
-/// `python3 -m pip ... || python -m pip ...`:Hermes PyPI 包要求 Python >=3.11,
-/// 但 macOS 系统 `python3` 常是 3.9,而 pyenv 下 `python` shim 还可能不存在,会把
-/// 真正的 Python 版本问题盖成 "python command exists in these Python versions"。
-const HERMES_INSTALL_UNIX: &str =
-    "bash -c 'tmp=$(mktemp) && curl -fsSL https://raw.githubusercontent.com/NousResearch/hermes-agent/main/scripts/install.sh -o $tmp && bash $tmp; status=$?; rm -f $tmp; exit $status'";
-const HERMES_UPDATE_UNIX: &str =
-    "hermes update || bash -c 'tmp=$(mktemp) && curl -fsSL https://raw.githubusercontent.com/NousResearch/hermes-agent/main/scripts/install.sh -o $tmp && bash $tmp; status=$?; rm -f $tmp; exit $status'";
-
-// The npm distribution needs Node >=22.19. The native installer bundles its runtime.
-const KIMI_INSTALL_UNIX: &str =
-    "bash -c 'tmp=$(mktemp) && curl -fsSL https://code.kimi.com/kimi-code/install.sh -o $tmp && bash $tmp; status=$?; rm -f $tmp; exit $status'";
-#[cfg(target_os = "windows")]
-const KIMI_INSTALL_WINDOWS_SCRIPT: &str = "irm https://code.kimi.com/kimi-code/install.ps1 | iex";
-
-// Oh My Pi 的 npm 包只能由 bun 运行（入口是 `#!/usr/bin/env bun` 的 TypeScript）。官方
-// installer 有匹配架构的 bun 时走 bun，否则下载并校验预编译二进制到 `~/.local/bin`，
-// 所以新装不要求本机先有 bun。
-const OMP_INSTALL_UNIX: &str =
-    "bash -c 'tmp=$(mktemp) && curl -fsSL https://omp.sh/install -o $tmp && sh $tmp; status=$?; rm -f $tmp; exit $status'";
-#[cfg(target_os = "windows")]
-const OMP_INSTALL_WINDOWS_SCRIPT: &str = "irm https://omp.sh/install.ps1 | iex";
-
 /// Antigravity CLI 官方 installer：把原生二进制放进 `~/.local/bin`，再跑 `agy install`
 /// 把该目录加进 shell 配置。目标处已有 `agy` 时它只提示已安装、exit 0，所以只用于新装；
 /// 升级一律走 `agy update`（实测非 TTY 下照常检查并安装）。
-/// Qoder CLI 官方 installer（国际版 / 国内版各一个地址）。`--force` 覆盖已有安装，
-/// 所以同一条命令既能新装，也能给 `qodercli update` 失败时兜底。
-fn qoder_install_url(tool: &str, windows: bool) -> &'static str {
-    match (tool, windows) {
-        ("qodercn", true) => "https://static.qoder.com.cn/qoder-cli-cn/install.ps1",
-        ("qodercn", false) => "https://static.qoder.com.cn/qoder-cli-cn/install.sh",
-        (_, true) => "https://qoder.com/install.ps1",
-        (_, false) => "https://qoder.com/install",
-    }
-}
-
-fn qoder_install_unix(tool: &str) -> String {
-    format!(
-        r#"bash -c 'tmp=$(mktemp) && curl -fsSL {} -o "$tmp" && bash "$tmp" --force; status=$?; rm -f "$tmp"; exit $status'"#,
-        qoder_install_url(tool, false)
-    )
-}
-
-#[cfg(target_os = "windows")]
-fn qoder_install_windows_command(tool: &str) -> String {
-    // 从 pwsh 启动的 GUI 会继承 PowerShell 7 的模块路径；Windows PowerShell 5.1 要先找到
-    // 自己的 Utility（Get-FileHash）和 Archive。只改 installer 这个进程，用户的其余模块路径保留。
-    let script = format!(
-        r#"$ErrorActionPreference = 'Stop'; $env:PSModulePath = "$PSHOME\Modules;$env:PSModulePath"; irm {} | iex"#,
-        qoder_install_url(tool, true)
-    );
-    format!(
-        "powershell -NoProfile -NonInteractive -ExecutionPolicy Bypass -EncodedCommand {}",
-        powershell_encoded_command(&script)
-    )
-}
-
 const AGY_INSTALL_UNIX: &str =
     "bash -c 'tmp=$(mktemp) && curl -fsSL https://antigravity.google/cli/install.sh -o $tmp && bash $tmp; status=$?; rm -f $tmp; exit $status'";
 
-#[cfg(target_os = "windows")]
-const HERMES_INSTALL_WINDOWS_SCRIPT: &str =
-    "irm https://raw.githubusercontent.com/NousResearch/hermes-agent/main/scripts/install.ps1 | iex";
-#[cfg(target_os = "windows")]
-const GROK_INSTALL_WINDOWS_SCRIPT: &str = "irm https://x.ai/cli/install.ps1 | iex";
-#[cfg(target_os = "windows")]
-const MCODE_INSTALL_WINDOWS_SCRIPT: &str =
-    "irm https://filecdn.minimax.chat/public/install.ps1 | iex";
 #[cfg(target_os = "windows")]
 const AGY_INSTALL_WINDOWS_SCRIPT: &str = "irm https://antigravity.google/cli/install.ps1 | iex";
 #[cfg(target_os = "windows")]
@@ -190,96 +119,10 @@ fn powershell_encoded_command(script: &str) -> String {
 }
 
 #[cfg(target_os = "windows")]
-fn hermes_install_windows_command() -> String {
-    format!(
-        "powershell -NoProfile -ExecutionPolicy Bypass -EncodedCommand {}",
-        powershell_encoded_command(HERMES_INSTALL_WINDOWS_SCRIPT)
-    )
-}
-
-#[cfg(target_os = "windows")]
-fn grok_install_windows_command() -> String {
-    format!(
-        "powershell -NoProfile -ExecutionPolicy Bypass -EncodedCommand {}",
-        powershell_encoded_command(GROK_INSTALL_WINDOWS_SCRIPT)
-    )
-}
-
-#[cfg(target_os = "windows")]
 fn agy_install_windows_command() -> String {
     format!(
         "powershell -NoProfile -ExecutionPolicy Bypass -EncodedCommand {}",
         powershell_encoded_command(AGY_INSTALL_WINDOWS_SCRIPT)
-    )
-}
-
-#[cfg(target_os = "windows")]
-fn mcode_install_windows_command() -> String {
-    format!(
-        "powershell -NoProfile -ExecutionPolicy Bypass -EncodedCommand {}",
-        powershell_encoded_command(MCODE_INSTALL_WINDOWS_SCRIPT)
-    )
-}
-
-#[cfg(target_os = "windows")]
-fn kimi_install_windows_command() -> String {
-    format!(
-        "powershell -NoProfile -NonInteractive -ExecutionPolicy Bypass -EncodedCommand {}",
-        powershell_encoded_command(KIMI_INSTALL_WINDOWS_SCRIPT)
-    )
-}
-
-#[cfg(target_os = "windows")]
-fn omp_install_windows_command() -> String {
-    format!(
-        "powershell -NoProfile -NonInteractive -ExecutionPolicy Bypass -EncodedCommand {}",
-        powershell_encoded_command(OMP_INSTALL_WINDOWS_SCRIPT)
-    )
-}
-
-/// 重跑官方 installer 升级「脚本安装」那一处。显式传 `MCODE_INSTALL_DIR`，保证写回
-/// 探测到的那个目录，而不是 installer 的默认目录。
-#[cfg(not(target_os = "windows"))]
-pub(super) fn mcode_installer_update_command(install_root: &str) -> String {
-    format!(
-        "MCODE_INSTALL_DIR={} {MCODE_INSTALL_UNIX}",
-        shell_single_quote(install_root)
-    )
-}
-
-#[cfg(target_os = "windows")]
-pub(super) fn mcode_installer_update_command(install_root: &str) -> String {
-    // PowerShell 单引号字面量里 `'` 写作 `''`；整段经 EncodedCommand 传入，不经 cmd 解析。
-    let script = format!(
-        "$env:MCODE_INSTALL_DIR = '{}'; {MCODE_INSTALL_WINDOWS_SCRIPT}",
-        install_root.replace('\'', "''")
-    );
-    format!(
-        "powershell -NoProfile -ExecutionPolicy Bypass -EncodedCommand {}",
-        powershell_encoded_command(&script)
-    )
-}
-
-/// 重跑 Kimi Code 官方 installer 升级原生安装那一处。显式传 `KIMI_INSTALL_DIR`，
-/// 保证写回探测到的目录（installer 覆盖 `<dir>/bin/kimi`），而不是默认的 `~/.kimi-code`。
-#[cfg(not(target_os = "windows"))]
-pub(super) fn kimi_installer_update_command(install_root: &str) -> String {
-    format!(
-        "KIMI_INSTALL_DIR={} {KIMI_INSTALL_UNIX}",
-        shell_single_quote(install_root)
-    )
-}
-
-#[cfg(target_os = "windows")]
-pub(super) fn kimi_installer_update_command(install_root: &str) -> String {
-    // PowerShell 单引号字面量里 `'` 写作 `''`；整段经 EncodedCommand 传入，不经 cmd 解析。
-    let script = format!(
-        "$env:KIMI_INSTALL_DIR = '{}'; {KIMI_INSTALL_WINDOWS_SCRIPT}",
-        install_root.replace('\'', "''")
-    );
-    format!(
-        "powershell -NoProfile -NonInteractive -ExecutionPolicy Bypass -EncodedCommand {}",
-        powershell_encoded_command(&script)
     )
 }
 
@@ -366,13 +209,6 @@ fn codex_installer_update_command(install: &CodexStandaloneInstall) -> String {
     )
 }
 
-#[cfg(target_os = "windows")]
-fn hermes_update_windows_command() -> String {
-    // fallback 是 powershell.exe，不是 .cmd/.bat；这里不需要 `call`。PowerShell 的
-    // `irm | iex` 已被 EncodedCommand 收进单一参数,避免 `cmd.exe` 解析管道符。
-    format!("hermes update || {}", hermes_install_windows_command())
-}
-
 #[derive(Debug, Clone, Copy)]
 enum LifecycleCommandShell {
     Posix,
@@ -407,60 +243,6 @@ fn tool_action_shell_command_for_shell(
     action: ToolLifecycleAction,
     shell: LifecycleCommandShell,
 ) -> Option<String> {
-    if matches!(tool, "kimi" | "omp") {
-        let install = match shell {
-            LifecycleCommandShell::Posix if tool == "kimi" => KIMI_INSTALL_UNIX.to_string(),
-            LifecycleCommandShell::Posix => OMP_INSTALL_UNIX.to_string(),
-            #[cfg(target_os = "windows")]
-            LifecycleCommandShell::WindowsBatch if tool == "kimi" => kimi_install_windows_command(),
-            #[cfg(target_os = "windows")]
-            LifecycleCommandShell::WindowsBatch => omp_install_windows_command(),
-            #[cfg(not(target_os = "windows"))]
-            LifecycleCommandShell::WindowsBatch => return None,
-        };
-        return Some(match action {
-            ToolLifecycleAction::Install => install,
-            ToolLifecycleAction::Update => {
-                chain_update_commands(bare_official_update_command(tool)?, install, shell)
-            }
-        });
-    }
-    // xAI's and MiniMax's primary Windows distribution is the official PowerShell
-    // installer. Keep npm as the network/policy fallback, matching the POSIX installer chain.
-    #[cfg(target_os = "windows")]
-    if matches!(action, ToolLifecycleAction::Install)
-        && matches!(shell, LifecycleCommandShell::WindowsBatch)
-    {
-        let installer = match tool {
-            "grok" => Some(grok_install_windows_command()),
-            "mcode" => Some(mcode_install_windows_command()),
-            _ => None,
-        };
-        if let Some(installer) = installer {
-            return Some(chain_update_commands(
-                installer,
-                tool_spec(tool).npm_install_command()?,
-                shell,
-            ));
-        }
-    }
-
-    if matches!(tool, "qoder" | "qodercn") {
-        let install = match shell {
-            LifecycleCommandShell::Posix => qoder_install_unix(tool),
-            #[cfg(target_os = "windows")]
-            LifecycleCommandShell::WindowsBatch => qoder_install_windows_command(tool),
-            #[cfg(not(target_os = "windows"))]
-            LifecycleCommandShell::WindowsBatch => return None,
-        };
-        return Some(match action {
-            ToolLifecycleAction::Install => install,
-            ToolLifecycleAction::Update => {
-                chain_update_commands(bare_official_update_command(tool)?, install, shell)
-            }
-        });
-    }
-
     // 没有 npm 包。重跑 installer 不会升级（已安装就直接退出），升级失败也不拿它兜底。
     if tool == "agy" {
         return Some(match (action, shell) {
@@ -475,26 +257,6 @@ fn tool_action_shell_command_for_shell(
             (ToolLifecycleAction::Install, LifecycleCommandShell::WindowsBatch) => return None,
             (ToolLifecycleAction::Update, _) => "agy update".to_string(),
         });
-    }
-
-    if tool == "hermes" {
-        return Some(
-            match (action, shell) {
-                (ToolLifecycleAction::Install, LifecycleCommandShell::Posix) => HERMES_INSTALL_UNIX,
-                (ToolLifecycleAction::Update, LifecycleCommandShell::Posix) => HERMES_UPDATE_UNIX,
-                #[cfg(target_os = "windows")]
-                (ToolLifecycleAction::Install, LifecycleCommandShell::WindowsBatch) => {
-                    return Some(hermes_install_windows_command());
-                }
-                #[cfg(target_os = "windows")]
-                (ToolLifecycleAction::Update, LifecycleCommandShell::WindowsBatch) => {
-                    return Some(hermes_update_windows_command());
-                }
-                #[cfg(not(target_os = "windows"))]
-                (_, LifecycleCommandShell::WindowsBatch) => return None,
-            }
-            .to_string(),
-        );
     }
 
     let install = tool_spec(tool).npm_install_command()?;
@@ -697,182 +459,10 @@ fn brew_token_from_path(real: &str, marker: &str) -> Option<String> {
 }
 
 /// Cellar formula 或 Caskroom cask 都由 Homebrew 拥有，升级必须走 brew，
-/// 不能落到 sibling npm。任一命中即视为 brew-managed。
+/// 任一命中即视为 brew-managed。
 #[cfg(not(target_os = "windows"))]
 pub(super) fn is_brew_managed_path(real: &str) -> bool {
     brew_formula_from_path(real).is_some() || brew_cask_from_path(real).is_some()
-}
-
-/// xAI's native installer uses `~/.grok/bin` for its launchers and
-/// `~/.grok/downloads/grok-<platform>` for the downloaded binary. The launcher
-/// directory also covers the default Windows layout, where the executable is
-/// copied instead of symlinked. Checking the real target additionally supports
-/// a custom `$GROK_BIN_DIR` on POSIX, whose launcher still points into the
-/// standard downloads directory.
-fn is_grok_native_install(bin_path: &str, real_target: &str) -> bool {
-    [bin_path, real_target].iter().any(|path| {
-        let normalized = path.replace('\\', "/").to_ascii_lowercase();
-        normalized.contains("/.grok/bin/") || normalized.contains("/.grok/downloads/grok-")
-    })
-}
-
-fn last_path_segment_lower(path: &str) -> String {
-    path.rsplit(['/', '\\'])
-        .next()
-        .unwrap_or_default()
-        .to_ascii_lowercase()
-}
-
-/// MiniMax Code 官方 installer 的入口布局（见 `mcode_extra_search_paths`）：POSIX 为
-/// `<root>/bin/mcode`（读 `<root>/current` 再转发的 sh launcher，不是软链），Windows 的
-/// `mcode.cmd` 直接放在 `<root>` 下。显式传参而不是在函数里 `cfg`，两种布局都能在任一
-/// 平台上单测。
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(super) enum McodeLayout {
-    Posix,
-    Windows,
-}
-
-impl McodeLayout {
-    pub(super) const NATIVE: Self = if cfg!(target_os = "windows") {
-        Self::Windows
-    } else {
-        Self::Posix
-    };
-}
-
-/// 从入口路径推出安装根目录候选（installer 的 `MCODE_INSTALL_DIR`）。只是候选，是否真
-/// 属于 installer 由调用方判定。只有 POSIX 布局才去掉入口所在的那层 `bin`：Windows 的
-/// 根目录本身可以叫 `bin`（如 `MCODE_INSTALL_DIR=C:\Users\me\bin`），不能再上跳一级。
-fn mcode_install_root_candidate(path: &str, layout: McodeLayout) -> String {
-    let dir = parent_dir(path);
-    if layout == McodeLayout::Posix && last_path_segment_lower(&dir) == "bin" {
-        parent_dir(&dir)
-    } else {
-        dir
-    }
-}
-
-/// 若入口位于默认安装目录 `.minimax-code`，返回该目录。纯字符串、不碰 fs（与 POSIX
-/// 锚定的纯函数约定一致）；自定义 `MCODE_INSTALL_DIR` 由 `installs_anchored_command`
-/// 里的 `mcode_receipt_install_root` 按回执认领，这里只兜底回执缺失的情况。
-/// 先看 `bin_path`：Windows 的 `real` 是 canonicalize 出的 `\\?\` verbatim 路径，
-/// 不宜原样交给 installer；`real_target` 覆盖用户自建软链指向 launcher 的情况。
-pub(super) fn mcode_script_install_root(
-    bin_path: &str,
-    real_target: &str,
-    layout: McodeLayout,
-) -> Option<String> {
-    [bin_path, real_target].iter().find_map(|path| {
-        let root = mcode_install_root_candidate(path, layout);
-        (last_path_segment_lower(&root) == ".minimax-code").then_some(root)
-    })
-}
-
-/// Kimi Code 的 `upgrade` 子命令 0.43.0 起才有 `-y, --yes`。更早的版本把 `--yes` 当成主命令
-/// 的全局选项吞掉，非 TTY（静默 lifecycle 正是如此）下只打印手动升级提示就 exit 0，
-/// `kimi upgrade --yes || <fallback>` 的兜底永不触发，用户看到「版本没有变化」（#9032）。
-const KIMI_UPGRADE_YES_MIN_VERSION: &str = "0.43.0";
-
-fn kimi_upgrade_ignores_yes(version: Option<&str>) -> bool {
-    version.and_then(|v| compare_semver(v, KIMI_UPGRADE_YES_MIN_VERSION))
-        == Some(std::cmp::Ordering::Less)
-}
-
-/// Kimi Code 官方 installer 的布局：两平台都是 `<KIMI_INSTALL_DIR>/bin/kimi[.exe]`
-/// 原生二进制。npm 版的真身在 `node_modules` 下（Windows 入口是 `kimi.cmd`），不算。
-/// 先看真身：POSIX 用户自建的软链（如 `~/.local/bin/kimi`）指回安装目录时，installer
-/// 必须写回真身所在的那处；Windows 的真身是 canonicalize 出的 `\\?\` verbatim 路径，
-/// 交给 installer 前还原。纯字符串、不碰 fs。
-fn kimi_native_install_root(bin_path: &str, real_target: &str) -> Option<String> {
-    let normalized_real = real_target.replace('\\', "/").to_ascii_lowercase();
-    if normalized_real.contains("/node_modules/") {
-        return None;
-    }
-    #[cfg(not(target_os = "windows"))]
-    if is_brew_managed_path(real_target) {
-        return None;
-    }
-    let real = match real_target.strip_prefix(r"\\?\UNC\") {
-        Some(unc) => format!(r"\\{unc}"),
-        None => real_target
-            .strip_prefix(r"\\?\")
-            .unwrap_or(real_target)
-            .to_string(),
-    };
-    let root = [real.as_str(), bin_path].into_iter().find_map(|path| {
-        if !matches!(last_path_segment_lower(path).as_str(), "kimi" | "kimi.exe") {
-            return None;
-        }
-        let bin_dir = parent_dir(path);
-        if last_path_segment_lower(&bin_dir) != "bin" {
-            return None;
-        }
-        let root = parent_dir(&bin_dir);
-        (!root.is_empty()).then_some(root)
-    });
-    root
-}
-
-/// 旧版 Kimi Code（见 `KIMI_UPGRADE_YES_MIN_VERSION`）的升级命令：跳过会假成功的
-/// `kimi upgrade --yes`。包管理器认得的安装（npm / Volta / bun / Homebrew）走锚定的包管理器；
-/// 先查它，因为 Volta 的 `bin/kimi[.exe]` shim 不解析到 `node_modules`，会被误认成原生
-/// 布局、让 installer 覆盖 shim。其余原生安装重跑官方 installer。都认不出时返回 None，
-/// 交回普通锚定。
-fn kimi_legacy_update_command(bin_path: &str, real_target: &str) -> Option<String> {
-    #[cfg(not(target_os = "windows"))]
-    let package_command =
-        package_manager_anchored_command_from_paths("kimi", bin_path, real_target);
-    #[cfg(target_os = "windows")]
-    let package_command = package_manager_anchored_command_from_paths("kimi", bin_path);
-    package_command.or_else(|| {
-        kimi_native_install_root(bin_path, real_target)
-            .map(|root| kimi_installer_update_command(&root))
-    })
-}
-
-/// 按 installer 写在 `<root>/install.json` 的回执认领安装目录——自定义
-/// `MCODE_INSTALL_DIR` 的目录名不固定，只能靠它（schema 1/2 都有 `product` /
-/// `updateOwner` / `prefix`）。返回回执里的 `prefix` 原值：installer 以
-/// `path.resolve(prefix) === path.resolve(MCODE_INSTALL_DIR)` 判定归属，传原值才会
-/// 原地升级而非走 repair 迁移。要求 `prefix` 与回执所在目录是同一目录，挡住拷贝来的回执。
-pub(super) fn mcode_receipt_install_root(entry: &str, layout: McodeLayout) -> Option<String> {
-    let root = std::path::PathBuf::from(mcode_install_root_candidate(entry, layout));
-    let text = std::fs::read_to_string(root.join("install.json")).ok()?;
-    // install.ps1 用 `Set-Content -Encoding UTF8` 写回执，Windows PowerShell 5.1 会带
-    // UTF-8 BOM；serde_json 不跳过 BOM，不剥掉就在第 1 列报错、退回全局 npm。
-    let text = text.strip_prefix('\u{feff}').unwrap_or(&text);
-    let receipt: serde_json::Value = serde_json::from_str(text).ok()?;
-    let field = |key: &str| receipt.get(key).and_then(serde_json::Value::as_str);
-    if field("product")? != "minimax-code" || field("updateOwner")? != "npm-prefix" {
-        return None;
-    }
-    let prefix = field("prefix")?;
-    let same_dir = std::fs::canonicalize(prefix).ok()? == std::fs::canonicalize(&root).ok()?;
-    same_dir.then(|| prefix.to_string())
-}
-
-/// Pi 官方独立安装器把入口放在 `<agentDir>/bin/`（同目录含 `pi-launcher.js`），
-/// 并在 `<agentDir>/install/managed-install.json` 写入 `"kind": "pi-managed-install"`。
-pub(super) fn is_pi_managed_install(entry: &str) -> bool {
-    let Some(bin_dir) = Path::new(entry).parent() else {
-        return false;
-    };
-    if !bin_dir.join("pi-launcher.js").is_file() {
-        return false;
-    }
-    let Some(agent_dir) = bin_dir.parent() else {
-        return false;
-    };
-    let Ok(text) = std::fs::read_to_string(agent_dir.join("install").join("managed-install.json"))
-    else {
-        return false;
-    };
-    let text = text.strip_prefix('\u{feff}').unwrap_or(&text);
-    serde_json::from_str::<serde_json::Value>(text)
-        .ok()
-        .and_then(|v| v.get("kind")?.as_str().map(|s| s == "pi-managed-install"))
-        .unwrap_or(false)
 }
 
 /// 含空格才用 POSIX 单引号包一层,否则保持裸路径——命令展示更干净。
@@ -1083,51 +673,10 @@ fn anchored_official_update_command(tool: &str, bin_path: &str) -> Option<String
 /// 接管 → 装上最新版 → config 写回 `internal` → agent 对齐 → `.zshrc` 幂等更新不重复。
 /// ⇒ install 端保留 npm fallback 是安全的（它是 x.ai 不可达时的唯一退路，防火墙场景需要），
 /// 其副作用由本链自愈；**把这里换成 npm fallback 会同时废掉降级冗余和这条自愈路径**。
-#[cfg(not(target_os = "windows"))]
-fn grok_native_update_command(update: String) -> String {
-    chain_update_commands(
-        update,
-        GROK_INSTALL_UNIX.to_string(),
-        LifecycleCommandShell::Posix,
-    )
-}
-
-/// Windows 版同上，fallback 换成官方 PowerShell installer。
-/// **不走 `chain_update_commands`**：它会给 `||` 右侧加 `call`，而这里的 fallback 是
-/// `powershell.exe`（不是 `.cmd`/`.bat`），不需要 `call`——与 `hermes_update_windows_command`
-/// 同一理由。
-#[cfg(target_os = "windows")]
-fn grok_native_update_command(update: String) -> String {
-    format!("{update} || {}", grok_install_windows_command())
-}
-
-/// 哪些工具的"官方 self-update"优先于包管理器升级（生成 `<tool> update || <pkg-mgr>`）。
-///
-/// **codex 刻意不在此列**：`codex update` 在 npm 安装上只是裸 `npm install -g
-/// @openai/codex`（无 `@latest` / `--include=optional` / 不先卸载），却只检查 exit code、
-/// 无条件打印 “Update ran successfully”。当 npm 把平台二进制 optional 依赖
-/// `@openai/codex-<triple>` 漏装时它仍 **exit 0 假成功**，使外层 `||` 兜底被短路、损坏被
-/// 成功 toast 掩盖（用户报告的 “Missing optional dependency” 即源于此）。因此 codex 一律走
-/// npm 锚定升级；真正损坏（`runnable=false`）时由 `installs_anchored_command` 的门控改用
-/// `codex_repair_command` 的 uninstall+install 自愈，而非交给 codex 自身的 self-update。
 fn prefers_official_update(tool: &str, shell: LifecycleCommandShell) -> bool {
     match shell {
-        LifecycleCommandShell::Posix => {
-            matches!(
-                tool,
-                "claude" | "opencode" | "openclaw" | "kimi" | "omp" | "codebuddy"
-            )
-        }
-        LifecycleCommandShell::WindowsBatch => {
-            matches!(
-                tool,
-                // OpenCode 的 Windows `upgrade` 在 anomalyco/opencode#17295 修复前可能因
-                // 安装方式探测失败弹交互 prompt（spawn npm.cmd 没传 shell:true）；静默
-                // lifecycle 没有 stdin 会挂死，Windows 先锚到包管理器路径，等上游修了
-                // 再把 opencode 加回这里。
-                "claude" | "openclaw" | "kimi" | "omp" | "codebuddy"
-            )
-        }
+        LifecycleCommandShell::Posix => tool == "claude",
+        LifecycleCommandShell::WindowsBatch => tool == "claude",
     }
 }
 
@@ -1210,10 +759,6 @@ fn package_manager_anchored_command_from_paths(
         install_args,
     } = npm_package_for_install(tool, bin_path, real_target)?;
     let source = infer_install_source(Path::new(bin_path));
-    // omp 的 npm 包只能由 bun 运行：除 bun 外的 node 管理器装不出能跑的 omp。
-    if tool == "omp" && source != "bun" {
-        return None;
-    }
     match source {
         "volta" => {
             let volta = sibling_bin(bin_path, "volta")?;
@@ -1277,14 +822,7 @@ pub(super) fn anchored_command_from_paths(
     let real_lower = real_target.to_ascii_lowercase();
 
     // Antigravity 原生二进制自升级（Homebrew cask 也标了 auto_updates，`brew upgrade` 默认跳过它）。
-    if tool == "hermes" || tool == "agy" {
-        return anchored_official_update_command(tool, bin_path);
-    }
-    // Qoder 原生安装（不在 node_modules 里）用 CLI 自己的 update；npm 安装照常锚定到那处 npm
-    if matches!(tool, "qoder" | "qodercn")
-        && !real_target.replace('\\', "/").contains("/node_modules/")
-        && is_native_executable(Path::new(real_target))
-    {
+    if tool == "agy" {
         return anchored_official_update_command(tool, bin_path);
     }
     if tool == "claude"
@@ -1293,30 +831,10 @@ pub(super) fn anchored_command_from_paths(
     {
         return anchored_official_update_command(tool, bin_path);
     }
-    if tool == "grok" && is_grok_native_install(bin_path, real_target) {
-        // `[cli] installer = "npm"`（npm 包的 postinstall 写入）下，`grok update` 会 spawn
-        // `npm i -g @xai-official/grok@<version>`，靠 postinstall relink `~/.grok/bin/grok`。
-        // npm 12 拦截后仍 exit 0，`||` 后的官方 installer 不会接手，用户继续跑旧版。
-        // 环境变量只作用于 `||` 左侧这一条；internal / gh-release 模式不经 npm，不受影响。
-        return Some(grok_native_update_command(format!(
-            "{}{}",
-            npm_scripts_env_prefix("@xai-official/grok"),
-            anchored_official_update_command(tool, bin_path)?
-        )));
-    }
-    if tool == "mcode" {
-        if let Some(root) = mcode_script_install_root(bin_path, real_target, McodeLayout::Posix) {
-            return Some(mcode_installer_update_command(&root));
-        }
-    }
     if tool == "codex" {
         if let Some(install) = codex_standalone_install(bin_path, real_target) {
             return Some(codex_installer_update_command(&install));
         }
-    }
-    // Nix 安装 `omp update` 只提示去改 flake 就 exit 0，执行它会报假成功。
-    if tool == "omp" && real_lower.starts_with("/nix/store/") {
-        return None;
     }
     let package_command = package_manager_anchored_command_from_paths(tool, bin_path, real_target);
     if is_brew_managed_path(real_target) {
@@ -1324,21 +842,7 @@ pub(super) fn anchored_command_from_paths(
     }
     if prefers_official_update(tool, LifecycleCommandShell::Posix) {
         let mut update = anchored_official_update_command(tool, bin_path)?;
-        // npm-installed Claude / OpenCode delegate updates to npm. Keep the npm 12
-        // postinstall and optional dependency settings scoped to this process
-        // tree; other installation sources retain their own update policy.
-        // Gate on the real target rather than the launcher's source so npm
-        // prefixes classified as `system` (Intel Homebrew node, nodejs.org pkg,
-        // ~/.npm-global, distro node) are covered too: they have no sibling-npm
-        // fallback, so a false-success update there could never self-heal.
-        // Bun-installed OpenCode upgrades through bun, not npm.
-        let npm_scripts_package = match tool {
-            "claude" => Some("@anthropic-ai/claude-code"),
-            "opencode" if !real_lower.contains("/.bun/") => {
-                npm_package_for_install(tool, bin_path, real_target).map(|pkg| pkg.name)
-            }
-            _ => None,
-        };
+        let npm_scripts_package = (tool == "claude").then_some("@anthropic-ai/claude-code");
         if let Some(pkg) = npm_scripts_package {
             if real_lower.contains(&format!("/node_modules/{pkg}/")) {
                 update = format!("{}{update}", npm_scripts_env_prefix(pkg));
@@ -1354,10 +858,6 @@ pub(super) fn anchored_command_from_paths(
 
 #[cfg(target_os = "windows")]
 fn package_manager_anchored_command_from_paths(tool: &str, bin_path: &str) -> Option<String> {
-    // omp 的 npm 包只能由 bun 运行，这里的 npm / Volta / pnpm 都装不出能跑的 omp。
-    if tool == "omp" {
-        return None;
-    }
     let NpmPackage {
         name: pkg,
         install_args,
@@ -1425,25 +925,8 @@ pub(super) fn anchored_command_from_paths(
     real_target: &str,
 ) -> Option<String> {
     // Antigravity 原生二进制自升级（Homebrew cask 也标了 auto_updates，`brew upgrade` 默认跳过它）。
-    if tool == "hermes" || tool == "agy" {
+    if tool == "agy" {
         return anchored_official_update_command(tool, bin_path);
-    }
-    // Qoder 原生安装（不在 node_modules 里）用 CLI 自己的 update；npm 安装照常锚定到那处 npm
-    if matches!(tool, "qoder" | "qodercn")
-        && !real_target.replace('\\', "/").contains("/node_modules/")
-        && is_native_executable(Path::new(real_target))
-    {
-        return anchored_official_update_command(tool, bin_path);
-    }
-    if tool == "grok" && is_grok_native_install(bin_path, real_target) {
-        return Some(grok_native_update_command(
-            anchored_official_update_command(tool, bin_path)?,
-        ));
-    }
-    if tool == "mcode" {
-        if let Some(root) = mcode_script_install_root(bin_path, real_target, McodeLayout::Windows) {
-            return Some(mcode_installer_update_command(&root));
-        }
     }
     if tool == "codex" {
         if let Some(install) = codex_standalone_install(bin_path, real_target) {
@@ -1489,32 +972,6 @@ pub(super) fn installs_anchored_command(
             return Some(cmd);
         }
     }
-    // MiniMax Code 脚本安装按回执认领（读 fs，故不放进纯函数 `anchored_command_from_paths`）。
-    // 否则自定义 `MCODE_INSTALL_DIR` 会退到全局 `npm i -g`：单处安装不弹确认，静默升级了
-    // 别处，命令行实际用的那处版本不变。
-    if tool == "mcode" {
-        if let Some(root) = [inst.path.as_str(), real.as_ref()]
-            .into_iter()
-            .find_map(|entry| mcode_receipt_install_root(entry, McodeLayout::NATIVE))
-        {
-            return Some(mcode_installer_update_command(&root));
-        }
-    }
-    // Pi 官方独立安装器（读 fs，故不放进纯函数 `anchored_command_from_paths`）：
-    // 原地走 `<bin_path> update`，绝不回退全局 npm 另装第二份。
-    if tool == "pi"
-        && [inst.path.as_str(), real.as_ref()]
-            .into_iter()
-            .any(is_pi_managed_install)
-    {
-        return anchored_official_update_command(tool, &inst.path);
-    }
-    // 版本号来自 `--version` 探测，所以放在这里而不是纯路径的 `anchored_command_from_paths`。
-    if tool == "kimi" && kimi_upgrade_ignores_yes(inst.version.as_deref()) {
-        if let Some(cmd) = kimi_legacy_update_command(&inst.path, &real) {
-            return Some(cmd);
-        }
-    }
     anchored_command_from_paths(tool, &inst.path, &real)
 }
 
@@ -1546,11 +1003,6 @@ pub(super) enum UpdateCommand {
 }
 
 pub(super) fn resolve_update_command(tool: &str, installs: &[ToolInstallation]) -> UpdateCommand {
-    // OpenCode Desktop 自己更新它带的命令行；npm 升级只会另装一份。
-    if tool == "opencode" && default_install(installs).is_some_and(|inst| inst.source == "desktop")
-    {
-        return UpdateCommand::Unmanaged;
-    }
     if let Some(command) = installs_anchored_command(tool, installs) {
         return UpdateCommand::Anchored(command);
     }
@@ -1598,12 +1050,6 @@ pub(super) fn is_native_executable(path: &Path) -> bool {
 fn unmanaged_update_error(tool: &str, installs: &[ToolInstallation]) -> String {
     let default = default_install(installs);
     let path = default.map(|inst| inst.path.as_str()).unwrap_or_default();
-    if tool == "opencode" && default.is_some_and(|inst| inst.source == "desktop") {
-        return format!(
-            "{} at {path} is bundled with OpenCode Desktop; update it with the Desktop app",
-            tool_spec(tool).display_name
-        );
-    }
     format!(
         "{} at {path} was not installed by npm or a recognized installer; update it the way it was installed",
         tool_spec(tool).display_name
@@ -1640,19 +1086,7 @@ fn installer_with_npm_fallback(installer: &str, tool: &str) -> String {
 fn posix_install_command_for(tool: &str) -> String {
     match tool {
         "claude" => installer_with_npm_fallback(CLAUDE_INSTALL_UNIX, tool),
-        // Grok 的 npm fallback **会切换用户的分发模式**（该包 postinstall 把
-        // `~/.grok/config.toml` 的 `[cli] installer` 写成 `npm`，此后 `grok update` 一律走
-        // npm、隐式依赖 node）。仍然保留它：官方 installer 不可达（防火墙 / x.ai 被拦）时
-        // 这是唯一退路，而副作用可自愈——`grok_native_update_command` 的 `||` 官方 installer
-        // 会在 npm 路径出问题时把 `installer` 覆写回 `internal`（见该函数 doc 的实测记录）。
-        "grok" => installer_with_npm_fallback(GROK_INSTALL_UNIX, tool),
-        "opencode" => installer_with_npm_fallback(OPENCODE_INSTALL_UNIX, tool),
-        "mcode" => installer_with_npm_fallback(MCODE_INSTALL_UNIX, tool),
-        "hermes" => HERMES_INSTALL_UNIX.to_string(),
-        "kimi" => KIMI_INSTALL_UNIX.to_string(),
-        "omp" => OMP_INSTALL_UNIX.to_string(),
         "agy" => AGY_INSTALL_UNIX.to_string(),
-        "qoder" | "qodercn" => qoder_install_unix(tool),
         _ => static_fallback_command_for(tool, ToolLifecycleAction::Install),
     }
 }
@@ -1706,105 +1140,14 @@ mod tests {
     use super::*;
 
     #[test]
-    fn pi_managed_install_anchors_to_self_update() {
-        let dir = tempfile::tempdir().unwrap();
-        let bin_dir = dir.path().join(".pi/agent/bin");
-        let install_dir = dir.path().join(".pi/agent/install");
-        std::fs::create_dir_all(&bin_dir).unwrap();
-        std::fs::create_dir_all(&install_dir).unwrap();
-
-        let entry_name = if cfg!(target_os = "windows") {
-            "pi.cmd"
-        } else {
-            "pi"
-        };
-        let entry = bin_dir.join(entry_name);
-        std::fs::write(&entry, "#!/bin/sh\n").unwrap();
-        std::fs::write(bin_dir.join("pi-launcher.js"), "// launcher\n").unwrap();
-        std::fs::write(
-            install_dir.join("managed-install.json"),
-            "\u{feff}{\"kind\":\"pi-managed-install\",\"schemaVersion\":1,\"layout\":\"releases-v1\"}",
-        )
-        .unwrap();
-
-        let entry_str = entry.to_string_lossy().to_string();
-        assert!(is_pi_managed_install(&entry_str));
-
-        let inst = ToolInstallation {
-            path: entry_str.clone(),
-            version: Some("1.5.2".to_string()),
-            runnable: true,
-            error: None,
-            exited_with_error: false,
-            source: infer_install_source(&entry).to_string(),
-            is_path_default: true,
-            real: entry.clone(),
-        };
-        let expected = anchored_official_update_command("pi", &entry_str).unwrap();
-        assert_eq!(
-            resolve_update_command("pi", &[inst]),
-            UpdateCommand::Anchored(expected.clone())
-        );
-        assert!(expected.ends_with(" update") && !expected.contains("npm"));
-
-        // Wrong kind or missing launcher/metadata must not match.
-        std::fs::write(
-            install_dir.join("managed-install.json"),
-            r#"{"kind":"other"}"#,
-        )
-        .unwrap();
-        assert!(!is_pi_managed_install(&entry_str));
-
-        std::fs::write(
-            install_dir.join("managed-install.json"),
-            r#"{"kind":"pi-managed-install"}"#,
-        )
-        .unwrap();
-        std::fs::remove_file(bin_dir.join("pi-launcher.js")).unwrap();
-        assert!(!is_pi_managed_install(&entry_str));
-    }
-
-    #[test]
-    fn opencode_desktop_cli_is_unmanaged_only_when_default() {
-        let install = |path: &str, source: &str, is_path_default: bool| ToolInstallation {
-            path: path.to_string(),
-            version: Some("1.0.0".to_string()),
-            runnable: true,
-            error: None,
-            exited_with_error: false,
-            source: source.to_string(),
-            is_path_default,
-            real: Path::new(path).to_path_buf(),
-        };
-
-        assert_eq!(
-            resolve_update_command(
-                "opencode",
-                &[install("desktop/opencode-cli.exe", "desktop", true)]
-            ),
-            UpdateCommand::Unmanaged
-        );
-        assert_ne!(
-            resolve_update_command(
-                "opencode",
-                &[
-                    install("desktop/opencode-cli.exe", "desktop", false),
-                    install("/tmp/node_modules/opencode-ai/bin/opencode", "system", true),
-                ]
-            ),
-            UpdateCommand::Unmanaged
-        );
-    }
-
-    #[test]
     fn all_tools_lifecycle_invariants() {
         let requested = vec![
             "unsupported".to_string(),
-            "grok".to_string(),
-            "pi".to_string(),
+            "codex".to_string(),
+            "agy".to_string(),
         ];
         let normalized = normalize_requested_tools(&requested);
-        assert!(normalized.contains(&"grok") && normalized.contains(&"pi"));
+        assert!(normalized.contains(&"codex") && normalized.contains(&"agy"));
         assert!(!normalized.contains(&"unsupported"));
 
         for tool in TOOLS.iter() {
@@ -1900,136 +1243,6 @@ mod tests {
         ] {
             assert_eq!(parent_dir(input), expected, "{input}");
         }
-    }
-
-    #[test]
-    fn installer_root_detection() {
-        // Kimi native installer root
-        assert_eq!(
-            kimi_native_install_root(
-                "/home/me/.kimi-code/bin/kimi",
-                "/home/me/.kimi-code/bin/kimi"
-            )
-            .as_deref(),
-            Some("/home/me/.kimi-code")
-        );
-        assert_eq!(
-            kimi_native_install_root("/home/me/.local/bin/kimi", "/opt/kimi/bin/kimi").as_deref(),
-            Some("/opt/kimi")
-        );
-        assert_eq!(
-            kimi_native_install_root(
-                r"C:\Users\sc\.kimi-code\bin\kimi.exe",
-                r"\\?\C:\Users\sc\.kimi-code\bin\kimi.exe"
-            )
-            .as_deref(),
-            Some(r"C:\Users\sc\.kimi-code")
-        );
-        assert_eq!(
-            kimi_native_install_root(
-                "/home/me/.nvm/versions/node/v22.19.0/bin/kimi",
-                "/home/me/.nvm/versions/node/v22.19.0/lib/node_modules/@moonshot-ai/kimi-code/dist/main.mjs"
-            ),
-            None
-        );
-        assert_eq!(
-            kimi_native_install_root(
-                r"C:\Users\sc\AppData\Roaming\npm\kimi.cmd",
-                r"\\?\C:\Users\sc\AppData\Roaming\npm\kimi.cmd"
-            ),
-            None
-        );
-        #[cfg(not(target_os = "windows"))]
-        assert_eq!(
-            kimi_installer_update_command("/home/me/my kimi"),
-            format!("KIMI_INSTALL_DIR='/home/me/my kimi' {KIMI_INSTALL_UNIX}")
-        );
-
-        // MiniMax Code installer root candidate & layout
-        assert_eq!(
-            mcode_install_root_candidate("/opt/bin/bin/mcode", McodeLayout::Posix),
-            "/opt/bin"
-        );
-        assert_eq!(
-            mcode_install_root_candidate(r"C:\Users\me\bin\mcode.cmd", McodeLayout::Windows),
-            r"C:\Users\me\bin"
-        );
-        assert_eq!(
-            mcode_script_install_root(
-                "/Users/me/.local/bin/mcode",
-                "/Users/me/.minimax-code/bin/mcode",
-                McodeLayout::Posix,
-            )
-            .as_deref(),
-            Some("/Users/me/.minimax-code")
-        );
-        assert_eq!(
-            mcode_script_install_root(
-                r"C:\Users\me\.minimax-code\mcode.cmd",
-                r"C:\Users\me\.minimax-code\mcode.cmd",
-                McodeLayout::Windows,
-            )
-            .as_deref(),
-            Some(r"C:\Users\me\.minimax-code")
-        );
-        assert_eq!(
-            mcode_script_install_root(
-                "/opt/homebrew/bin/mcode",
-                "/opt/homebrew/lib/node_modules/@minimax-ai/code/cli.js",
-                McodeLayout::Posix,
-            ),
-            None
-        );
-        assert_eq!(
-            mcode_script_install_root(
-                "/Users/me/.minimax/bin/mcode",
-                "/Users/me/.minimax/bin/mcode",
-                McodeLayout::Posix,
-            ),
-            None
-        );
-    }
-
-    #[test]
-    fn codebuddy_lifecycle_metadata_uses_self_update_with_npm_fallback() {
-        let requested = vec!["unsupported".to_string(), "codebuddy".to_string()];
-        assert_eq!(normalize_requested_tools(&requested), vec!["codebuddy"]);
-        let spec = tool_spec("codebuddy");
-        assert_eq!(spec.display_name, "CodeBuddy");
-        assert_eq!(spec.npm_package, Some("@tencent-ai/codebuddy-code"));
-        let npm = "npm i -g @tencent-ai/codebuddy-code@latest";
-        // No dependency runs an install script, so npm 12 needs no `--allow-scripts`.
-        assert_eq!(spec.npm_install_command().as_deref(), Some(npm));
-        // `codebuddy update` never prompts and exits 1 when it cannot update.
-        assert_eq!(spec.official_update_args, Some("update"));
-
-        assert_eq!(
-            tool_action_shell_command_for_shell(
-                "codebuddy",
-                ToolLifecycleAction::Install,
-                LifecycleCommandShell::Posix,
-            )
-            .as_deref(),
-            Some(npm)
-        );
-        assert_eq!(
-            tool_action_shell_command_for_shell(
-                "codebuddy",
-                ToolLifecycleAction::Update,
-                LifecycleCommandShell::Posix,
-            )
-            .as_deref(),
-            Some(format!("codebuddy update || {npm}").as_str())
-        );
-        assert_eq!(
-            tool_action_shell_command_for_shell(
-                "codebuddy",
-                ToolLifecycleAction::Update,
-                LifecycleCommandShell::WindowsBatch,
-            )
-            .as_deref(),
-            Some(format!("codebuddy update || call {npm}").as_str())
-        );
     }
 
     #[test]
@@ -2168,77 +1381,16 @@ mod tests {
                 Some(format!("{volta} install @openai/codex").as_str())
             );
 
-            let (_dir, sub, bin_path) = setup_sibling("pnpm", "opencode.cmd", &["pnpm.cmd"]);
-            let pnpm = win_quote_path_for_batch(&format!("{}\\pnpm.cmd", sub.to_string_lossy()));
-            assert_eq!(
-                anchored_command_from_paths("opencode", &bin_path, &bin_path).as_deref(),
-                Some(format!("{pnpm} add -g opencode-ai@latest").as_str())
-            );
-            // OpenCode 2 的 shim 指向 @opencode/cli；装 opencode-ai 会被 pnpm 静默顶掉入口。
-            std::fs::write(
-                &bin_path,
-                "@\"%~dp0\\global\\5\\node_modules\\@opencode\\cli\\bin\\opencode.exe\" %*",
-            )
-            .unwrap();
-            assert_eq!(
-                anchored_command_from_paths("opencode", &bin_path, &bin_path).as_deref(),
-                Some(format!("{pnpm} add -g @opencode/cli@latest").as_str())
-            );
-
-            let (_dir, sub, bin_path) = setup_sibling("v22.19.0", "mcode.cmd", &["npm.cmd"]);
-            let npm = win_quote_path_for_batch(&format!("{}\\npm.cmd", sub.to_string_lossy()));
-            assert_eq!(
-                anchored_command_from_paths("mcode", &bin_path, &bin_path).as_deref(),
-                Some(
-                    format!(
-                        "{npm} i -g @minimax-ai/code@latest{}",
-                        tool_spec("mcode").npm_install_args
-                    )
-                    .as_str()
-                )
-            );
-
             // Standalone CLI without sibling manager falls back to self-update only.
             let (_dir, _sub, bin_path) = setup_sibling("", "claude.cmd", &[]);
             assert_eq!(
                 anchored_command_from_paths("claude", &bin_path, &bin_path).as_deref(),
                 Some(format!("{} update", win_quote_path_for_batch(&bin_path)).as_str())
             );
-
-            // Grok native uses PowerShell fallback without `|| call` or npm.
-            let (_dir, _sub, bin_path) = setup_sibling(".grok/bin", "grok.exe", &["npm.cmd"]);
-            let grok = anchored_command_from_paths("grok", &bin_path, &bin_path).unwrap();
-            assert_eq!(
-                grok,
-                format!(
-                    "{} update || {}",
-                    win_quote_path_for_batch(&bin_path),
-                    grok_install_windows_command()
-                )
-            );
-            assert!(!grok.contains("|| call") && !grok.contains("npm"), "{grok}");
         }
 
         #[test]
         fn windows_installer_update_commands_escape_single_quotes() {
-            let (_dir, sub, bin_path) =
-                setup_sibling(".minimax-code", "mcode.cmd", &["mcode.ps1", "npm.cmd"]);
-            let mcode = anchored_command_from_paths("mcode", &bin_path, &bin_path).unwrap();
-            assert_eq!(
-                mcode,
-                mcode_installer_update_command(&sub.to_string_lossy())
-            );
-            assert!(!mcode.contains("npm"), "{mcode}");
-
-            let mcode_quoted = mcode_installer_update_command(r"C:\Users\o'brien\.minimax-code");
-            let expected_mcode = powershell_encoded_command(
-                "$env:MCODE_INSTALL_DIR = 'C:\\Users\\o''brien\\.minimax-code'; irm https://filecdn.minimax.chat/public/install.ps1 | iex",
-            );
-            assert_eq!(
-                mcode_quoted.split_once("-EncodedCommand ").map(|(_, e)| e),
-                Some(expected_mcode.as_str())
-            );
-
             let codex_bin = r"C:\Users\o'brien\AppData\Local\Programs\OpenAI\Codex\bin\codex.exe";
             let codex_real = r"\\?\C:\Users\o'brien\.codex\packages\standalone\releases\0.157.0-x86_64-pc-windows-msvc\bin\codex.exe";
             let codex = anchored_command_from_paths("codex", codex_bin, codex_real).unwrap();
@@ -2271,7 +1423,7 @@ mod tests {
 
         #[test]
         fn wsl_action_line_quotes_unix_installer_without_pipefail() {
-            let line = build_wsl_tool_action_line("Ubuntu", HERMES_INSTALL_UNIX, None, None)
+            let line = build_wsl_tool_action_line("Ubuntu", CLAUDE_INSTALL_UNIX, None, None)
                 .expect("valid WSL command line");
             assert!(line.starts_with("wsl.exe -d Ubuntu -- sh -c "), "{line}");
             assert!(!line.contains("| bash") && line.contains(" -o $tmp && bash $tmp"));

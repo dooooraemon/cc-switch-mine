@@ -321,50 +321,26 @@ describe("UsageDashboard", () => {
     const user = userEvent.setup();
     renderDashboard();
 
-    await user.click(screen.getByRole("button", { name: "Pi" }));
+    await user.click(screen.getByRole("button", { name: "Antigravity" }));
 
     await waitFor(() =>
       expect(useProviderStatsMock).toHaveBeenLastCalledWith(
         expect.anything(),
-        { appType: "pi" },
+        { appType: "agy" },
         expect.anything(),
       ),
     );
     expect(useModelStatsMock).toHaveBeenLastCalledWith(
       expect.anything(),
-      { appType: "pi", providerName: undefined },
+      { appType: "agy", providerName: undefined },
       expect.anything(),
     );
     expect(usageHeroMock).toHaveBeenLastCalledWith(
-      expect.objectContaining({ appType: "pi" }),
+      expect.objectContaining({ appType: "agy" }),
     );
     // 芯片只有图标，名字由 aria-label 提供
     expect(
-      screen.getByRole("button", { name: "Pi", pressed: true }),
-    ).toBeInTheDocument();
-  });
-
-  it("filters to Oh My Pi separately from Pi", async () => {
-    const user = userEvent.setup();
-    renderDashboard();
-
-    // Two products, two filters: the chip must query appType "omp" and must
-    // not be confused with Pi's.
-    await user.click(screen.getByRole("button", { name: "Oh My Pi" }));
-
-    await waitFor(() =>
-      expect(useProviderStatsMock).toHaveBeenLastCalledWith(
-        expect.anything(),
-        { appType: "omp" },
-        expect.anything(),
-      ),
-    );
-    expect(usageHeroMock).toHaveBeenLastCalledWith(
-      expect.objectContaining({ appType: "omp" }),
-    );
-    expect(screen.getByRole("button", { name: "Pi" })).toBeInTheDocument();
-    expect(
-      screen.getByRole("button", { name: "Oh My Pi", pressed: true }),
+      screen.getByRole("button", { name: "Antigravity", pressed: true }),
     ).toBeInTheDocument();
   });
 
@@ -385,42 +361,25 @@ describe("UsageDashboard", () => {
         claude: false,
         "claude-desktop": true,
         codex: true,
-        gemini: false,
-        grokbuild: false,
-        opencode: false,
-        openclaw: true,
-        hermes: true,
-        pi: false,
-        mcode: false,
-        kimi: false,
-        dsh: false,
         agy: false,
-        omp: false,
         copilot: false,
-        workbuddy: false,
-        codebuddy: false,
-        zcode: false,
-        qoder: false,
       },
     });
-    renderDashboard({ initialAppType: "gemini" });
+    renderDashboard({ initialAppType: "agy" });
 
     await waitFor(() =>
       expect(
-        screen.queryByRole("button", { name: "Pi" }),
+        screen.queryByRole("button", { name: /Copilot/ }),
       ).not.toBeInTheDocument(),
     );
-    // Claude Desktop 显示时 Claude Code 的用量也列；选中的 Gemini 虽被隐藏也留着
+    // Claude Desktop 显示时 Claude Code 的用量也列；选中的 Antigravity 虽被隐藏也留着
     expect(
       screen.getByRole("button", { name: "Claude Code" }),
     ).toBeInTheDocument();
     expect(screen.getByRole("button", { name: /Codex/ })).toBeInTheDocument();
     expect(
-      screen.getByRole("button", { name: /Gemini/, pressed: true }),
+      screen.getByRole("button", { name: /Antigravity/, pressed: true }),
     ).toBeInTheDocument();
-    expect(
-      screen.queryByRole("button", { name: /Grok/ }),
-    ).not.toBeInTheDocument();
   });
 
   const onlyVisibleApps = (...shown: AppId[]): VisibleApps =>
@@ -438,16 +397,7 @@ describe("UsageDashboard", () => {
 
   it("orders app filter chips in the default sidebar order before appOrder is customized", async () => {
     setSettings({
-      visibleApps: onlyVisibleApps(
-        "claude",
-        "codex",
-        "grokbuild",
-        "opencode",
-        "agy",
-        "omp",
-        "workbuddy",
-        "codebuddy",
-      ),
+      visibleApps: onlyVisibleApps("claude", "codex", "agy"),
     });
     renderDashboard();
 
@@ -457,37 +407,17 @@ describe("UsageDashboard", () => {
     expect(appFilterNames()).toEqual(expectedAll);
 
     await waitFor(() =>
-      expect(appFilterNames()).toEqual([
-        "Claude Code",
-        "Codex",
-        "Grok Build",
-        "OpenCode",
-        "Antigravity",
-        "Oh My Pi",
-        "WorkBuddy",
-        "CodeBuddy",
-      ]),
+      expect(appFilterNames()).toEqual(["Claude Code", "Codex", "Antigravity"]),
     );
   });
 
   it("follows the app order dragged on the Apps page", async () => {
-    const moved = new Set(["agy", "workbuddy", "codebuddy", "claude"]);
+    const moved = new Set(["agy", "claude"]);
     setSettings({
-      visibleApps: onlyVisibleApps(
-        "claude",
-        "codex",
-        "grokbuild",
-        "opencode",
-        "agy",
-        "omp",
-        "workbuddy",
-        "codebuddy",
-      ),
+      visibleApps: onlyVisibleApps("claude", "codex", "agy"),
       appOrder: [
         "future-app",
         "agy",
-        "workbuddy",
-        "codebuddy",
         ...APP_IDS.filter((app) => !moved.has(app)),
         "claude",
       ],
@@ -496,16 +426,7 @@ describe("UsageDashboard", () => {
 
     // Claude Desktop 已隐藏时，Claude Code 跟着自己被拖到的末尾位置走，不被隐藏的 Claude Desktop 钉在前面
     await waitFor(() =>
-      expect(appFilterNames()).toEqual([
-        "Antigravity",
-        "WorkBuddy",
-        "CodeBuddy",
-        "Codex",
-        "Grok Build",
-        "OpenCode",
-        "Oh My Pi",
-        "Claude Code",
-      ]),
+      expect(appFilterNames()).toEqual(["Antigravity", "Codex", "Claude Code"]),
     );
   });
 
@@ -574,7 +495,7 @@ describe("UsageDashboard", () => {
 
   it("renders only the All chip when no usage apps are visible", async () => {
     setSettings({
-      visibleApps: onlyVisibleApps("openclaw", "hermes"),
+      visibleApps: onlyVisibleApps(),
     });
     renderDashboard();
 

@@ -20,7 +20,6 @@ import {
   extractCodexBaseUrl,
   extractCodexExperimentalBearerToken,
 } from "@/utils/codexConfigUtils";
-import { parseGrokBuildConfig } from "@/utils/grokBuildConfig";
 import JsonEditor from "./JsonEditor";
 import * as prettier from "prettier/standalone";
 import * as parserBabel from "prettier/parser-babel";
@@ -207,7 +206,7 @@ function isOfficialSubscriptionProvider(provider: Provider, appId: AppId) {
       (!apiKey || (typeof apiKey === "string" && apiKey.trim() === ""))
     );
   }
-  if (appId === "gemini" || appId === "agy") {
+  if (appId === "agy") {
     const env = config?.env || {};
     const apiKey = env.GEMINI_API_KEY;
     const baseUrl = env.GOOGLE_GEMINI_BASE_URL;
@@ -216,12 +215,6 @@ function isOfficialSubscriptionProvider(provider: Provider, appId: AppId) {
       (!baseUrl || (typeof baseUrl === "string" && baseUrl.trim() === ""))
     );
   }
-  // grokbuild 不做配置启发式，只认上方的 category === "official"：官方态判定
-  // 在后端是 TOML 解析（grok_config::is_official_live_config），正则无法忠实
-  // 镜像（引号键/inline table/非法 TOML 均会误判为官方），误判会让本组件的
-  // state 初始化丢弃已保存的非官方脚本。claude/codex/gemini 的启发式建立在
-  // 已解析的 JSON 字段上是精确的，不受此限。官方判定以 category 为 SSOT 的
-  // 理由见 ProviderCard 中的注释。
   return false;
 }
 
@@ -289,88 +282,13 @@ const UsageScriptModal: React.FC<UsageScriptModalProps> = ({
             apiKey,
             baseUrl: extractCodexBaseUrl(configToml),
           };
-        } else if (appId === "gemini" || appId === "agy") {
-          // Gemini: { env: { GEMINI_API_KEY, GOOGLE_GEMINI_BASE_URL } }
+        } else if (appId === "agy") {
+          // Antigravity: { env: { GEMINI_API_KEY, GOOGLE_GEMINI_BASE_URL } }
           // Key fallback mirrors the backend resolver (Provider::resolve_usage_credentials).
           const env = (config as any).env || {};
           return {
             apiKey: env.GEMINI_API_KEY || env.GOOGLE_API_KEY,
             baseUrl: env.GOOGLE_GEMINI_BASE_URL,
-          };
-        } else if (appId === "grokbuild") {
-          const grokConfig = parseGrokBuildConfig(
-            (config as any).config,
-            provider.name,
-          );
-          return {
-            apiKey: grokConfig.apiKey,
-            baseUrl: grokConfig.baseUrl,
-          };
-        } else if (appId === "hermes") {
-          // Hermes: settingsConfig 顶层扁平（snake_case，对应 config.yaml）
-          return {
-            apiKey: (config as any).api_key,
-            baseUrl: (config as any).base_url,
-          };
-        } else if (appId === "kimi") {
-          // Kimi Code: 凭据在 provider.{base_url, api_key}（snake_case，对应 config.toml）
-          const kimiProvider = (config as any).provider || {};
-          return {
-            apiKey: kimiProvider.api_key,
-            baseUrl: kimiProvider.base_url,
-          };
-        } else if (appHas(appId, "piFamily")) {
-          // Pi / Oh My Pi: provider values are camelCase; a model may override baseUrl.
-          const root = config as any;
-          const firstModel = Array.isArray(root.models)
-            ? root.models[0]
-            : undefined;
-          return {
-            apiKey: root.apiKey,
-            baseUrl: firstModel?.baseUrl || root.baseUrl,
-          };
-        } else if (appId === "workbuddy") {
-          // WorkBuddy models.json: shared url / apiKey, or the first model's overrides.
-          // url is the full chat/completions endpoint, same trim as the backend resolver.
-          const root = config as any;
-          const firstModel = Array.isArray(root.models)
-            ? root.models[0]
-            : undefined;
-          const url: string | undefined = root.url || firstModel?.url;
-          return {
-            apiKey: root.apiKey || firstModel?.apiKey,
-            baseUrl: url
-              ?.replace(/\/+$/, "")
-              .replace(/\/chat\/completions$/, ""),
-          };
-        } else if (appId === "codebuddy") {
-          // CodeBuddy models.json entry: url is the full chat/completions endpoint,
-          // same trim as the backend resolver.
-          const root = config as any;
-          const url: string | undefined = root.url;
-          return {
-            apiKey: root.apiKey,
-            baseUrl: url
-              ?.replace(/\/+$/, "")
-              .replace(/\/chat\/completions$/, ""),
-          };
-        } else if (appId === "openclaw" || appId === "qoder") {
-          // OpenClaw / Qoder: settingsConfig 顶层扁平（camelCase，对应 openclaw.json / Qoder settings.json）
-          return {
-            apiKey: (config as any).apiKey,
-            baseUrl: (config as any).baseUrl,
-          };
-        } else if (
-          appId === "opencode" ||
-          appId === "dsh" ||
-          appId === "mcode" ||
-          appId === "zcode"
-        ) {
-          // OpenCode / DeepSeek Harness / MiniMax Code / ZCode: 凭据嵌在 options.{baseURL, apiKey}。
-          const options = (config as any).options || {};
-          return {
-            apiKey: options.apiKey,
-            baseUrl: options.baseURL,
           };
         }
         return { apiKey: undefined, baseUrl: undefined };
@@ -407,20 +325,11 @@ const UsageScriptModal: React.FC<UsageScriptModalProps> = ({
       ? resolveManagedAccountId(provider.meta, "claude_official")?.trim() ||
         null
       : null;
-  // 绑了授权中心 xAI 账号的 Grok 官方卡：额度按这个号查（同 ProviderCard 的 grokBoundAccountId）
-  const grokBoundAccountId =
-    appId === "grokbuild" && isOfficialSubscription
-      ? resolveManagedAccountId(
-          provider.meta,
-          PROVIDER_TYPES.XAI_OAUTH,
-        )?.trim() || null
-      : null;
   // 绑了账号的官方卡没保存过开关时默认开（卡片和托盘同一规则）；Antigravity 官方卡
   // 不论绑没绑号都默认开
   const defaultsToEnabled =
     isBoundCodexOfficial ||
     Boolean(claudeBoundAccountId) ||
-    Boolean(grokBoundAccountId) ||
     (appId === "agy" && isOfficialSubscription);
 
   const [script, setScript] = useState<UsageScript>(() => {
@@ -590,8 +499,7 @@ const UsageScriptModal: React.FC<UsageScriptModalProps> = ({
     setShowUsageConfirm(false);
     try {
       if (settingsData) {
-        const { webdavSync: _, ...rest } = settingsData;
-        await settingsApi.save({ ...rest, usageConfirmed: true });
+        await settingsApi.save({ ...settingsData, usageConfirmed: true });
         await queryClient.invalidateQueries({ queryKey: ["settings"] });
       }
     } catch (error) {
@@ -637,9 +545,7 @@ const UsageScriptModal: React.FC<UsageScriptModalProps> = ({
           ? await subscriptionApi.getCodexOauthQuota(accountId)
           : claudeBoundAccountId
             ? await subscriptionApi.getClaudeAccountQuota(claudeBoundAccountId)
-            : grokBoundAccountId
-              ? await subscriptionApi.getXaiOauthQuota(grokBoundAccountId)
-              : await subscriptionApi.getQuota(appId);
+            : await subscriptionApi.getQuota(appId);
         if (quota.success && quota.tiers.length > 0) {
           const summary = quota.tiers
             .map((tier) => `${tier.name}: ${Math.round(tier.utilization)}%`)
@@ -653,9 +559,7 @@ const UsageScriptModal: React.FC<UsageScriptModalProps> = ({
               ? ["codex_oauth", "quota", accountId ?? "default"]
               : claudeBoundAccountId
                 ? ["claude_official", "quota", claudeBoundAccountId]
-                : grokBoundAccountId
-                  ? ["xai_oauth", "quota", grokBoundAccountId]
-                  : ["subscription", "quota", appId],
+                : ["subscription", "quota", appId],
             quota,
           );
         } else {

@@ -52,9 +52,9 @@ describe("macOS bundle localizations", () => {
     );
   });
 
-  it("falls back to English for undeclared languages", () => {
+  it("defaults bundle development region to Simplified Chinese", () => {
     expect(INFO_PLIST).toMatch(
-      /<key>CFBundleDevelopmentRegion<\/key>\s*<string>en<\/string>/,
+      /<key>CFBundleDevelopmentRegion<\/key>\s*<string>zh-Hans<\/string>/,
     );
   });
 });

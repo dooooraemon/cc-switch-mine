@@ -170,7 +170,7 @@ fn commit_change<T>(
     let path = crate::copilot_config::mcp_config_path();
     let options = options_path();
     with_file_rollback(&options, || {
-        crate::mcode_config::write_and_commit(
+        crate::config::write_and_commit(
             &path,
             || sync_file(&path, &options, id, change),
             commit,
@@ -517,7 +517,7 @@ mod tests {
             }
             assert!(std::panic::catch_unwind(|| {
                 let _: Result<(), AppError> = with_file_rollback(&options, || {
-                    crate::mcode_config::write_and_commit(
+                    crate::config::write_and_commit(
                         &path,
                         || sync_file(&path, &options, "limited", Change::Disable),
                         || panic!("commit interrupted"),

@@ -74,7 +74,6 @@ import {
   MatrixColumnHighlight,
   MatrixSearch,
   NeutralBadge,
-  ompDiscoveryColumnNote,
   resolveBulkScope,
   showUndoToast,
 } from "@/components/mcp/AppMatrix";
@@ -587,7 +586,6 @@ const UnifiedSkillsPanel: React.FC<UnifiedSkillsPanelProps> = ({
   const uninstallIds = async (ids: string[]) => {
     if (!beginWrite(true)) return;
     const done: InstalledSkill[] = [];
-    let piWarning: string | undefined;
     let backupPath: string | undefined;
     try {
       for (const id of ids) {
@@ -595,13 +593,6 @@ const UnifiedSkillsPanel: React.FC<UnifiedSkillsPanelProps> = ({
         try {
           const result = await uninstallMutation.mutateAsync(id);
           if (skill) done.push(skill);
-          if (result.preservedPiPath) {
-            piWarning = t("skills.uninstallPiPreserved", {
-              path: result.preservedPiPath,
-            });
-          } else if (result.piCleanupIncomplete) {
-            piWarning = t("skills.uninstallPiCleanupIncomplete");
-          }
           if (result.backupPath) backupPath = result.backupPath;
         } catch (error) {
           toast.error(t("common.error"), {
@@ -625,14 +616,12 @@ const UnifiedSkillsPanel: React.FC<UnifiedSkillsPanelProps> = ({
         : t("skillsPage.toast.uninstalledMany", { count: done.length });
     const options = {
       description:
-        piWarning ??
-        (done.length === 1 && backupPath
+        done.length === 1 && backupPath
           ? t("skills.backup.location", { path: backupPath })
-          : t("skillsPage.toast.backupAt", { path: BACKUP_DIR })),
+          : t("skillsPage.toast.backupAt", { path: BACKUP_DIR }),
       closeButton: true,
     };
-    if (piWarning) toast.warning(text, options);
-    else toast.success(text, options);
+    toast.success(text, options);
   };
 
   const updateIds = async (ids: string[], allowOpenDialog = false) => {
@@ -1264,7 +1253,6 @@ const UnifiedSkillsPanel: React.FC<UnifiedSkillsPanelProps> = ({
               </div>
               <div className="flex shrink-0">
                 {appIds.map((app) => {
-                  const isPi = app === "pi";
                   const onInScope = scope.rows.filter(
                     (skill) => skill.apps[app],
                   ).length;
@@ -1288,16 +1276,6 @@ const UnifiedSkillsPanel: React.FC<UnifiedSkillsPanelProps> = ({
                       scopeKind={scope.kind}
                       noun={noun}
                       disabled={controlsDisabled}
-                      title={isPi ? t("skillsPage.piColumnTitle") : undefined}
-                      help={
-                        isPi
-                          ? {
-                              title: t("skillsPage.piHelpTitle"),
-                              body: t("skillsPage.piHelp"),
-                            }
-                          : undefined
-                      }
-                      {...ompDiscoveryColumnNote(app, t)}
                       extraAction={{
                         label:
                           statusFilter === appFilter

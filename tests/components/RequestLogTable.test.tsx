@@ -498,17 +498,17 @@ describe("RequestLogTable optional columns", () => {
             latencyMs: 12_340,
             statusCode: 200,
           },
-          // Gemini：不上报缓存写入。命中率用后端给的新增输入：1 + 0 + 999
+          // Antigravity：缓存写入为 0。命中率用后端给的新增输入：1 + 0 + 999
           {
             ...base,
-            requestId: "gemini",
-            appType: "gemini",
+            requestId: "agy-session",
+            appType: "agy",
             inputTokens: 1_000,
             freshInputTokens: 1,
             cacheCreationTokens: 0,
             cacheReadTokens: 999,
             latencyMs: 4_000,
-            dataSource: "gemini_session",
+            dataSource: "agy_session",
             statusCode: 200,
           },
           // Codex：上报缓存写入，数字要显示出来
@@ -549,7 +549,7 @@ describe("RequestLogTable optional columns", () => {
       />,
     );
     // 给每行打个标记，按列头找单元格
-    for (const id of ["claude", "gemini", "codex", "failed"]) {
+    for (const id of ["claude", "agy-session", "codex", "failed"]) {
       screen.getByTitle(id).setAttribute("data-request", id);
     }
 
@@ -559,15 +559,12 @@ describe("RequestLogTable optional columns", () => {
     expect(claude("usage.logColumns.duration")).toHaveTextContent("12.3s");
     expect(claude("usage.statusCode")).toHaveTextContent("200");
 
-    const gemini = cellsOf("gemini");
-    expect(gemini("usage.logColumns.cacheWrite")).toHaveTextContent("—");
-    expect(gemini("usage.logColumns.cacheWrite")).toHaveAttribute(
-      "title",
-      "usage.cacheWriteNotReported",
-    );
+    const agy = cellsOf("agy-session");
+    expect(agy("usage.logColumns.cacheWrite")).toHaveTextContent("—");
+    expect(agy("usage.logColumns.cacheWrite")).toHaveAttribute("title", "0");
     // 999 / 1000 不进成 100%
-    expect(gemini("usage.logColumns.hitRate")).toHaveTextContent("99.9%");
-    expect(gemini("usage.logColumns.duration")).toHaveTextContent("≈4.0s");
+    expect(agy("usage.logColumns.hitRate")).toHaveTextContent("99.9%");
+    expect(agy("usage.logColumns.duration")).toHaveTextContent("≈4.0s");
 
     const codex = cellsOf("codex");
     expect(codex("usage.logColumns.cacheWrite")).toHaveTextContent("600");

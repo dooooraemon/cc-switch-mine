@@ -51,7 +51,7 @@ fn provider_list_batches_endpoints_without_crossing_apps_or_changing_order() {
         .unwrap()
         .custom_endpoints
         .is_empty());
-    assert!(db.get_all_providers(&AppType::Gemini).unwrap().is_empty());
+    assert!(db.get_all_providers(&AppType::Agy).unwrap().is_empty());
     assert_eq!(
         db.get_all_providers(&AppType::Codex).unwrap()["z"]
             .meta

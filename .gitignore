@@ -9,6 +9,8 @@ release/
 .npmrc
 CLAUDE.md
 AGENTS.md
+# 项目级约束文件需要纳入版本管理
+!AGENTS.md
 GEMINI.md
 /.claude
 /.codex

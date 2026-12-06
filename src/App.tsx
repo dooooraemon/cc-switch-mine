@@ -12,13 +12,7 @@ import { useTranslation } from "react-i18next";
 import { toast } from "@/lib/toast";
 import { invoke } from "@tauri-apps/api/core";
 import { useQueryClient } from "@tanstack/react-query";
-import {
-  ExternalLink,
-  KeyRound,
-  MoreHorizontal,
-  Plus,
-  Search,
-} from "lucide-react";
+import { KeyRound, MoreHorizontal, Plus, Search } from "lucide-react";
 import { getCurrentWindow } from "@tauri-apps/api/window";
 import type { Provider, VisibleApps } from "@/types";
 import { KNOWN_APP_TYPES, type AppTypeFilter } from "@/types/usage";
@@ -27,12 +21,9 @@ import type { SubscriptionQuota } from "@/types/subscription";
 import {
   invalidateAgyLoginCaches,
   invalidateClaudeOfficialLoginCaches,
-  invalidateGrokCliLoginCaches,
 } from "@/lib/query/subscription";
 import { providersQueryOptions, useProvidersQuery } from "@/lib/query/queries";
 import { useSettingsQuery } from "@/lib/query/settings";
-import { proxyKeys } from "@/lib/query/proxy";
-import { piApi } from "@/lib/api/pi";
 import { providersApi } from "@/lib/api/providers";
 import { settingsApi } from "@/lib/api/settings";
 import type { AppId, ProviderSwitchEvent } from "@/lib/api";
@@ -43,10 +34,6 @@ import {
 } from "@/lib/api/env";
 import { useProviderActions } from "@/hooks/useProviderActions";
 import { useCopilotVscodeSyncNotifications } from "@/hooks/useCopilotVscodeSyncStatus";
-import { openclawKeys, useOpenClawHealth } from "@/hooks/useOpenClaw";
-import { hermesKeys, useOpenHermesWebUI } from "@/hooks/useHermes";
-import { zcodeKeys } from "@/hooks/useZcode";
-import { hermesApi } from "@/lib/api/hermes";
 import type { ProviderEditorSave } from "@/lib/api/providers";
 import { useProxyStatus } from "@/hooks/useProxyStatus";
 import { useUsageCacheBridge } from "@/hooks/useUsageCacheBridge";
@@ -61,11 +48,7 @@ import {
   type CodexUnifyMigrationFinished,
 } from "@/utils/codexHistorySplitHint";
 import { useLastValidValue } from "@/hooks/useLastValidValue";
-import {
-  extractErrorMessage,
-  translateKimiProviderMutationError,
-  translatePiProviderMutationError,
-} from "@/utils/errorUtils";
+import { extractErrorMessage } from "@/utils/errorUtils";
 import { isTextEditableTarget } from "@/utils/domUtils";
 import { setZoom, stepZoom } from "@/lib/interfacePrefs";
 import { deepClone } from "@/utils/deepClone";
@@ -96,12 +79,7 @@ import {
 } from "@/components/shell/AppPageHeader";
 import { WindowControls } from "@/components/shell/WindowControls";
 import { APP_DISPLAY_NAME, AppGlyph } from "@/components/shell/AppGlyph";
-import { ProfileSwitcher } from "@/components/profiles/ProfileSwitcher";
 import { ProviderList } from "@/components/providers/ProviderList";
-import {
-  hasOpencodeDefinition,
-  isNativeOpencodeConfig,
-} from "@/components/providers/forms/helpers/opencodeFormUtils";
 import { ConfirmDialog } from "@/components/ConfirmDialog";
 import { OpenTerminalDialog } from "@/components/providers/OpenTerminalDialog";
 import { discardUnsavedChanges, hasUnsavedChanges } from "@/lib/unsavedChanges";
@@ -121,7 +99,6 @@ import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { HoverTip } from "@/components/ui/hover-tip";
 import { HelpTip } from "@/components/ui/help-tip";
-import { PageTabs } from "@/components/ui/page-tabs";
 import {
   DropdownMenu,
   DropdownMenuContent,
@@ -129,23 +106,12 @@ import {
   DropdownMenuSeparator,
   DropdownMenuTrigger,
 } from "@/components/ui/dropdown-menu";
-import {
-  useDisableCurrentOmo,
-  useDisableCurrentOmoSlim,
-} from "@/lib/query/omo";
-import { invalidatePiProviderCaches, usePiCurrentState } from "@/lib/query/pi";
 import { refreshAdditiveLiveState } from "@/lib/query/additiveLiveState";
-import OpenClawHealthBanner from "@/components/openclaw/OpenClawHealthBanner";
 import { DEFAULT_VISIBLE_APPS, orderAppIds } from "@/config/appConfig";
 import { EditProviderHost } from "@/components/providers/EditProviderHost";
 import { preloadOnIdle } from "@/lib/preloadOnIdle";
 import { useCreateEditProviderStore } from "@/components/providers/editProviderStore";
-import {
-  APP_IDS,
-  APP_IDS_WITH,
-  type AppIdWith,
-  appHas,
-} from "@/config/appSpecs";
+import { APP_IDS, APP_IDS_WITH, appHas } from "@/config/appSpecs";
 
 // Keep the provider page and event listeners ready at startup. Editors, charts
 // and secondary pages are loaded when the user first opens them.
@@ -190,23 +156,6 @@ const PluginsPage = lazy(() =>
     default: m.PluginsPage,
   })),
 );
-const WorkspaceFilesPanel = lazy(
-  () => import("@/components/workspace/WorkspaceFilesPanel"),
-);
-const EnvPanel = lazy(() => import("@/components/openclaw/EnvPanel"));
-const ToolsPanel = lazy(() => import("@/components/openclaw/ToolsPanel"));
-const AgentsDefaultsPanel = lazy(
-  () => import("@/components/openclaw/AgentsDefaultsPanel"),
-);
-const HermesMemoryPanel = lazy(
-  () => import("@/components/hermes/HermesMemoryPanel"),
-);
-const HermesMemorySaveButton = lazy(() =>
-  import("@/components/hermes/HermesMemoryPanel").then((m) => ({
-    default: m.HermesMemorySaveButton,
-  })),
-);
-
 function PageLoading() {
   const { t } = useTranslation();
   return (
@@ -218,14 +167,6 @@ function PageLoading() {
     </div>
   );
 }
-
-interface SyncStatusUpdatedPayload {
-  source?: string;
-  status?: string;
-  error?: string;
-}
-
-type OpenClawConfigTab = "env" | "tools" | "agents";
 
 const getInitialApp = (): AppId => {
   const saved = localStorage.getItem(APP_STORAGE_KEY) as AppId | null;
@@ -248,8 +189,6 @@ function App() {
   const [appConfigScrollTarget, setAppConfigScrollTarget] = useState<AppId>();
   // 进设置前停留的页面：设置目录里的「← 返回」回到这里
   const settingsReturnViewRef = useRef<View>("providers");
-  const [openclawConfigTab, setOpenclawConfigTab] =
-    useState<OpenClawConfigTab>("env");
   const [promptsApp, setPromptsApp] = useState<AppId>(() =>
     appHas(sharedFeatureApp, "prompts") ? sharedFeatureApp : "claude",
   );
@@ -262,7 +201,6 @@ function App() {
   const [providerSearchOpen, setProviderSearchOpen] = useState(false);
   const [connectionStatusSlot, setConnectionStatusSlot] =
     useState<HTMLDivElement | null>(null);
-  const isQoder = activeApp === "qoder";
   useEffect(() => {
     setProviderSearchOpen(false);
   }, [activeApp, currentView]);
@@ -418,62 +356,23 @@ function App() {
   const { data, isLoading, refetch } = useProvidersQuery(activeApp, {
     isProxyRunning: currentAppUsesProxy && isProxyRunning,
   });
-  const { data: piCurrentState } = usePiCurrentState(activeApp === "pi");
   const providers = useMemo(() => data?.providers ?? {}, [data]);
   const currentProviderId = data?.currentProviderId ?? "";
-  const isOpenClawView = activeApp === "openclaw" && isAppPage(currentView);
-  const { data: openclawHealthWarnings = [] } =
-    useOpenClawHealth(isOpenClawView);
   const {
     addProvider,
     updateProvider,
     switchProvider,
     deleteProvider,
     saveUsageScript,
-    setAsDefaultModel,
   } = useProviderActions(
     activeApp,
     isProxyRunning && isCurrentAppTakeoverActive,
   );
-  const handleEnablePiProvider = async (
-    provider: Provider,
-    app: AppIdWith<"piFamily">,
-  ) => {
-    try {
-      await providersApi.switch(provider.id, app);
-      await invalidatePiProviderCaches(queryClient, app);
-      await providersApi.updateTrayMenu().catch((error) => {
-        console.error(
-          "Failed to update tray menu after enabling Pi provider",
-          error,
-        );
-      });
-      toast.success(
-        t(`${app}.provider.enabled`, {
-          defaultValue: "已在 Pi 中启用",
-        }),
-        { closeButton: true },
-      );
-    } catch (error) {
-      const detail = extractErrorMessage(error);
-      toast.error(
-        t(`${app}.provider.enableFailed`, {
-          defaultValue: "无法在 Pi 中启用此供应商",
-        }),
-        {
-          description:
-            translatePiProviderMutationError(detail, t) || detail || undefined,
-          closeButton: true,
-        },
-      );
-    }
-  };
 
-  // Kimi「添加」只写进 config.toml、不改默认模型；「切换」走 switchProvider。
-  // Copilot CLI 的自带模型卡同理：「添加」只写进 providers.json，默认模型在 copilot 里用 /model 选
+  // Copilot CLI 的自带模型卡：「添加」只写进 providers.json，默认模型在 copilot 里用 /model 选
   const handleAddNativeProvider = async (
     provider: Provider,
-    app: "kimi" | "copilot" | "qoder",
+    app: "copilot",
   ) => {
     try {
       await providersApi.addToLiveConfig(provider.id, app);
@@ -500,40 +399,6 @@ function App() {
     );
   };
 
-  const disableOmoMutation = useDisableCurrentOmo();
-  const handleDisableOmo = () => {
-    disableOmoMutation.mutate(undefined, {
-      onSuccess: () => {
-        toast.success(t("omo.disabled", { defaultValue: "OMO 已停用" }));
-      },
-      onError: (error: Error) => {
-        toast.error(
-          t("omo.disableFailed", {
-            defaultValue: "停用 OMO 失败: {{error}}",
-            error: extractErrorMessage(error),
-          }),
-        );
-      },
-    });
-  };
-
-  const disableOmoSlimMutation = useDisableCurrentOmoSlim();
-  const handleDisableOmoSlim = () => {
-    disableOmoSlimMutation.mutate(undefined, {
-      onSuccess: () => {
-        toast.success(t("omo.disabled", { defaultValue: "OMO 已停用" }));
-      },
-      onError: (error: Error) => {
-        toast.error(
-          t("omo.disableFailed", {
-            defaultValue: "停用 OMO 失败: {{error}}",
-            error: extractErrorMessage(error),
-          }),
-        );
-      },
-    });
-  };
-
   useEffect(() => {
     let unsubscribe: (() => void) | undefined;
     let active = true;
@@ -558,10 +423,6 @@ function App() {
               await invalidateAgyLoginCaches(queryClient, {
                 awaitQuota: false,
               });
-            }
-            if (event.appType === "grokbuild") {
-              // 托盘切卡同样可能把 Grok CLI 原登录收成新账号、换成绑定的号
-              await invalidateGrokCliLoginCaches(queryClient);
             }
             // 切换会顺带刷新托管 ChatGPT 账号的令牌（托盘切换也一样）：
             // 重查停在失败上的账号额度，免得主界面一直显示旧的「登录过期」
@@ -605,53 +466,6 @@ function App() {
   useTauriEvent<CodexUnifyMigrationFinished>(
     CODEX_UNIFY_MIGRATION_FINISHED_EVENT,
     (payload) => showCodexUnifyMigrationFinished(payload, t),
-  );
-
-  // 应用项目后刷新相关缓存（providers 由既有 provider-switched 监听承接；
-  // proxy 状态由后端直接改 DB，不走 mutation，必须显式刷新）
-  useTauriEvent("profile-applied", async () => {
-    await queryClient.invalidateQueries({ queryKey: ["profiles"] });
-    await queryClient.invalidateQueries({ queryKey: ["mcp", "all"] });
-    await queryClient.invalidateQueries({ queryKey: ["skills"] });
-    await queryClient.invalidateQueries({
-      queryKey: proxyKeys.takeoverStatus,
-    });
-    await queryClient.invalidateQueries({ queryKey: proxyKeys.status });
-    await queryClient.invalidateQueries({
-      queryKey: ["providers", "claude-desktop"],
-    });
-  });
-
-  useTauriEvent<SyncStatusUpdatedPayload | null | undefined>(
-    "webdav-sync-status-updated",
-    async (payload) => {
-      const statusPayload = payload ?? {};
-      await queryClient.invalidateQueries({ queryKey: ["settings"] });
-      if (statusPayload.source !== "auto" || statusPayload.status !== "error") {
-        return;
-      }
-      toast.error(
-        t("settings.webdavSync.autoSyncFailedToast", {
-          error: statusPayload.error || t("common.unknown"),
-        }),
-      );
-    },
-  );
-
-  useTauriEvent<SyncStatusUpdatedPayload | null | undefined>(
-    "s3-sync-status-updated",
-    async (payload) => {
-      const statusPayload = payload ?? {};
-      await queryClient.invalidateQueries({ queryKey: ["settings"] });
-      if (statusPayload.source !== "auto" || statusPayload.status !== "error") {
-        return;
-      }
-      toast.error(
-        t("settings.s3Sync.autoSyncFailedToast", {
-          error: statusPayload.error || t("common.unknown"),
-        }),
-      );
-    },
   );
 
   useTauriEvent<{ appType: string; providerName: string }>(
@@ -1103,11 +917,6 @@ function App() {
     };
   }, []);
 
-  const [launchDashboardOpen, setLaunchDashboardOpen] = useState(false);
-  const openHermesWebUI = useOpenHermesWebUI(() =>
-    setLaunchDashboardOpen(true),
-  );
-
   const handleOpenWebsite = async (url: string) => {
     try {
       await settingsApi.openExternal(url);
@@ -1138,24 +947,18 @@ function App() {
     const { provider, action } = confirmAction;
 
     if (action === "remove") {
-      // Remove from live config only (for additive mode apps like OpenCode/OpenClaw)
+      // Remove from live config only (for additive mode apps)
       // Does NOT delete from database - provider remains in the list
       try {
         await providersApi.removeFromLiveConfig(provider.id, activeApp);
       } catch (error) {
         const detail = extractErrorMessage(error);
-        const description =
-          (appHas(activeApp, "piFamily")
-            ? translatePiProviderMutationError(detail, t)
-            : activeApp === "kimi"
-              ? translateKimiProviderMutationError(detail, t)
-              : "") || detail;
         // 默认模型可能在客户端里改过、页面还是旧的：失败了也重读，让「默认」和移除按钮跟上
         void refreshAdditiveLiveState(queryClient, activeApp).catch(
           () => undefined,
         );
         toast.error(t("notifications.removeFromConfigFailed"), {
-          description: description || t("common.unknown"),
+          description: detail || t("common.unknown"),
           closeButton: true,
         });
         return;
@@ -1168,13 +971,9 @@ function App() {
         );
       });
       toast.success(
-        appHas(activeApp, "piFamily")
-          ? t(`${activeApp}.provider.removed`, {
-              defaultValue: "已从 Pi 移除",
-            })
-          : t("notifications.removeFromConfigSuccess", {
-              defaultValue: "已从配置移除",
-            }),
+        t("notifications.removeFromConfigSuccess", {
+          defaultValue: "已从配置移除",
+        }),
         { closeButton: true },
       );
     } else {
@@ -1205,38 +1004,6 @@ function App() {
   };
 
   const handleDuplicateProvider = async (provider: Provider) => {
-    // CodeBuddy's provider key is the model id sent upstream and is locked in
-    // the editor, so a "-copy" key would be an unusable model. Cards hide the
-    // action; this guards any other caller.
-    if (activeApp === "codebuddy") return;
-    if (
-      activeApp === "opencode" &&
-      provider.category !== "omo" &&
-      provider.category !== "omo-slim"
-    ) {
-      // A copy gets a new ID, so it cannot inherit a built-in definition.
-      // Native V2 declarations name their package in `package`, not `npm`.
-      const isNative = isNativeOpencodeConfig(
-        JSON.stringify(provider.settingsConfig),
-        provider.meta?.opencodeConfigFormat,
-      );
-      if (
-        !hasOpencodeDefinition(
-          provider.settingsConfig,
-          isNative ? "package" : "npm",
-        )
-      ) {
-        toast.error(
-          t(
-            isNative
-              ? "opencode.duplicateRequiresNativeDefinition"
-              : "opencode.duplicateRequiresDefinition",
-          ),
-        );
-        return;
-      }
-    }
-
     const newSortIndex =
       provider.sortIndex !== undefined ? provider.sortIndex + 1 : undefined;
 
@@ -1254,100 +1021,7 @@ function App() {
       iconColor: provider.iconColor,
     };
 
-    if (
-      activeApp === "opencode" ||
-      activeApp === "openclaw" ||
-      activeApp === "hermes" ||
-      activeApp === "zcode" ||
-      activeApp === "pi" ||
-      activeApp === "omp"
-    ) {
-      let liveProviderIds: string[] = [];
-      try {
-        liveProviderIds =
-          activeApp === "opencode"
-            ? await queryClient.ensureQueryData({
-                queryKey: ["opencodeLiveProviderIds"],
-                queryFn: () => providersApi.getOpenCodeLiveProviderIds(),
-              })
-            : activeApp === "openclaw"
-              ? await queryClient.ensureQueryData({
-                  queryKey: openclawKeys.liveProviderIds,
-                  queryFn: () => providersApi.getOpenClawLiveProviderIds(),
-                })
-              : activeApp === "hermes"
-                ? await queryClient.ensureQueryData({
-                    queryKey: hermesKeys.liveProviderIds,
-                    queryFn: () => providersApi.getHermesLiveProviderIds(),
-                  })
-                : activeApp === "zcode"
-                  ? await queryClient.ensureQueryData({
-                      queryKey: zcodeKeys.liveProviderIds,
-                      queryFn: () => providersApi.getZCodeLiveProviderIds(),
-                    })
-                  : (
-                      await queryClient.ensureQueryData({
-                        queryKey: [activeApp, "currentState"],
-                        queryFn: () =>
-                          piApi.getCurrentState(
-                            activeApp === "omp" ? "omp" : "pi",
-                          ),
-                      })
-                    ).enabledProviderIds;
-      } catch (error) {
-        console.error(
-          "[App] Failed to load live provider IDs for duplication",
-          error,
-        );
-        const errorMessage = extractErrorMessage(error);
-        toast.error(
-          t("provider.duplicateLiveIdsLoadFailed", {
-            defaultValue: "读取配置中的供应商标识失败，请先修复配置后再试",
-          }) + (errorMessage ? `: ${errorMessage}` : ""),
-        );
-        return;
-      }
-      const existingKeys = Array.from(
-        new Set([...Object.keys(providers), ...liveProviderIds]),
-      );
-      duplicatedProvider.providerKey = generateUniqueProviderCopyKey(
-        provider.id,
-        existingKeys,
-      );
-      duplicatedProvider.addToLive = false;
-    } else if (
-      activeApp === "mcode" ||
-      activeApp === "dsh" ||
-      activeApp === "kimi"
-    ) {
-      // The MCode list already includes its live custom nodes; the backend
-      // rejects a key that MCode itself owns.
-      duplicatedProvider.providerKey = generateUniqueProviderCopyKey(
-        provider.id,
-        Object.keys(providers),
-      );
-      if (activeApp === "kimi") {
-        const models = duplicatedProvider.settingsConfig.models ?? {};
-        duplicatedProvider.settingsConfig.models = Object.fromEntries(
-          Object.entries(models).map(([key, value]) => [
-            `${duplicatedProvider.providerKey}/${key.startsWith(`${provider.id}/`) ? key.slice(provider.id.length + 1) : key}`,
-            {
-              ...(value as Record<string, unknown>),
-              provider: duplicatedProvider.providerKey,
-            },
-          ]),
-        );
-        duplicatedProvider.addToLive = false;
-      }
-    } else if (activeApp === "workbuddy") {
-      // WorkBuddy model IDs are unique across models.json, so a copy that kept
-      // the same models would collide; keep it out of the file until edited.
-      duplicatedProvider.providerKey = generateUniqueProviderCopyKey(
-        provider.id,
-        Object.keys(providers),
-      );
-      duplicatedProvider.addToLive = false;
-    } else if (activeApp === "agy") {
+    if (activeApp === "agy") {
       // Copy the launch profile without switching the global agy login.
       duplicatedProvider.addToLive = false;
     } else if (activeApp === "copilot") {
@@ -1402,22 +1076,14 @@ function App() {
   const confirmActionMessage = useMemo(() => {
     if (!confirmAction) return "";
 
-    const message =
-      confirmAction.action === "remove"
-        ? t("confirm.removeProviderMessage", {
-            name: confirmAction.provider.name,
-          })
-        : t("confirm.deleteProviderMessage", {
-            name: confirmAction.provider.name,
-          });
-    const isPiGlobalDefault =
-      activeApp === "pi" &&
-      piCurrentState?.defaultProviderId === confirmAction.provider.id;
-
-    return isPiGlobalDefault
-      ? `${message}\n\n${t("confirm.piDefaultProviderWarning")}`
-      : message;
-  }, [activeApp, confirmAction, piCurrentState?.defaultProviderId, t]);
+    return confirmAction.action === "remove"
+      ? t("confirm.removeProviderMessage", {
+          name: confirmAction.provider.name,
+        })
+      : t("confirm.deleteProviderMessage", {
+          name: confirmAction.provider.name,
+        });
+  }, [confirmAction, t]);
 
   const handleImportSuccess = async () => {
     try {
@@ -1516,15 +1182,6 @@ function App() {
     </DropdownMenu>
   );
 
-  const appPageName =
-    currentView === "workspace"
-      ? t("appPage.workspace")
-      : currentView === "openclawConfig"
-        ? t("appPage.openclawConfig")
-        : currentView === "hermesMemory"
-          ? t("appPage.memory")
-          : undefined;
-
   const renderAppPageHeader = () => (
     <AppPageHeader
       variant="app"
@@ -1539,34 +1196,9 @@ function App() {
           />
         ) : undefined
       }
-      subtitle={
-        activeApp === "openclaw" ||
-        activeApp === "hermes" ||
-        (currentView === "providers" && modeAppId)
-          ? undefined
-          : appPageName
-      }
+      subtitle={undefined}
       actions={
         <>
-          {currentView === "providers" &&
-            activeApp !== "mcode" &&
-            activeApp !== "dsh" &&
-            activeApp !== "kimi" &&
-            activeApp !== "workbuddy" &&
-            !isQoder &&
-            (settingsData?.showProfileSwitcher ?? false) && (
-              <ProfileSwitcher activeApp={activeApp} />
-            )}
-          {activeApp === "hermes" && (
-            <Button
-              variant="quiet"
-              size="regular"
-              onClick={() => void openHermesWebUI()}
-            >
-              {t("appPage.webUi")}
-              <ExternalLink className="h-3.5 w-3.5" />
-            </Button>
-          )}
           {currentView === "providers" &&
             (settingsData?.showProviderSearch ?? true) && (
               <HoverTip
@@ -1597,55 +1229,11 @@ function App() {
               {t("provider.addProvider")}
             </Button>
           )}
-          {currentView === "hermesMemory" && (
-            <Suspense fallback={null}>
-              <HermesMemorySaveButton />
-            </Suspense>
-          )}
           {appMenu}
         </>
       }
     />
   );
-
-  // OpenClaw / Hermes 没有模式 tab，那一行放它们自己的页面导航。
-  // 换整块内容的是页面导航，用下划线页签；分段控件只留给模式和页内筛选。
-  const renderAppSegments = () => {
-    if (activeApp === "openclaw") {
-      return (
-        <div className="shrink-0 px-6 pt-2">
-          <PageTabs
-            aria-label={APP_DISPLAY_NAME.openclaw}
-            idPrefix="openclaw-page"
-            value={currentView}
-            onValueChange={(view) => setCurrentView(view)}
-            items={[
-              { value: "providers", label: t("appPage.providers") },
-              { value: "workspace", label: t("appPage.workspace") },
-              { value: "openclawConfig", label: t("appPage.openclawConfig") },
-            ]}
-          />
-        </div>
-      );
-    }
-    if (activeApp === "hermes") {
-      return (
-        <div className="shrink-0 px-6 pt-2">
-          <PageTabs
-            aria-label={APP_DISPLAY_NAME.hermes}
-            idPrefix="hermes-page"
-            value={currentView}
-            onValueChange={(view) => setCurrentView(view)}
-            items={[
-              { value: "providers", label: t("appPage.providers") },
-              { value: "hermesMemory", label: t("appPage.memory") },
-            ]}
-          />
-        </div>
-      );
-    }
-    return null;
-  };
 
   const listCallbacks = {
     onEdit: (provider: Provider) =>
@@ -1659,7 +1247,6 @@ function App() {
       activeApp === "claude" ||
       activeApp === "codex" ||
       activeApp === "agy" ||
-      activeApp === "grokbuild" ||
       activeApp === "copilot"
         ? setTerminalProvider
         : undefined,
@@ -1714,34 +1301,14 @@ function App() {
             appId={activeApp}
             isLoading={isLoading}
             onSwitch={(provider) =>
-              void (appHas(activeApp, "piFamily")
-                ? handleEnablePiProvider(provider, activeApp)
-                : activeApp === "kimi" ||
-                    activeApp === "copilot" ||
-                    activeApp === "qoder"
-                  ? handleAddNativeProvider(provider, activeApp)
-                  : switchProvider(provider))
+              void (activeApp === "copilot"
+                ? handleAddNativeProvider(provider, activeApp)
+                : switchProvider(provider))
             }
             onRemoveFromConfig={
               appHas(activeApp, "additive")
                 ? (provider) => setConfirmAction({ provider, action: "remove" })
                 : undefined
-            }
-            onDisableOmo={
-              activeApp === "opencode" ? handleDisableOmo : undefined
-            }
-            onDisableOmoSlim={
-              activeApp === "opencode" ? handleDisableOmoSlim : undefined
-            }
-            onSetAsDefault={
-              activeApp === "openclaw" ||
-              activeApp === "opencode" ||
-              activeApp === "qoder"
-                ? (provider, modelId) =>
-                    void setAsDefaultModel(provider, modelId)
-                : activeApp === "hermes" || activeApp === "kimi"
-                  ? (provider) => void switchProvider(provider)
-                  : undefined
             }
           />
         </div>
@@ -1750,67 +1317,10 @@ function App() {
   };
 
   const renderAppPage = () => {
-    const body = (() => {
-      switch (currentView) {
-        case "workspace":
-          return <WorkspaceFilesPanel />;
-        case "openclawConfig":
-          return (
-            <>
-              {/* 二级页签：小一号、不画整行底线，挂在一级页签下面 */}
-              <div className="shrink-0 px-6 pt-1">
-                <PageTabs
-                  size="sm"
-                  aria-label={t("appPage.openclawConfig")}
-                  idPrefix="openclaw-config"
-                  controls="main-content"
-                  value={openclawConfigTab}
-                  onValueChange={setOpenclawConfigTab}
-                  items={[
-                    { value: "env", label: t("openclaw.env.title") },
-                    { value: "tools", label: t("openclaw.tools.title") },
-                    { value: "agents", label: t("openclaw.agents.title") },
-                  ]}
-                />
-              </div>
-              <div
-                id="main-content"
-                role="tabpanel"
-                aria-labelledby={`openclaw-config-${openclawConfigTab}`}
-                className="min-h-0 flex-1 overflow-y-auto scroll-stable"
-              >
-                {openclawConfigTab === "env" ? (
-                  <EnvPanel />
-                ) : openclawConfigTab === "tools" ? (
-                  <ToolsPanel />
-                ) : (
-                  <AgentsDefaultsPanel />
-                )}
-              </div>
-            </>
-          );
-        case "hermesMemory":
-          return (
-            <div
-              id="main-content"
-              className="min-h-0 flex-1 overflow-y-auto scroll-stable"
-            >
-              <HermesMemoryPanel onOpenWebUI={openHermesWebUI} />
-            </div>
-          );
-        default:
-          return renderProviderList();
-      }
-    })();
-
     return (
       <>
         {renderAppPageHeader()}
-        {renderAppSegments()}
-        {isOpenClawView && openclawHealthWarnings.length > 0 && (
-          <OpenClawHealthBanner warnings={openclawHealthWarnings} />
-        )}
-        {body}
+        {renderProviderList()}
       </>
     );
   };
@@ -2066,28 +1576,6 @@ function App() {
           proceed?.();
         }}
         onCancel={() => setPendingLeave(null)}
-      />
-
-      <ConfirmDialog
-        isOpen={launchDashboardOpen}
-        title={t("hermes.webui.launchConfirmTitle")}
-        message={t("hermes.webui.launchConfirmMessage")}
-        confirmText={t("hermes.webui.launchConfirmAction")}
-        variant="info"
-        onConfirm={() => {
-          setLaunchDashboardOpen(false);
-          void (async () => {
-            try {
-              await hermesApi.launchDashboard();
-              toast.success(t("hermes.webui.launching"));
-            } catch (error) {
-              toast.error(t("hermes.webui.launchFailed"), {
-                description: extractErrorMessage(error) || undefined,
-              });
-            }
-          })();
-        }}
-        onCancel={() => setLaunchDashboardOpen(false)}
       />
 
       <DeepLinkImportDialog />

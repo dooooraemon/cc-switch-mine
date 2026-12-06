@@ -22,13 +22,12 @@ vi.mock("@/components/providers/forms/hooks", async (importOriginal) => {
     ...actual,
     useCopilotAuth: () => signedOut,
     useCodexOauth: () => signedOut,
-    useXaiOauth: () => signedOut,
   };
 });
 
 function renderLogin(
   env: Record<string, string> = {},
-  appId: "agy" | "gemini" = "agy",
+  appId: "agy" = "agy",
   category: "official" | "custom" = "custom",
 ) {
   const onSubmit = vi.fn();
@@ -95,15 +94,6 @@ describe("Antigravity login and API authentication", () => {
     const onSubmit = renderLogin({
       GOOGLE_GEMINI_BASE_URL: "https://relay.example",
     });
-    fireEvent.click(screen.getByRole("button", { name: "save-provider" }));
-    expect(
-      await screen.findByRole("button", { name: "仍要保存" }),
-    ).toBeInTheDocument();
-    expect(onSubmit).not.toHaveBeenCalled();
-  });
-
-  it("preserves Gemini CLI custom-provider validation", async () => {
-    const onSubmit = renderLogin({}, "gemini");
     fireEvent.click(screen.getByRole("button", { name: "save-provider" }));
     expect(
       await screen.findByRole("button", { name: "仍要保存" }),

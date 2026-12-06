@@ -496,7 +496,7 @@ fn update_model_pricing_batch_inner(
         for entry in &entries {
             changed += upsert_pricing(&transaction, entry)?;
         }
-        crate::mcode_config::write_and_commit(
+        crate::config::write_and_commit(
             &model_pricing_file_path(),
             || write_file_unlocked(&file),
             || transaction.commit().map_err(AppError::from),
@@ -556,7 +556,7 @@ pub fn delete_model_pricing(db: &Database, model_id: &str) -> Result<(), AppErro
         "DELETE FROM model_pricing WHERE model_id = ?1",
         params![model_id],
     )?;
-    crate::mcode_config::write_and_commit(
+    crate::config::write_and_commit(
         &model_pricing_file_path(),
         || write_file_unlocked(&file),
         || transaction.commit().map_err(AppError::from),

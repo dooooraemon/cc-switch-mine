@@ -112,14 +112,12 @@ fn saving_inactive_prompts_keeps_a_hand_written_file_until_the_last_enabled_one_
     let _guard = test_mutex().lock().unwrap();
     reset_test_fs();
     let home = ensure_test_home();
-    let hermes_dir = home.join(".hermes");
     update_settings(AppSettings::default()).unwrap();
     let state = create_test_state().unwrap();
 
     for (app, path) in [
         (AppType::Claude, home.join(".claude/CLAUDE.md")),
         (AppType::Codex, home.join(".codex/AGENTS.md")),
-        (AppType::Hermes, hermes_dir.join("SOUL.md")),
     ] {
         let hand_written = "hand-written instructions\n";
         fs::create_dir_all(path.parent().unwrap()).unwrap();
@@ -180,39 +178,6 @@ fn saving_inactive_prompts_keeps_a_hand_written_file_until_the_last_enabled_one_
         PromptService::upsert_prompt(&state, app.clone(), "linked", disabled).unwrap();
         assert_eq!(fs::read_to_string(&path).unwrap(), "");
     }
-
-    update_settings(AppSettings::default()).unwrap();
-    let _ = fs::remove_dir_all(&hermes_dir);
-}
-
-#[test]
-fn omp_prompts_write_agents_md_in_the_agent_directory() {
-    let _guard = test_mutex().lock().unwrap();
-    reset_test_fs();
-    let home = ensure_test_home();
-    let agent_dir = home.join("custom-omp/agent");
-    update_settings(AppSettings {
-        omp_config_dir: Some(agent_dir.to_string_lossy().into_owned()),
-        ..AppSettings::default()
-    })
-    .unwrap();
-    let state = create_test_state().unwrap();
-
-    let prompt = Prompt {
-        id: "global".into(),
-        name: "Global".into(),
-        content: "Use the project conventions.".into(),
-        description: None,
-        enabled: false,
-        created_at: None,
-        updated_at: None,
-    };
-    PromptService::upsert_prompt(&state, AppType::Omp, "global", prompt).unwrap();
-    PromptService::enable_prompt(&state, AppType::Omp, "global").unwrap();
-    assert_eq!(
-        fs::read_to_string(agent_dir.join("AGENTS.md")).unwrap(),
-        "Use the project conventions."
-    );
 
     update_settings(AppSettings::default()).unwrap();
 }

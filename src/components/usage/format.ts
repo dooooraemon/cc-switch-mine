@@ -1,9 +1,3 @@
-import {
-  isTraditionalChineseTag,
-  LANGUAGES,
-  languageFromLocale,
-  normalizeLanguageTag,
-} from "@/i18n/languages";
 import type { UsageDisplaySettings } from "@/types";
 export function parseFiniteNumber(value: unknown): number | null {
   if (typeof value === "number") {
@@ -487,11 +481,9 @@ export function formatTokensCompact(value: unknown, locale?: string): string {
   return String(num);
 }
 
-/** 语言码或系统区域对应的日期数字 locale；空值用 en-US。 */
-export function getLocaleFromLanguage(language: string): string {
-  if (!language) return "en-US";
-  const id = languageFromLocale(normalizeLanguageTag(language));
-  return LANGUAGES.find((entry) => entry.id === id)!.locale;
+/** 固定返回简体中文日期数字 locale `zh-CN`。 */
+export function getLocaleFromLanguage(_language: string): string {
+  return "zh-CN";
 }
 
 interface I18nLike {
@@ -499,68 +491,32 @@ interface I18nLike {
   language?: string;
 }
 
-export function getResolvedLang(i18n: I18nLike): string {
-  return i18n.resolvedLanguage || i18n.language || "en";
+export function getResolvedLang(_i18n: I18nLike): string {
+  return "zh";
 }
 
-function usesChineseJapanesePunctuation(lang: string): boolean {
-  const normalized = normalizeLanguageTag(lang);
-  return (
-    normalized === "zh" ||
-    normalized.startsWith("zh-") ||
-    normalized === "ja" ||
-    normalized.startsWith("ja-")
-  );
+/** 并列的名字：中文用「、」。 */
+export function joinNames(items: readonly string[], _lang: string): string {
+  return items.join("、");
 }
 
-/** 并列的名字：中日文用「、」，其他语言用逗号。 */
-export function joinNames(items: readonly string[], lang: string): string {
-  return items.join(usesChineseJapanesePunctuation(lang) ? "、" : ", ");
-}
-
-/** 并列的分句：中日文用「；」，其他语言用分号。 */
-export function joinClauses(items: readonly string[], lang: string): string {
-  return items.join(usesChineseJapanesePunctuation(lang) ? "；" : "; ");
+/** 并列的分句：中文用「；」。 */
+export function joinClauses(items: readonly string[], _lang: string): string {
+  return items.join("；");
 }
 
 /**
- * Token 数量的紧凑显示。
- *
- * Why: 中日文用户期待 "亿/万" 量纲，韩文使用 "억/만"；英文用户期待 K/M/B。共用同一份格式化
- * 逻辑避免 Hero 卡和分应用卡显示不一致。`compactDecimals=2` 用于 Hero
- * 大数副标（更精确），默认 1 位用于卡片副字段。
+ * Token 数量的紧凑显示（统一按简体中文 `亿`/`万`）。
  */
 export function formatTokensShort(
   value: number,
-  lang: string,
+  _lang: string,
   compactDecimals: 1 | 2 = 1,
 ): string {
   if (!Number.isFinite(value) || value <= 0) return "0";
   const decimals = compactDecimals;
-  const normalizedLang = normalizeLanguageTag(lang);
-  if (isTraditionalChineseTag(normalizedLang)) {
-    if (value >= 1e8) return `${(value / 1e8).toFixed(2)} 億`;
-    if (value >= 1e4) return `${(value / 1e4).toFixed(decimals)} 萬`;
-    return value.toLocaleString("zh-TW");
-  }
-  if (
-    normalizedLang === "zh" ||
-    normalizedLang.startsWith("zh-") ||
-    normalizedLang === "ja" ||
-    normalizedLang.startsWith("ja-")
-  ) {
-    if (value >= 1e8) return `${(value / 1e8).toFixed(2)} 亿`;
-    if (value >= 1e4) return `${(value / 1e4).toFixed(decimals)} 万`;
-    return value.toLocaleString();
-  }
-  if (normalizedLang === "ko" || normalizedLang.startsWith("ko-")) {
-    if (value >= 1e8) return `${(value / 1e8).toFixed(2)}억`;
-    if (value >= 1e4) return `${(value / 1e4).toFixed(decimals)}만`;
-    return value.toLocaleString("ko-KR");
-  }
-  if (value >= 1e9) return `${(value / 1e9).toFixed(2)}B`;
-  if (value >= 1e6) return `${(value / 1e6).toFixed(2)}M`;
-  if (value >= 1e3) return `${(value / 1e3).toFixed(decimals)}K`;
+  if (value >= 1e8) return `${(value / 1e8).toFixed(2)} 亿`;
+  if (value >= 1e4) return `${(value / 1e4).toFixed(decimals)} 万`;
   return value.toLocaleString();
 }
 

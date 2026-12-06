@@ -115,18 +115,7 @@ impl SkillService {
     ) -> Result<()> {
         let ssot_dir = Self::get_ssot_dir()?;
         let app_dir = Self::get_distinct_app_skills_dir(&ssot_dir, app)?;
-        if !matches!(
-            app,
-            AppType::Pi
-                | AppType::Mcode
-                | AppType::Agy
-                | AppType::Kimi
-                | AppType::Dsh
-                | AppType::Omp
-                | AppType::Copilot
-                | AppType::WorkBuddy
-                | AppType::Codebuddy
-        ) {
+        if !matches!(app, AppType::Agy | AppType::Copilot) {
             return Ok(());
         }
         let destination = app_dir.join(directory);
@@ -310,18 +299,7 @@ impl SkillService {
 
         let dest = app_dir.join(&directory);
 
-        if matches!(
-            app,
-            AppType::Pi
-                | AppType::Mcode
-                | AppType::Agy
-                | AppType::Kimi
-                | AppType::Dsh
-                | AppType::Omp
-                | AppType::Copilot
-                | AppType::WorkBuddy
-                | AppType::Codebuddy
-        ) && (dest.exists() || Self::is_symlink(&dest))
+        if matches!(app, AppType::Agy | AppType::Copilot) && (dest.exists() || Self::is_symlink(&dest))
         {
             Self::ensure_pi_skill_destination_matches(&source, &dest, &directory, app)?;
         }
@@ -519,18 +497,7 @@ impl SkillService {
         }
 
         if skill_path.exists() || Self::is_symlink(&skill_path) {
-            if matches!(
-                app,
-                AppType::Pi
-                    | AppType::Mcode
-                    | AppType::Agy
-                    | AppType::Kimi
-                    | AppType::Dsh
-                    | AppType::Omp
-                    | AppType::Copilot
-                    | AppType::WorkBuddy
-                    | AppType::Codebuddy
-            ) {
+            if matches!(app, AppType::Agy | AppType::Copilot) {
                 let source = ssot_dir.join(&directory);
                 Self::ensure_pi_skill_destination_matches(&source, &skill_path, &directory, app)?;
             }
@@ -547,19 +514,13 @@ impl SkillService {
         Self::sync_to_app_unlocked(db, app).map(|_| ())
     }
 
-    /// Skills 不由 `sync_to_app` 投影的应用：Claude Desktop、OpenClaw 不支持 Skills，
-    /// Pi 没有数据库列、按目录是否存在现算。这些应用的 skills 目录不归 CC Switch 管，
-    /// 同步时一个字节都不能碰——OpenClaw 自己的 `~/.openclaw/skills` 里和受管
-    /// Skill 同名的真实目录，否则会被当成「已关掉的投影」删掉。
+    /// Skills 不由 `sync_to_app` 投影的应用：Claude Desktop 不支持 Skills。
     pub(super) fn is_sync_managed_app(app: &AppType) -> bool {
-        !matches!(
-            app,
-            AppType::ClaudeDesktop | AppType::OpenClaw | AppType::Pi | AppType::Omp
-        )
+        !matches!(app, AppType::ClaudeDesktop)
     }
 
     /// 「立即重新同步」：按数据库里的开关和当前同步方式，把 Skill 重新投影到各应用目录，
-    /// 逐应用报告结果（Claude Desktop、OpenClaw、Pi、Omp 不由这里同步，不在结果里）。
+    /// 逐应用报告结果（Claude Desktop 不由这里同步，不在结果里）。
     pub fn resync_all_apps(db: &Arc<Database>) -> Vec<SkillAppSyncOutcome> {
         let _state_guard = skill_state_read_guard();
         AppType::all()
@@ -602,20 +563,9 @@ impl SkillService {
             .map(|skill| (skill.directory.to_lowercase(), skill))
             .collect();
 
-        // Unselected MCode, Agy, Kimi, Copilot, WorkBuddy and CodeBuddy directories may have been installed outside CC Switch.
+        // Unselected Agy and Copilot directories may have been installed outside CC Switch.
         // Explicit disable/uninstall handles removal of managed deployments.
-        if app_dir.exists()
-            && !matches!(
-                app,
-                AppType::Mcode
-                    | AppType::Agy
-                    | AppType::Kimi
-                    | AppType::Dsh
-                    | AppType::Copilot
-                    | AppType::WorkBuddy
-                    | AppType::Codebuddy
-            )
-        {
+        if app_dir.exists() && !matches!(app, AppType::Agy | AppType::Copilot) {
             for entry in fs::read_dir(&app_dir)? {
                 let entry = entry?;
                 let path = entry.path();

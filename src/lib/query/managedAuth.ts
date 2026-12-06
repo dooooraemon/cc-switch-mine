@@ -12,9 +12,3 @@ export function managedAuthStatusQuery(authProvider: ManagedAuthProvider) {
     staleTime: 30_000,
   });
 }
-
-// The proxy can expire an account or change the default without an Auth Center mutation.
-export const xaiAuthStatusQuery = {
-  ...managedAuthStatusQuery("xai_oauth"),
-  refetchInterval: 15_000,
-};

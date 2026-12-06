@@ -10,8 +10,7 @@ use crate::proxy::{
     forwarder::RequestForwarder,
     server::ProxyState,
     types::{
-        AppProxyConfig, CopilotOptimizerConfig, OptimizerConfig, PrivacyFilterConfig,
-        RectifierConfig,
+        AppProxyConfig, CopilotOptimizerConfig, OptimizerConfig, RectifierConfig,
     },
     ProxyError,
 };
@@ -74,8 +73,6 @@ pub struct RequestContext {
     pub optimizer_config: OptimizerConfig,
     /// Copilot 优化器配置
     pub copilot_optimizer_config: CopilotOptimizerConfig,
-    /// 隐私过滤器配置
-    pub privacy_filter_config: PrivacyFilterConfig,
     /// Stack 模型的请求（`mode::stack`）：直达 Stack 里的那一家，不读也不写任何路由状态。
     pub is_stack: bool,
     /// 用量记录用这个 ID，不按响应现算。Antigravity 的 genai 请求由 `labels` 拼出
@@ -123,7 +120,6 @@ impl RequestContext {
             rectifier_config,
             optimizer_config,
             copilot_optimizer_config,
-            privacy_filter_config,
             (current_provider, queue),
             stack_mode,
         ) = state
@@ -139,7 +135,6 @@ impl RequestContext {
                     db.get_rectifier_config().unwrap_or_default(),
                     db.get_optimizer_config().unwrap_or_default(),
                     db.get_copilot_optimizer_config().unwrap_or_default(),
-                    db.get_privacy_filter_config().unwrap_or_default(),
                     providers,
                     stack_mode,
                 ))
@@ -257,25 +252,9 @@ impl RequestContext {
             rectifier_config,
             optimizer_config,
             copilot_optimizer_config,
-            privacy_filter_config,
             is_stack,
             usage_request_id: None,
         })
-    }
-
-    /// 从 URI 提取模型名称（Gemini 专用）
-    ///
-    /// Gemini API 的模型名称在 URI 中，格式如：
-    /// `/v1beta/models/gemini-pro:generateContent`
-    pub fn with_model_from_uri(mut self, uri: &axum::http::Uri) -> Self {
-        // 用 path() 而不是 path_and_query()：模型名必须从路径段中解析，
-        // 否则 GET /v1beta/models/<id>?key=... 会把 query 拼到 request_model 上。
-        let endpoint = uri.path();
-
-        self.request_model =
-            extract_gemini_model_from_path(endpoint).unwrap_or_else(|| "unknown".to_string());
-
-        self
     }
 
     /// 创建 RequestForwarder
@@ -332,7 +311,6 @@ impl RequestContext {
         .stack_request(self.is_stack)
         .failover_chain(self.app_config.auto_failover_enabled)
         .route_revision(self.route_revision)
-        .privacy_filter(self.privacy_filter_config.clone())
         .copilot_auto_sessions(state.copilot_auto_sessions.clone())
     }
 

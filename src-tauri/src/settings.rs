@@ -24,16 +24,6 @@ fn default_true() -> bool {
     true
 }
 
-/// Qoder CLI 的版本：国际版（`~/.qoder`、`qodercli`）或国内版（`~/.qoder-cn`、`qoderclicn`）。
-/// 两个版本的数据、账号和 MCP / Skills 目录互相独立，CC Switch 只管设备上选中的那一个。
-#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq, Default)]
-#[serde(rename_all = "lowercase")]
-pub enum QoderEdition {
-    #[default]
-    Global,
-    Cn,
-}
-
 /// 主页面显示的应用配置。缺省值与前端 `DEFAULT_VISIBLE_APPS` 一致（全部显示），
 /// 否则应用页开关显示为开、托盘却不列这个应用
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -51,37 +41,9 @@ pub struct VisibleApps {
     #[serde(default = "default_true")]
     pub codex: bool,
     #[serde(default = "default_true")]
-    pub gemini: bool,
-    #[serde(default = "default_true")]
-    pub grokbuild: bool,
-    #[serde(default = "default_true")]
-    pub opencode: bool,
-    #[serde(default = "default_true")]
-    pub openclaw: bool,
-    #[serde(default = "default_true")]
-    pub hermes: bool,
-    #[serde(default = "default_true")]
-    pub pi: bool,
-    #[serde(default = "default_true")]
-    pub omp: bool,
-    #[serde(default = "default_true")]
-    pub mcode: bool,
-    #[serde(default = "default_true")]
-    pub kimi: bool,
-    #[serde(default = "default_true")]
-    pub dsh: bool,
-    #[serde(default = "default_true")]
     pub agy: bool,
     #[serde(default = "default_true")]
     pub copilot: bool,
-    #[serde(default = "default_true")]
-    pub workbuddy: bool,
-    #[serde(default = "default_true")]
-    pub codebuddy: bool,
-    #[serde(default = "default_true")]
-    pub zcode: bool,
-    #[serde(default = "default_true")]
-    pub qoder: bool,
 }
 
 impl Default for VisibleApps {
@@ -90,22 +52,8 @@ impl Default for VisibleApps {
             claude: true,
             claude_desktop: true,
             codex: true,
-            gemini: true,
-            grokbuild: true,
-            opencode: true,
-            openclaw: true,
-            hermes: true,
-            pi: true,
-            mcode: true,
-            kimi: true,
-            dsh: true,
             agy: true,
-            omp: true,
             copilot: true,
-            workbuddy: true,
-            codebuddy: true,
-            zcode: true,
-            qoder: true,
         }
     }
 }
@@ -117,238 +65,9 @@ impl VisibleApps {
             AppType::Claude => self.claude,
             AppType::ClaudeDesktop => self.claude_desktop,
             AppType::Codex => self.codex,
-            AppType::Gemini => self.gemini,
-            AppType::GrokBuild => self.grokbuild,
-            AppType::OpenCode => self.opencode,
-            AppType::OpenClaw => self.openclaw,
-            AppType::Hermes => self.hermes,
-            AppType::Pi => self.pi,
-            AppType::Mcode => self.mcode,
-            AppType::Kimi => self.kimi,
-            AppType::Dsh => self.dsh,
             AppType::Agy => self.agy,
-            AppType::Omp => self.omp,
             AppType::Copilot => self.copilot,
-            AppType::WorkBuddy => self.workbuddy,
-            AppType::Codebuddy => self.codebuddy,
-            AppType::ZCode => self.zcode,
-            AppType::Qoder => self.qoder,
         }
-    }
-}
-
-/// WebDAV 同步状态（持久化同步进度信息）
-#[derive(Debug, Clone, Serialize, Deserialize, Default)]
-#[serde(rename_all = "camelCase")]
-pub struct WebDavSyncStatus {
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub last_sync_at: Option<i64>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub last_error: Option<String>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub last_error_source: Option<String>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub last_remote_etag: Option<String>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub last_local_manifest_hash: Option<String>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub last_remote_manifest_hash: Option<String>,
-}
-
-fn default_remote_root() -> String {
-    "cc-switch-sync".to_string()
-}
-fn default_profile() -> String {
-    "default".to_string()
-}
-
-/// WebDAV 同步设置
-#[derive(Debug, Clone, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct WebDavSyncSettings {
-    #[serde(default)]
-    pub enabled: bool,
-    #[serde(default)]
-    pub auto_sync: bool,
-    #[serde(default)]
-    pub base_url: String,
-    #[serde(default)]
-    pub username: String,
-    #[serde(default)]
-    pub password: String,
-    #[serde(default = "default_remote_root")]
-    pub remote_root: String,
-    #[serde(default = "default_profile")]
-    pub profile: String,
-    /// 云数据加密密钥（留空则不加密）
-    #[serde(default)]
-    pub encryption_key: String,
-    #[serde(default)]
-    pub status: WebDavSyncStatus,
-}
-
-impl Default for WebDavSyncSettings {
-    fn default() -> Self {
-        Self {
-            enabled: false,
-            auto_sync: false,
-            base_url: String::new(),
-            username: String::new(),
-            password: String::new(),
-            remote_root: default_remote_root(),
-            profile: default_profile(),
-            encryption_key: String::new(),
-            status: WebDavSyncStatus::default(),
-        }
-    }
-}
-
-impl WebDavSyncSettings {
-    pub fn validate(&self) -> Result<(), crate::error::AppError> {
-        if self.base_url.trim().is_empty() {
-            return Err(crate::error::AppError::localized(
-                "webdav.base_url.required",
-                "WebDAV 地址不能为空",
-                "WebDAV URL is required.",
-            ));
-        }
-        if self.username.trim().is_empty() {
-            return Err(crate::error::AppError::localized(
-                "webdav.username.required",
-                "WebDAV 用户名不能为空",
-                "WebDAV username is required.",
-            ));
-        }
-        Ok(())
-    }
-
-    pub fn normalize(&mut self) {
-        self.base_url = self.base_url.trim().to_string();
-        self.username = self.username.trim().to_string();
-        self.remote_root = self.remote_root.trim().to_string();
-        self.profile = self.profile.trim().to_string();
-        if self.remote_root.is_empty() {
-            self.remote_root = default_remote_root();
-        }
-        if self.profile.is_empty() {
-            self.profile = default_profile();
-        }
-    }
-
-    /// Returns true if all credential fields are blank (no config to persist).
-    fn is_empty(&self) -> bool {
-        self.base_url.is_empty() && self.username.is_empty() && self.password.is_empty()
-    }
-}
-
-/// S3 同步设置
-#[derive(Debug, Clone, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct S3SyncSettings {
-    #[serde(default)]
-    pub enabled: bool,
-    #[serde(default)]
-    pub auto_sync: bool,
-    #[serde(default)]
-    pub region: String,
-    #[serde(default)]
-    pub bucket: String,
-    #[serde(default)]
-    pub access_key_id: String,
-    #[serde(default)]
-    pub secret_access_key: String,
-    #[serde(default)]
-    pub endpoint: String,
-    #[serde(default = "default_remote_root")]
-    pub remote_root: String,
-    #[serde(default = "default_profile")]
-    pub profile: String,
-    /// Selected S3 provider preset shown in the settings UI. Purely presentational,
-    /// but persisted so an explicit choice (e.g. MinIO, whose endpoint cannot be
-    /// inferred) survives reopening the page (#6663).
-    #[serde(default)]
-    pub preset: String,
-    /// 云数据加密密钥（留空则不加密）
-    #[serde(default)]
-    pub encryption_key: String,
-    #[serde(default)]
-    pub status: WebDavSyncStatus,
-}
-
-impl Default for S3SyncSettings {
-    fn default() -> Self {
-        Self {
-            enabled: false,
-            auto_sync: false,
-            region: String::new(),
-            bucket: String::new(),
-            access_key_id: String::new(),
-            secret_access_key: String::new(),
-            endpoint: String::new(),
-            remote_root: default_remote_root(),
-            profile: default_profile(),
-            preset: String::new(),
-            encryption_key: String::new(),
-            status: WebDavSyncStatus::default(),
-        }
-    }
-}
-
-impl S3SyncSettings {
-    pub fn validate(&self) -> Result<(), crate::error::AppError> {
-        if self.bucket.trim().is_empty() {
-            return Err(crate::error::AppError::localized(
-                "s3.bucket.required",
-                "S3 存储桶不能为空",
-                "S3 bucket is required.",
-            ));
-        }
-        if self.region.trim().is_empty() {
-            return Err(crate::error::AppError::localized(
-                "s3.region.required",
-                "S3 区域不能为空",
-                "S3 region is required.",
-            ));
-        }
-        if self.access_key_id.trim().is_empty() {
-            return Err(crate::error::AppError::localized(
-                "s3.access_key_id.required",
-                "S3 Access Key ID 不能为空",
-                "S3 Access Key ID is required.",
-            ));
-        }
-        if self.secret_access_key.trim().is_empty() {
-            return Err(crate::error::AppError::localized(
-                "s3.secret_access_key.required",
-                "S3 Secret Access Key 不能为空",
-                "S3 Secret Access Key is required.",
-            ));
-        }
-        Ok(())
-    }
-
-    pub fn normalize(&mut self) {
-        self.region = self.region.trim().to_string();
-        self.bucket = self.bucket.trim().to_string();
-        self.access_key_id = self.access_key_id.trim().to_string();
-        self.endpoint = self.endpoint.trim().to_string();
-        self.remote_root = self.remote_root.trim().to_string();
-        self.profile = self.profile.trim().to_string();
-        self.preset = self.preset.trim().to_string();
-        if self.remote_root.is_empty() {
-            self.remote_root = default_remote_root();
-        }
-        if self.profile.is_empty() {
-            self.profile = default_profile();
-        }
-    }
-
-    /// Returns true if all credential fields are blank (no config to persist).
-    fn is_empty(&self) -> bool {
-        self.bucket.is_empty()
-            && self.region.is_empty()
-            && self.access_key_id.is_empty()
-            && self.secret_access_key.is_empty()
     }
 }
 
@@ -504,7 +223,7 @@ pub struct UsageDisplaySettings {
 
 /// 界面支持的语言，顺序同设置页下拉。前端 `src/i18n/languages.ts` 的 `LANGUAGES`
 /// 由 `tray::tests::languages_match_shared_fixture` 生成的 `tests/config/languages.json` 比对。
-pub(crate) const LANGUAGES: &[&str] = &["zh", "zh-TW", "en", "de", "ja", "ko", "ru", "tr"];
+pub(crate) const LANGUAGES: &[&str] = &["zh"];
 
 /// 应用设置结构
 ///
@@ -568,9 +287,6 @@ pub struct AppSettings {
     /// Whether to show the failover toggle independently on the main page
     #[serde(default)]
     pub enable_failover_toggle: bool,
-    /// Whether to show the project profile switcher on the main page header
-    #[serde(default)]
-    pub show_profile_switcher: bool,
     /// Show the provider search button in the provider page header (on by default;
     /// Cmd/Ctrl+F still opens the search when it is hidden)
     #[serde(default = "default_true")]
@@ -652,10 +368,6 @@ pub struct AppSettings {
     pub common_config_confirmed: Option<bool>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub language: Option<String>,
-    /// Qoder CLI 用哪个版本。没选过时按界面语言：中文用国内版，其余用国际版
-    /// （前端 `qoderEdition` 同一规则）
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub qoder_edition: Option<QoderEdition>,
     /// 按档的额度百分比写「剩余」还是「已用」（`"left"` / `"used"`，缺省为剩余）。卡片、
     /// 授权中心和托盘一起变；余额、Credits、重置次数不受影响（#8024）
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -680,43 +392,9 @@ pub struct AppSettings {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub codex_config_dir: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub gemini_config_dir: Option<String>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub grok_config_dir: Option<String>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub opencode_config_dir: Option<String>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub openclaw_config_dir: Option<String>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub hermes_config_dir: Option<String>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub pi_config_dir: Option<String>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub mcode_config_dir: Option<String>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub kimi_config_dir: Option<String>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub omp_config_dir: Option<String>,
-    /// DeepSeek Harness 主目录（相当于 `DSH_HOME`，优先于环境变量）
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub dsh_config_dir: Option<String>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub agy_config_dir: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub copilot_config_dir: Option<String>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub workbuddy_config_dir: Option<String>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub codebuddy_config_dir: Option<String>,
-    /// ZCode 配置根目录（相当于 `~/.zcode`）
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub zcode_config_dir: Option<String>,
-    /// 覆盖 Qoder CLI（国际版）配置目录（可选）
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub qoder_config_dir: Option<String>,
-    /// 覆盖 Qoder CLI（国内版）配置目录（可选）
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub qoder_cn_config_dir: Option<String>,
 
     // ===== 当前供应商 ID（设备级）=====
     /// 当前 Claude 供应商 ID（本地存储，优先于数据库 is_current）
@@ -728,30 +406,12 @@ pub struct AppSettings {
     /// 当前 Codex 供应商 ID（本地存储，优先于数据库 is_current）
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub current_provider_codex: Option<String>,
-    /// 当前 Gemini 供应商 ID（本地存储，优先于数据库 is_current）
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub current_provider_gemini: Option<String>,
-    /// 当前 Grok Build 供应商 ID（本地存储，优先于数据库 is_current）
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub current_provider_grokbuild: Option<String>,
-    /// 当前 OpenCode 供应商 ID（本地存储，对 OpenCode 可能无意义，但保持结构一致）
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub current_provider_opencode: Option<String>,
-    /// 当前 OpenClaw 供应商 ID（本地存储，对 OpenClaw 可能无意义，但保持结构一致）
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub current_provider_openclaw: Option<String>,
-    /// 当前 Hermes 供应商 ID（本地存储，保持结构一致）
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub current_provider_hermes: Option<String>,
     /// 当前 Antigravity CLI 供应商 ID
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub current_provider_agy: Option<String>,
     /// 当前 GitHub Copilot CLI 供应商 ID（卡片只用于打开终端，保持结构一致）
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub current_provider_copilot: Option<String>,
-    /// 当前 ZCode 供应商 ID（本地存储，保持结构一致）
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub current_provider_zcode: Option<String>,
 
     // ===== 本地路由（设备级）=====
     /// 写给客户端的代理主机（IP 或主机名），空/未设时按监听地址推（`0.0.0.0` → `127.0.0.1`）。
@@ -767,18 +427,6 @@ pub struct AppSettings {
     /// Skill 存储位置：cc_switch（默认）或 unified（~/.agents/skills/）
     #[serde(default)]
     pub skill_storage_location: SkillStorageLocation,
-
-    // ===== WebDAV 同步设置 =====
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub webdav_sync: Option<WebDavSyncSettings>,
-
-    // ===== S3 同步设置 =====
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub s3_sync: Option<S3SyncSettings>,
-
-    // ===== WebDAV 备份设置（旧版，保留向后兼容）=====
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub webdav_backup: Option<serde_json::Value>,
 
     // ===== 备份策略设置 =====
     /// Auto-backup interval in hours (default 24, 0 = disabled)
@@ -841,7 +489,6 @@ impl Default for AppSettings {
             session_auto_sync_enabled: true,
             session_content_search_enabled: false,
             enable_failover_toggle: false,
-            show_profile_switcher: false,
             show_provider_search: true,
             check_tool_updates_on_startup: false,
             auto_update_enabled: false,
@@ -862,7 +509,6 @@ impl Default for AppSettings {
             whats_new_seen_version: None,
             common_config_confirmed: None,
             language: None,
-            qoder_edition: None,
             quota_display: None,
             official_quota_manual_only: false,
             visible_apps: None,
@@ -870,40 +516,16 @@ impl Default for AppSettings {
             claude_config_dir: None,
             claude_desktop_config_dir: None,
             codex_config_dir: None,
-            gemini_config_dir: None,
-            grok_config_dir: None,
-            opencode_config_dir: None,
-            openclaw_config_dir: None,
-            hermes_config_dir: None,
-            pi_config_dir: None,
-            mcode_config_dir: None,
-            kimi_config_dir: None,
-            omp_config_dir: None,
-            dsh_config_dir: None,
             agy_config_dir: None,
             copilot_config_dir: None,
-            workbuddy_config_dir: None,
-            codebuddy_config_dir: None,
-            zcode_config_dir: None,
-            qoder_config_dir: None,
-            qoder_cn_config_dir: None,
             current_provider_claude: None,
             current_provider_claude_desktop: None,
             current_provider_codex: None,
-            current_provider_gemini: None,
-            current_provider_grokbuild: None,
-            current_provider_opencode: None,
-            current_provider_openclaw: None,
-            current_provider_hermes: None,
             current_provider_agy: None,
             current_provider_copilot: None,
-            current_provider_zcode: None,
             proxy_client_host: None,
             skill_sync_method: SyncMethod::default(),
             skill_storage_location: SkillStorageLocation::default(),
-            webdav_sync: None,
-            s3_sync: None,
-            webdav_backup: None,
             backup_interval_hours: None,
             backup_retain_count: None,
             backup_max_total_mb: None,
@@ -933,23 +555,8 @@ impl AppSettings {
             &mut self.claude_config_dir,
             &mut self.claude_desktop_config_dir,
             &mut self.codex_config_dir,
-            &mut self.gemini_config_dir,
-            &mut self.grok_config_dir,
-            &mut self.opencode_config_dir,
-            &mut self.openclaw_config_dir,
-            &mut self.hermes_config_dir,
-            &mut self.pi_config_dir,
-            &mut self.mcode_config_dir,
-            &mut self.kimi_config_dir,
-            &mut self.omp_config_dir,
-            &mut self.dsh_config_dir,
             &mut self.agy_config_dir,
             &mut self.copilot_config_dir,
-            &mut self.workbuddy_config_dir,
-            &mut self.codebuddy_config_dir,
-            &mut self.zcode_config_dir,
-            &mut self.qoder_config_dir,
-            &mut self.qoder_cn_config_dir,
         ] {
             *dir = dir
                 .as_deref()
@@ -971,20 +578,6 @@ impl AppSettings {
             .map(|s| s.trim())
             .filter(|s| matches!(*s, "left" | "used"))
             .map(|s| s.to_string());
-
-        if let Some(sync) = &mut self.webdav_sync {
-            sync.normalize();
-            if sync.is_empty() {
-                self.webdav_sync = None;
-            }
-        }
-
-        if let Some(s3) = &mut self.s3_sync {
-            s3.normalize();
-            if s3.is_empty() {
-                self.s3_sync = None;
-            }
-        }
     }
 
     fn load_from_file() -> Self {
@@ -1227,15 +820,7 @@ pub fn get_settings() -> AppSettings {
 }
 
 pub fn get_settings_for_frontend() -> AppSettings {
-    let mut settings = get_settings();
-    if let Some(sync) = &mut settings.webdav_sync {
-        sync.password.clear();
-    }
-    if let Some(s3) = &mut settings.s3_sync {
-        s3.secret_access_key.clear();
-    }
-    settings.webdav_backup = None;
-    settings
+    get_settings()
 }
 
 pub fn update_settings(mut new_settings: AppSettings) -> Result<(), AppError> {
@@ -1411,45 +996,10 @@ pub fn get_override_dir(app: &AppType) -> Option<PathBuf> {
         AppType::Claude => &settings.claude_config_dir,
         AppType::ClaudeDesktop => &settings.claude_desktop_config_dir,
         AppType::Codex => &settings.codex_config_dir,
-        AppType::Gemini => &settings.gemini_config_dir,
-        AppType::GrokBuild => &settings.grok_config_dir,
-        AppType::OpenCode => &settings.opencode_config_dir,
-        AppType::OpenClaw => &settings.openclaw_config_dir,
-        AppType::Hermes => &settings.hermes_config_dir,
-        AppType::Pi => &settings.pi_config_dir,
-        AppType::Mcode => &settings.mcode_config_dir,
-        AppType::Kimi => &settings.kimi_config_dir,
-        AppType::Omp => &settings.omp_config_dir,
-        AppType::Dsh => &settings.dsh_config_dir,
         AppType::Agy => &settings.agy_config_dir,
         AppType::Copilot => &settings.copilot_config_dir,
-        AppType::WorkBuddy => &settings.workbuddy_config_dir,
-        AppType::Codebuddy => &settings.codebuddy_config_dir,
-        AppType::ZCode => &settings.zcode_config_dir,
-        AppType::Qoder => match crate::qoder_config::edition_for(&settings) {
-            QoderEdition::Global => &settings.qoder_config_dir,
-            QoderEdition::Cn => &settings.qoder_cn_config_dir,
-        },
     };
     dir.as_deref().map(resolve_override_path)
-}
-
-/// 用户在设置里为指定 Qoder 版本指定的配置目录（国际版 / 国内版彼此独立）。
-pub fn get_qoder_override_dir(edition: QoderEdition) -> Option<PathBuf> {
-    let settings = read_settings();
-    let dir = match edition {
-        QoderEdition::Global => &settings.qoder_config_dir,
-        QoderEdition::Cn => &settings.qoder_cn_config_dir,
-    };
-    dir.as_deref().map(resolve_override_path)
-}
-
-/// ZCode 配置根目录覆盖（相当于 `~/.zcode`）
-pub fn get_zcode_override_dir() -> Option<PathBuf> {
-    read_settings()
-        .zcode_config_dir
-        .as_deref()
-        .map(resolve_override_path)
 }
 
 pub fn preserve_codex_official_auth_on_switch() -> bool {
@@ -1506,22 +1056,8 @@ pub fn get_current_provider(app_type: &AppType) -> Option<String> {
         AppType::Claude => settings.current_provider_claude.clone(),
         AppType::ClaudeDesktop => settings.current_provider_claude_desktop.clone(),
         AppType::Codex => settings.current_provider_codex.clone(),
-        AppType::Gemini => settings.current_provider_gemini.clone(),
-        AppType::GrokBuild => settings.current_provider_grokbuild.clone(),
-        AppType::OpenCode => settings.current_provider_opencode.clone(),
-        AppType::OpenClaw => settings.current_provider_openclaw.clone(),
-        AppType::Hermes => settings.current_provider_hermes.clone(),
         AppType::Agy => settings.current_provider_agy.clone(),
         AppType::Copilot => settings.current_provider_copilot.clone(),
-        AppType::ZCode => settings.current_provider_zcode.clone(),
-        AppType::Pi
-        | AppType::Mcode
-        | AppType::Kimi
-        | AppType::Dsh
-        | AppType::Omp
-        | AppType::WorkBuddy
-        | AppType::Codebuddy
-        | AppType::Qoder => None,
     }
 }
 
@@ -1535,22 +1071,8 @@ pub fn set_current_provider(app_type: &AppType, id: Option<&str>) -> Result<(), 
         AppType::Claude => settings.current_provider_claude = id_owned.clone(),
         AppType::ClaudeDesktop => settings.current_provider_claude_desktop = id_owned.clone(),
         AppType::Codex => settings.current_provider_codex = id_owned.clone(),
-        AppType::Gemini => settings.current_provider_gemini = id_owned.clone(),
-        AppType::GrokBuild => settings.current_provider_grokbuild = id_owned.clone(),
-        AppType::OpenCode => settings.current_provider_opencode = id_owned.clone(),
-        AppType::OpenClaw => settings.current_provider_openclaw = id_owned.clone(),
-        AppType::Hermes => settings.current_provider_hermes = id_owned.clone(),
         AppType::Agy => settings.current_provider_agy = id_owned.clone(),
         AppType::Copilot => settings.current_provider_copilot = id_owned.clone(),
-        AppType::ZCode => settings.current_provider_zcode = id_owned.clone(),
-        AppType::Pi
-        | AppType::Mcode
-        | AppType::Kimi
-        | AppType::Dsh
-        | AppType::Omp
-        | AppType::WorkBuddy
-        | AppType::Codebuddy
-        | AppType::Qoder => {}
     })
 }
 
@@ -1642,49 +1164,6 @@ pub fn get_preferred_terminal() -> Option<String> {
     read_settings().preferred_terminal.clone()
 }
 
-// ===== WebDAV 同步设置管理函数 =====
-
-/// 获取 WebDAV 同步设置
-pub fn get_webdav_sync_settings() -> Option<WebDavSyncSettings> {
-    read_settings().webdav_sync.clone()
-}
-
-/// 保存 WebDAV 同步设置
-pub fn set_webdav_sync_settings(settings: Option<WebDavSyncSettings>) -> Result<(), AppError> {
-    mutate_settings(|current| {
-        current.webdav_sync = settings;
-    })
-}
-
-/// 仅更新 WebDAV 同步状态，避免覆写 credentials/root/profile 等字段
-pub fn update_webdav_sync_status(status: WebDavSyncStatus) -> Result<(), AppError> {
-    mutate_settings(|current| {
-        if let Some(sync) = current.webdav_sync.as_mut() {
-            sync.status = status;
-        }
-    })
-}
-
-// ===== S3 同步设置管理函数 =====
-
-pub fn get_s3_sync_settings() -> Option<S3SyncSettings> {
-    read_settings().s3_sync.clone()
-}
-
-pub fn set_s3_sync_settings(settings: Option<S3SyncSettings>) -> Result<(), AppError> {
-    mutate_settings(|current| {
-        current.s3_sync = settings;
-    })
-}
-
-pub fn update_s3_sync_status(status: WebDavSyncStatus) -> Result<(), AppError> {
-    mutate_settings(|current| {
-        if let Some(s3) = current.s3_sync.as_mut() {
-            s3.status = status;
-        }
-    })
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1702,27 +1181,9 @@ mod tests {
             claude_config_dir: Some("/custom/claude".into()),
             claude_desktop_config_dir: Some("/custom/claude-desktop".into()),
             codex_config_dir: Some("/custom/codex".into()),
-            gemini_config_dir: Some("/custom/gemini".into()),
-            grok_config_dir: Some("/custom/grok".into()),
-            opencode_config_dir: Some("/custom/opencode".into()),
-            openclaw_config_dir: Some("/custom/openclaw".into()),
-            hermes_config_dir: Some("/custom/hermes".into()),
-            pi_config_dir: Some("/custom/pi".into()),
-            mcode_config_dir: Some("/custom/mcode".into()),
-            kimi_config_dir: Some("/custom/kimi".into()),
-            omp_config_dir: Some("/custom/omp".into()),
-            dsh_config_dir: Some("/custom/dsh".into()),
             agy_config_dir: Some("/custom/agy".into()),
             copilot_config_dir: Some("/custom/copilot".into()),
-            workbuddy_config_dir: Some("/custom/workbuddy".into()),
-            codebuddy_config_dir: Some("/custom/codebuddy".into()),
-            qoder_edition: Some(QoderEdition::Global),
-            zcode_config_dir: Some("/custom/zcode".into()),
-            qoder_config_dir: Some("/custom/qoder".into()),
-            qoder_cn_config_dir: Some("/custom/qoder-cn".into()),
             current_provider_claude: Some("local-provider".into()),
-            webdav_sync: Some(WebDavSyncSettings::default()),
-            s3_sync: Some(S3SyncSettings::default()),
             ..Default::default()
         };
         *settings_store().write().unwrap() = configured;
@@ -1740,22 +1201,8 @@ mod tests {
             (AppType::Claude, "claude"),
             (AppType::ClaudeDesktop, "claude-desktop"),
             (AppType::Codex, "codex"),
-            (AppType::Gemini, "gemini"),
-            (AppType::GrokBuild, "grok"),
-            (AppType::OpenCode, "opencode"),
-            (AppType::OpenClaw, "openclaw"),
-            (AppType::Hermes, "hermes"),
-            (AppType::Pi, "pi"),
-            (AppType::Mcode, "mcode"),
-            (AppType::Kimi, "kimi"),
-            (AppType::Omp, "omp"),
-            (AppType::Dsh, "dsh"),
             (AppType::Agy, "agy"),
             (AppType::Copilot, "copilot"),
-            (AppType::WorkBuddy, "workbuddy"),
-            (AppType::Codebuddy, "codebuddy"),
-            (AppType::ZCode, "zcode"),
-            (AppType::Qoder, "qoder"),
         ] {
             poison();
             assert_eq!(
@@ -1765,23 +1212,9 @@ mod tests {
         }
         poison();
         assert_eq!(
-            get_qoder_override_dir(QoderEdition::Global),
-            Some(PathBuf::from("/custom/qoder"))
-        );
-        poison();
-        assert_eq!(
-            get_qoder_override_dir(QoderEdition::Cn),
-            Some(PathBuf::from("/custom/qoder-cn"))
-        );
-        poison();
-        assert_eq!(
             get_current_provider(&AppType::Claude).as_deref(),
             Some("local-provider")
         );
-        poison();
-        assert!(get_webdav_sync_settings().is_some());
-        poison();
-        assert!(get_s3_sync_settings().is_some());
         poison();
         assert_eq!(
             get_settings().current_provider_claude.as_deref(),
@@ -1805,23 +1238,23 @@ mod tests {
     }
 
     #[test]
-    fn russian_language_survives_normalization() {
+    fn non_chinese_language_is_cleared_by_normalization() {
         let mut settings = AppSettings {
             language: Some("ru".into()),
             ..Default::default()
         };
         settings.normalize_paths();
-        assert_eq!(settings.language.as_deref(), Some("ru"));
+        assert_eq!(settings.language.as_deref(), None);
     }
 
     #[test]
-    fn korean_language_survives_normalization() {
+    fn chinese_language_survives_normalization() {
         let mut settings = AppSettings {
-            language: Some("ko".into()),
+            language: Some("zh".into()),
             ..Default::default()
         };
         settings.normalize_paths();
-        assert_eq!(settings.language.as_deref(), Some("ko"));
+        assert_eq!(settings.language.as_deref(), Some("zh"));
     }
 
     #[test]
@@ -1830,23 +1263,8 @@ mod tests {
             "claudeConfigDir",
             "claudeDesktopConfigDir",
             "codexConfigDir",
-            "geminiConfigDir",
-            "grokConfigDir",
-            "opencodeConfigDir",
-            "openclawConfigDir",
-            "hermesConfigDir",
-            "piConfigDir",
-            "mcodeConfigDir",
-            "kimiConfigDir",
-            "ompConfigDir",
-            "dshConfigDir",
             "agyConfigDir",
             "copilotConfigDir",
-            "workbuddyConfigDir",
-            "codebuddyConfigDir",
-            "zcodeConfigDir",
-            "qoderConfigDir",
-            "qoderCnConfigDir",
         ];
         for key in keys {
             let mut padded: AppSettings =
@@ -1862,26 +1280,6 @@ mod tests {
             let saved = serde_json::to_value(&blank).expect("serialize");
             assert!(saved.get(key).is_none(), "{key}");
         }
-    }
-
-    #[test]
-    fn s3_preset_round_trips_and_stays_absent_from_old_files() {
-        // Files written before the preset was persisted must still load; the
-        // frontend then derives the preset from the endpoint.
-        let old: S3SyncSettings =
-            serde_json::from_value(serde_json::json!({ "endpoint": "https://minio.local:9000" }))
-                .expect("old s3 settings");
-        assert!(old.preset.is_empty());
-
-        let mut settings = S3SyncSettings {
-            preset: "  s3-minio  ".to_string(),
-            ..S3SyncSettings::default()
-        };
-        settings.normalize();
-        assert_eq!(settings.preset, "s3-minio");
-
-        let saved = serde_json::to_value(&settings).expect("serialize");
-        assert_eq!(saved["preset"], "s3-minio");
     }
 
     #[test]
@@ -1992,11 +1390,7 @@ mod tests {
     fn visible_apps_old_settings_default_claude_desktop_visible() {
         let visible: VisibleApps = serde_json::from_value(serde_json::json!({
             "claude": true,
-            "codex": true,
-            "gemini": true,
-            "opencode": true,
-            "openclaw": true,
-            "hermes": true
+            "codex": true
         }))
         .expect("visible apps");
 
@@ -2017,11 +1411,7 @@ mod tests {
         let visible: VisibleApps = serde_json::from_value(serde_json::json!({
             "claude": true,
             "claudeDesktop": false,
-            "codex": true,
-            "gemini": true,
-            "opencode": true,
-            "openclaw": true,
-            "hermes": true
+            "codex": true
         }))
         .expect("visible apps");
 
@@ -2080,7 +1470,7 @@ mod tests {
     fn lenient_parse_keeps_valid_fields_when_one_is_invalid() {
         let content = serde_json::json!({
             "claudeConfigDir": r"\\wsl$\Ubuntu\home\me\.claude",
-            "visibleApps": { "hermes": true, "pi": false },
+            "visibleApps": { "agy": true, "copilot": false },
             "backupIntervalHours": -1,
             "language": "zh"
         })
@@ -2093,8 +1483,8 @@ mod tests {
             Some(r"\\wsl$\Ubuntu\home\me\.claude")
         );
         let visible = settings.visible_apps.expect("visible apps kept");
-        assert!(visible.hermes);
-        assert!(!visible.pi);
+        assert!(visible.agy);
+        assert!(!visible.copilot);
         assert_eq!(settings.language.as_deref(), Some("zh"));
         assert!(settings.backup_interval_hours.is_none());
     }
@@ -2106,7 +1496,7 @@ mod tests {
             "{}\n}}\n  \"tail\": true\n}}",
             serde_json::json!({
                 "claudeConfigDir": "/tmp/claude",
-                "visibleApps": { "claude-desktop": false, "gemini": false }
+                "visibleApps": { "claude-desktop": false, "copilot": false }
             })
         );
         assert!(serde_json::from_str::<AppSettings>(&content).is_err());
@@ -2119,7 +1509,7 @@ mod tests {
         assert_eq!(settings.claude_config_dir.as_deref(), Some("/tmp/claude"));
         let visible = settings.visible_apps.expect("visible apps kept");
         assert!(!visible.claude_desktop);
-        assert!(!visible.gemini);
+        assert!(!visible.copilot);
         assert!(visible.codex);
     }
 

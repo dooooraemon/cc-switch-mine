@@ -7,24 +7,7 @@ export interface DeepLinkImportRequest {
   resource: ResourceType;
 
   // Common fields
-  app?:
-    | "claude"
-    | "claude-desktop"
-    | "codex"
-    | "gemini"
-    | "agy"
-    | "copilot"
-    | "grokbuild"
-    | "opencode"
-    | "openclaw"
-    | "hermes"
-    | "pi"
-    | "mcode"
-    | "kimi"
-    | "dsh"
-    | "omp"
-    | "workbuddy"
-    | "zcode";
+  app?: "claude" | "claude-desktop" | "codex" | "agy" | "copilot";
   name?: string;
   enabled?: boolean;
 

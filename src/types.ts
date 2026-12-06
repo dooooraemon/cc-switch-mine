@@ -5,9 +5,7 @@ export type ProviderCategory =
   | "aggregator" // 聚合网站
   | "third_party" // 第三方供应商
   | "custom" // 自定义
-  | "local" // 本机推理服务（Ollama、LM Studio 等）
-  | "omo" // Oh My OpenCode
-  | "omo-slim"; // Oh My OpenCode Slim
+  | "local"; // 本机推理服务（Ollama、LM Studio 等）
 
 /** 库里有、但存的数据读不出来的一条记录：只能删除，原始数据保持不动。 */
 export interface UnreadableEntry {
@@ -241,8 +239,6 @@ export interface ProviderMeta {
   localProxyRequestOverrides?: LocalProxyRequestOverrides;
   // Whether this provider is currently projected into an additive app's live config.
   liveConfigManaged?: boolean;
-  // Source format is needed for package-less OpenCode built-in overrides.
-  opencodeConfigFormat?: "v1" | "v2";
   // 供应商类型（用于识别 Copilot 等特殊供应商）
   providerType?: string;
   // GitHub Copilot 关联账号 ID（旧字段，保留兼容读取）
@@ -320,72 +316,6 @@ export type ClaudeApiKeyField = "ANTHROPIC_AUTH_TOKEN" | "ANTHROPIC_API_KEY";
 // 主页面显示的应用配置
 export type VisibleApps = Record<AppId, boolean>;
 
-// WebDAV 同步状态
-export interface WebDavSyncStatus {
-  lastSyncAt?: number | null;
-  lastError?: string | null;
-  lastErrorSource?: string | null;
-  lastRemoteEtag?: string | null;
-  lastLocalManifestHash?: string | null;
-  lastRemoteManifestHash?: string | null;
-}
-
-// WebDAV 同步配置
-export interface WebDavSyncSettings {
-  enabled?: boolean;
-  autoSync?: boolean;
-  baseUrl?: string;
-  username?: string;
-  password?: string;
-  remoteRoot?: string;
-  profile?: string;
-  encryptionKey?: string;
-  status?: WebDavSyncStatus;
-}
-
-// S3 同步配置
-export interface S3SyncSettings {
-  enabled?: boolean;
-  autoSync?: boolean;
-  region?: string;
-  bucket?: string;
-  accessKeyId?: string;
-  secretAccessKey?: string;
-  endpoint?: string;
-  remoteRoot?: string;
-  profile?: string;
-  /** Selected S3 provider preset id; presentational, persisted so it survives reopening. */
-  preset?: string;
-  encryptionKey?: string;
-  status?: WebDavSyncStatus;
-}
-
-export type RemoteSnapshotLayout = "current" | "legacy";
-
-export type RemoteEncryptionStatus =
-  | "none"
-  | "matched"
-  | "missing_key"
-  | "key_mismatch"
-  | "unsupported_version"
-  | "malformed";
-
-// 远端快照信息（下载前预览）
-export interface RemoteSnapshotInfo {
-  deviceName: string;
-  createdAt: string;
-  snapshotId: string;
-  version: number;
-  protocolVersion: number;
-  dbCompatVersion?: number | null;
-  compatible: boolean;
-  artifacts: string[];
-  layout: RemoteSnapshotLayout;
-  remotePath: string;
-  encrypted?: boolean;
-  encryptionStatus?: RemoteEncryptionStatus;
-}
-
 /** 用量金额的显示方式；对应 Rust `UsageDisplaySettings`。值由前端校验兜底。 */
 export interface UsageDisplaySettings {
   /** 显示币种（见 `DISPLAY_CURRENCIES`），缺省为 USD */
@@ -452,8 +382,6 @@ export interface Settings {
   sessionContentSearchEnabled?: boolean;
   // Whether to show the failover toggle independently on the main page
   enableFailoverToggle?: boolean;
-  // Whether to show the project profile switcher on the main page header
-  showProfileSwitcher?: boolean;
   // 供应商页页头显示搜索按钮（默认开；关掉后 ⌘F 仍可用）
   showProviderSearch?: boolean;
   // 启动时检查已安装的命令行应用有没有新版本（默认关）
@@ -497,14 +425,10 @@ export interface Settings {
   newLayoutNoticeConfirmed?: boolean;
   // Highest app version whose "what's new" summary the user has seen on this device
   whatsNewSeenVersion?: string;
-  // User has confirmed the auto-sync traffic warning
-  autoSyncConfirmed?: boolean;
   // User has confirmed the common config first-run notice
   commonConfigConfirmed?: boolean;
   // 首选语言（可选，默认中文）
   language?: Language;
-  // Qoder CLI 用哪个版本（设备级）：没设时中文界面默认国内版，其余默认国际版
-  qoderEdition?: "global" | "cn";
   // 按档的额度百分比写剩余还是已用（默认剩余；余额、Credits 不受影响）
   quotaDisplay?: "left" | "used";
   // 官方账号额度只在手动刷新时查询（授权中心开关，#8990；默认自动查询）
@@ -522,40 +446,10 @@ export interface Settings {
   claudeDesktopConfigDir?: string;
   // 覆盖 Codex 配置目录（可选）
   codexConfigDir?: string;
-  // 覆盖 Gemini 配置目录（可选）
-  geminiConfigDir?: string;
-  // 覆盖 Grok Build 配置目录（可选）
-  grokConfigDir?: string;
-  // 覆盖 OpenCode 配置目录（可选）
-  opencodeConfigDir?: string;
-  // 覆盖 OpenClaw 配置目录（可选）
-  openclawConfigDir?: string;
-  // 覆盖 Hermes 配置目录（可选）
-  hermesConfigDir?: string;
-  // 覆盖 Pi agent 配置目录（可选）
-  piConfigDir?: string;
-  // 覆盖 MiniMax Code 数据目录（可选）
-  mcodeConfigDir?: string;
-  // 覆盖 Kimi Code 主目录（可选）
-  kimiConfigDir?: string;
-  // 覆盖 Oh My Pi agent 配置目录（可选）
-  ompConfigDir?: string;
-  // 覆盖 DeepSeek Harness 主目录（相当于 DSH_HOME，可选）
-  dshConfigDir?: string;
   // 覆盖 Antigravity 配置根目录（可选）
   agyConfigDir?: string;
   // 覆盖 GitHub Copilot CLI 配置目录（可选）
   copilotConfigDir?: string;
-  // 覆盖 WorkBuddy 数据目录（可选）
-  workbuddyConfigDir?: string;
-  // 覆盖 CodeBuddy 配置目录（可选）
-  codebuddyConfigDir?: string;
-  // 覆盖 ZCode 配置目录（可选）
-  zcodeConfigDir?: string;
-  // 覆盖 Qoder CLI（国际版）配置目录（可选）
-  qoderConfigDir?: string;
-  // 覆盖 Qoder CLI（国内版）配置目录（可选）
-  qoderCnConfigDir?: string;
 
   // ===== 当前供应商 ID（设备级）=====
   // 当前 Claude 供应商 ID（优先于数据库 is_current）
@@ -564,20 +458,12 @@ export interface Settings {
   currentProviderClaudeDesktop?: string;
   // 当前 Codex 供应商 ID（优先于数据库 is_current）
   currentProviderCodex?: string;
-  // 当前 Gemini 供应商 ID（优先于数据库 is_current）
-  currentProviderGemini?: string;
 
   // ===== Skill 同步设置 =====
   // Skill 同步方式：auto（默认，优先 symlink）、symlink、copy
   skillSyncMethod?: SkillSyncMethod;
   // Skill 存储位置：cc_switch（默认）或 unified（~/.agents/skills/）
   skillStorageLocation?: SkillStorageLocation;
-
-  // ===== WebDAV v2 同步设置 =====
-  webdavSync?: WebDavSyncSettings;
-
-  // ===== S3 同步设置 =====
-  s3Sync?: S3SyncSettings;
 
   // ===== 备份策略设置 =====
   // Auto-backup interval in hours (0=disabled, default 24)
@@ -880,25 +766,11 @@ export interface McpServerSpec {
 
 // v3.7.0: MCP 服务器应用启用状态
 export interface McpApps {
-  mcode?: boolean;
-  kimi?: boolean;
-  codebuddy?: boolean;
-  dsh?: boolean;
-  workbuddy?: boolean;
   agy?: boolean;
   copilot?: boolean;
   claude: boolean;
   "claude-desktop"?: boolean;
   codex: boolean;
-  gemini: boolean;
-  grokbuild?: boolean;
-  opencode: boolean;
-  openclaw: boolean;
-  hermes: boolean;
-  pi?: boolean;
-  omp?: boolean;
-  zcode?: boolean;
-  qoder?: boolean;
 }
 
 // MCP 服务器条目（v3.7.0 统一结构）
@@ -928,7 +800,6 @@ export type McpServersMap = Record<string, McpServer>;
 export interface UniversalProviderApps {
   claude: boolean;
   codex: boolean;
-  gemini: boolean;
 }
 
 // Claude 模型配置
@@ -945,16 +816,10 @@ export interface CodexModelConfig {
   reasoningEffort?: string;
 }
 
-// Gemini 模型配置
-export interface GeminiModelConfig {
-  model?: string;
-}
-
 // 各应用的模型配置
 export interface UniversalProviderModels {
   claude?: ClaudeModelConfig;
   codex?: CodexModelConfig;
-  gemini?: GeminiModelConfig;
 }
 
 // 统一供应商（跨应用共享配置）
@@ -977,189 +842,3 @@ export interface UniversalProvider {
 
 // 统一供应商映射（id -> UniversalProvider）
 export type UniversalProvidersMap = Record<string, UniversalProvider>;
-
-// ============================================================================
-// OpenCode 专属配置（v3.9.2+）
-// ============================================================================
-
-// OpenCode 模型配置
-export interface OpenCodeModel {
-  name: string;
-  limit?: {
-    context?: number;
-    output?: number;
-  };
-  options?: Record<string, unknown>; // 模型级别额外选项（provider 路由等）
-  // 支持任意额外字段（cost、modalities、thinking、variants 等）
-  [key: string]: unknown;
-}
-
-// OpenCode 供应商选项
-export interface OpenCodeProviderOptions {
-  baseURL?: string;
-  apiKey?: string;
-  headers?: Record<string, string>;
-  // 支持额外选项（timeout, setCacheKey 等）
-  [key: string]: unknown;
-}
-
-// OpenCode 供应商配置（settings_config 结构）
-export interface OpenCodeProviderConfig {
-  npm: string; // AI SDK 包名，如 "@ai-sdk/openai-compatible"
-  name?: string; // 供应商显示名称
-  options: OpenCodeProviderOptions;
-  models: Record<string, OpenCodeModel>;
-}
-
-// ============================================================================
-// OpenClaw 专属配置（v3.11.0+）
-// ============================================================================
-
-// OpenClaw 模型配置
-export interface OpenClawModel {
-  id: string;
-  name: string;
-  alias?: string;
-  reasoning?: boolean; // 是否支持推理模式（如 o1、DeepSeek R1）
-  input?: string[]; // 支持的输入类型（如 ["text"]、["text", "image"]）
-  cost?: {
-    input: number;
-    output: number;
-    cacheRead?: number; // 缓存读取价格
-    cacheWrite?: number; // 缓存写入价格
-  };
-  contextWindow?: number;
-  maxTokens?: number; // 最大输出 token 数
-  compat?: {
-    maxTokensField?: string; // 最大输出 token 请求字段名（如 "max_tokens"）
-    supportsTools?: boolean; // 自定义供应商声明模型支持工具调用
-    toolSchemaProfile?: string; // 工具 schema 清理档案（如 llama-server 用 "llamacpp"）
-    supportsReasoningEffort?: boolean; // 接受 reasoning effort 参数
-    supportedReasoningEfforts?: string[]; // 接口接受的 effort 档位
-  };
-}
-
-// OpenClaw 默认模型配置（agents.defaults.model）
-export interface OpenClawDefaultModel {
-  primary: string;
-  fallbacks?: string[];
-}
-
-// OpenClaw 模型目录条目（agents.defaults.models 中的值）
-export interface OpenClawModelCatalogEntry {
-  alias?: string;
-  params?: { thinking?: string };
-}
-
-export interface OpenClawHealthWarning {
-  code: string;
-  message: string;
-  path?: string;
-}
-
-export interface OpenClawWriteOutcome {
-  backupPath?: string;
-  warnings: OpenClawHealthWarning[];
-}
-
-export type OpenClawToolsProfile = "minimal" | "coding" | "messaging" | "full";
-
-// OpenClaw 供应商配置（settings_config 结构）
-// 对应 OpenClaw 的 models.providers.<provider-id> 配置
-export interface OpenClawProviderConfig {
-  baseUrl?: string; // API 端点
-  apiKey?: string; // API 密钥
-  api?: string; // API 协议类型（如 "openai-completions"、"anthropic"）
-  models?: OpenClawModel[]; // 可用模型列表
-  headers?: Record<string, string>; // 自定义请求头（如 User-Agent）
-  authHeader?: boolean; // 供应商自定义认证开关（如 Longcat）
-}
-
-// OpenClaw agents.defaults 完整配置
-export interface OpenClawAgentsDefaults {
-  model?: OpenClawDefaultModel;
-  models?: Record<string, OpenClawModelCatalogEntry>;
-  timeoutSeconds?: number;
-  timeout?: number;
-  [key: string]: unknown; // preserve unknown fields
-}
-
-// OpenClaw env 配置（openclaw.json 的 env 节点）
-export interface OpenClawEnvConfig {
-  [key: string]: unknown;
-}
-
-// OpenClaw tools 配置（openclaw.json 的 tools 节点）
-export interface OpenClawToolsConfig {
-  profile?: OpenClawToolsProfile | string;
-  allow?: string[];
-  deny?: string[];
-  [key: string]: unknown; // preserve unknown fields
-}
-
-// ============================================================================
-// Hermes Agent 专属配置
-// ============================================================================
-
-export interface HermesModelConfig {
-  default?: string;
-  provider?: string;
-  base_url?: string;
-  context_length?: number;
-  max_tokens?: number;
-  [key: string]: unknown;
-}
-
-export type HermesMemoryKind = "memory" | "user";
-
-export interface HermesMemoryLimits {
-  memory: number;
-  user: number;
-  memoryEnabled: boolean;
-  userEnabled: boolean;
-}
-
-// ============================================================================
-// ZCode Agent 专属配置
-// 对应 ~/.zcode/v2/provider_config.json 的个人规则（providerConfigRules.providerRules[]）
-// ============================================================================
-
-// ZCode 模型配置
-export interface ZCodeModel {
-  name?: string;
-  limit?: {
-    context?: number;
-    output?: number;
-  };
-  modalities?: {
-    input: string[];
-    output: string[];
-  };
-  reasoning?: {
-    enabled?: boolean;
-    variants?: string[];
-    defaultVariant?: string;
-  };
-  // 支持任意额外字段（cost 等）
-  [key: string]: unknown;
-}
-
-// ZCode 供应商选项
-export interface ZCodeProviderOptions {
-  baseURL?: string;
-  apiKey?: string;
-  // 支持额外选项（headers 等）
-  [key: string]: unknown;
-}
-
-// ZCode 供应商配置（settings_config 结构）
-export interface ZCodeProviderConfig {
-  name?: string;
-  kind?: string; // "anthropic" | "openai-compatible" | "openai"
-  options?: ZCodeProviderOptions;
-  enabled?: boolean | null;
-  source?: string;
-  models?: Record<string, ZCodeModel>;
-  // 支持任意额外字段
-  [key: string]: unknown;
-}

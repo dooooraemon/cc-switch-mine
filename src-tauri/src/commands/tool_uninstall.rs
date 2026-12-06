@@ -36,8 +36,6 @@ pub(super) fn candidates(
             tool_spec(tool).display_name
         ));
     }
-    let has_grok_native = tool == "grok" && installs.iter().any(|i| known_native_install(tool, i));
-    let grok_npm_mode = has_grok_native && grok_updater_uses_npm();
     Ok(installs
         .into_iter()
         .map(|install| {
@@ -45,35 +43,14 @@ pub(super) fn candidates(
                 Ok(plan) => (Some(plan), None),
                 Err(reason) => (None, Some(reason)),
             };
-            // `grok update` in npm mode reinstalls the global package next to the native one.
-            let reinstalled_by_updater = grok_npm_mode
-                && plan.as_ref().is_some_and(|plan| !plan.native)
-                && install
-                    .real
-                    .to_string_lossy()
-                    .replace('\\', "/")
-                    .contains("/node_modules/");
             ToolUninstallCandidate {
                 install,
                 plan,
                 unavailable_reason,
-                reinstalled_by_updater,
+                reinstalled_by_updater: false,
             }
         })
         .collect())
-}
-
-fn grok_updater_uses_npm() -> bool {
-    std::fs::read_to_string(crate::grok_config::get_grok_config_path())
-        .ok()
-        .and_then(|text| text.parse::<toml::Table>().ok())
-        .is_some_and(|config| {
-            config
-                .get("cli")
-                .and_then(|cli| cli.get("installer"))
-                .and_then(toml::Value::as_str)
-                == Some("npm")
-        })
 }
 
 fn plan_for_install(tool: &str, inst: &ToolInstallation) -> Result<ToolUninstallPlan, String> {
@@ -115,20 +92,6 @@ fn plan_and_removals(
             "Cannot automatically uninstall {} at {}. Use the original installer or package manager to uninstall it.",
             tool_spec(tool).display_name, inst.path
         ));
-    };
-    let command = if tool == "openclaw" {
-        // The official CLI removes only the Gateway service with this scope.
-        // Stop on failure; config, sessions and workspaces must remain untouched.
-        #[cfg(target_os = "windows")]
-        let next = "call ";
-        #[cfg(not(target_os = "windows"))]
-        let next = "";
-        format!(
-            "{} uninstall --service --yes --non-interactive && {next}{command}",
-            quote(&inst.path)
-        )
-    } else {
-        command
     };
     let plan = ToolUninstallPlan {
         tool: tool.into(),
@@ -218,9 +181,6 @@ fn brew_uninstall_command(tool: &str, real: &str) -> Result<Option<String>, Stri
                     ("/Caskroom/", "claude-code@latest"),
                 ],
                 "codex" => &[("/Caskroom/", "codex")],
-                "gemini" => &[("/Cellar/", "gemini-cli")],
-                // `opencode-v2` is OpenCode 2 from anomalyco/tap.
-                "opencode" => &[("/Cellar/", "opencode"), ("/Cellar/", "opencode-v2")],
                 "agy" => &[("/Caskroom/", "antigravity-cli")],
                 "copilot" => &[("/Caskroom/", "copilot-cli")],
                 _ => &[],
@@ -251,11 +211,6 @@ fn package_uninstall_command(
         brew_uninstall_command(tool, &inst.real.to_string_lossy().replace('\\', "/"))?
     {
         return Ok(Some(command));
-    }
-    if tool == "hermes" {
-        // The official installer uses a uv venv, often without pip. Let the selected
-        // CLI remove its own installation; omitting --full retains config and data.
-        return Ok(Some(format!("{} uninstall --yes", quote(&inst.path))));
     }
     Ok(node_package_uninstall_command(tool, inst))
 }
@@ -296,11 +251,7 @@ fn npm_prefix_for_layout(
     windows: bool,
 ) -> Option<(&'static str, PathBuf)> {
     let primary = tool_spec(tool).npm_package?;
-    let v2 = (tool == "opencode").then_some(OPENCODE_V2_NPM.name);
-    [Some(primary), v2]
-        .into_iter()
-        .flatten()
-        .find_map(|package| Some((package, npm_prefix_for_package(package, inst, windows)?)))
+    npm_prefix_for_package(primary, inst, windows).map(|prefix| (primary, prefix))
 }
 
 fn npm_prefix_for_package(
@@ -359,17 +310,6 @@ fn node_package_uninstall_command(tool: &str, inst: &ToolInstallation) -> Option
     ) {
         return None;
     }
-    if tool == "mcode"
-        && (mcode_receipt_install_root(&inst.path, McodeLayout::NATIVE).is_some()
-            || mcode_script_install_root(
-                &inst.path,
-                &inst.real.to_string_lossy(),
-                McodeLayout::NATIVE,
-            )
-            .is_some())
-    {
-        return None;
-    }
     let (package, prefix) = npm_prefix(tool, inst)?;
     let npm = manager_next_to(&inst.path, "npm").or_else(|| {
         resolve_path_default(
@@ -400,39 +340,6 @@ fn node_package_uninstall_command(tool: &str, inst: &ToolInstallation) -> Option
     Some(command)
 }
 
-fn qoder_binary_name(tool: &str, name: &str) -> bool {
-    let binary = match tool {
-        "qoder" => "qodercli",
-        "qodercn" => "qoderclicn",
-        _ => return false,
-    };
-    let name = name
-        .strip_suffix(".exe")
-        .or_else(|| name.strip_suffix(".bin"))
-        .unwrap_or(name);
-    name == binary
-        || name
-            .strip_prefix(binary)
-            .and_then(|tail| tail.strip_prefix('-'))
-            .is_some_and(|version| parse_semver(version).is_some())
-}
-
-fn qoder_native_bin_dir(tool: &str, real: &Path) -> Option<PathBuf> {
-    let (root, binary) = match tool {
-        "qoder" => (".qoder", "qodercli"),
-        "qodercn" => (".qoder-cn", "qoderclicn"),
-        _ => return None,
-    };
-    if !qoder_binary_name(tool, real.file_name()?.to_str()?) {
-        return None;
-    }
-    let directory = real.parent()?;
-    (directory.file_name()? == binary
-        && directory.parent()?.file_name()? == "bin"
-        && directory.parent()?.parent()?.file_name()? == root)
-        .then(|| directory.to_path_buf())
-}
-
 fn known_native_install(tool: &str, inst: &ToolInstallation) -> bool {
     if inst.source != "system" {
         return false;
@@ -443,7 +350,6 @@ fn known_native_install(tool: &str, inst: &ToolInstallation) -> bool {
         return false;
     }
     match tool {
-        "qoder" | "qodercn" => qoder_native_bin_dir(tool, &inst.real).is_some(),
         "claude" => {
             normalized
                 .split_once("/.local/share/claude/versions/")
@@ -461,112 +367,17 @@ fn known_native_install(tool: &str, inst: &ToolInstallation) -> bool {
                         "bin/codex" | "bin/codex.exe" | "codex" | "codex.exe"
                     )
             }),
-        "grok" => grok_native_root(&inst.real).is_some(),
-        // The current curl installer (including Git Bash on Windows) uses this
-        // directory. Do not invent OPENCODE_INSTALL_DIR / XDG_BIN_DIR layouts.
-        "opencode" => {
-            normalized.ends_with("/.opencode/bin/opencode")
-                || normalized.ends_with("/.opencode/bin/opencode.exe")
-        }
         // Official install.sh / install.ps1 targets. A cask binary the self-updater
         // replaced in place sits in Homebrew's bin and stays a manual uninstall.
         "agy" => {
             normalized.ends_with("/.local/bin/agy") || normalized.ends_with("/agy/bin/agy.exe")
         }
-        // Official install.sh (`~/.local/bin`) / install.ps1 (`%LOCALAPPDATA%\omp`) targets.
-        "omp" => normalized.ends_with("/.local/bin/omp") || normalized.ends_with("/omp/omp.exe"),
         _ => false,
     }
-}
-
-const GROK_PLATFORMS: [&str; 6] = [
-    "macos-aarch64",
-    "macos-x86_64",
-    "linux-aarch64",
-    "linux-x86_64",
-    "windows-aarch64.exe",
-    "windows-x86_64.exe",
-];
-
-/// Names the official Grok installer writes: `bin/grok`, `bin/grok-<version>` (0.2.112+),
-/// `downloads/grok-<platform>` and `downloads/grok-<version>-<platform>`.
-fn is_grok_binary_name(dir: &str, name: &str) -> bool {
-    let name = name.to_ascii_lowercase();
-    let Some(rest) = name.strip_prefix("grok-") else {
-        return dir == "bin" && matches!(name.as_str(), "grok" | "grok.exe");
-    };
-    match dir {
-        "bin" => is_grok_version(rest.strip_suffix(".exe").unwrap_or(rest)),
-        "downloads" => GROK_PLATFORMS.iter().any(|platform| {
-            rest == *platform
-                || rest
-                    .strip_suffix(platform)
-                    .and_then(|version| version.strip_suffix('-'))
-                    .is_some_and(is_grok_version)
-        }),
-        _ => false,
-    }
-}
-
-fn is_grok_version(version: &str) -> bool {
-    version.starts_with(|c: char| c.is_ascii_digit())
-        && version
-            .chars()
-            .all(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '-' | '+'))
-}
-
-/// The `.grok` directory owning an installer binary, or None for any other file.
-fn grok_native_root(real: &Path) -> Option<PathBuf> {
-    let name = real.file_name()?.to_str()?;
-    let dir = real.parent()?;
-    let kind = dir.file_name()?.to_str()?.to_ascii_lowercase();
-    let root = dir.parent()?;
-    (root.file_name()?.eq_ignore_ascii_case(".grok") && is_grok_binary_name(&kind, name))
-        .then(|| root.to_path_buf())
-}
-
-/// The Grok installer keeps every version it fetched plus `grok` / `agent` links to one of
-/// them. Removing only the current binary would leave the others and a working `agent`.
-fn grok_installer_files(root: &Path) -> Vec<PathBuf> {
-    let mut launchers = Vec::new();
-    let mut binaries = Vec::new();
-    for kind in ["bin", "downloads"] {
-        let Ok(entries) = std::fs::read_dir(root.join(kind)) else {
-            continue;
-        };
-        for entry in entries.flatten() {
-            let path = entry.path();
-            let Ok(metadata) = std::fs::symlink_metadata(&path) else {
-                continue;
-            };
-            let name = entry.file_name().to_string_lossy().to_ascii_lowercase();
-            if metadata.file_type().is_symlink() {
-                // Only installer launchers that still point at one of its binaries.
-                let launcher = kind == "bin"
-                    && matches!(name.as_str(), "grok" | "grok.exe" | "agent" | "agent.exe");
-                if launcher
-                    && std::fs::canonicalize(&path)
-                        .is_ok_and(|target| grok_native_root(&target).as_deref() == Some(root))
-                {
-                    launchers.push(path);
-                }
-            } else if metadata.is_file()
-                && is_grok_binary_name(kind, &name)
-                && is_native_executable(&path)
-            {
-                binaries.push(path);
-            }
-        }
-    }
-    launchers.sort();
-    binaries.sort();
-    launchers.extend(binaries);
-    launchers
 }
 
 /// Files removed for a native install: the selected launcher, other launcher symlinks to
-/// the same binary in the search directories, the binary, and for Grok the rest of the
-/// installer's binaries. Launchers first, so a failure never leaves a dangling command.
+/// the same binary in the search directories, and the binary. Launchers first, so a failure never leaves a dangling command.
 fn native_removal_paths(tool: &str, inst: &ToolInstallation) -> Vec<PathBuf> {
     let mut paths = vec![PathBuf::from(&inst.path)];
     for dir in build_tool_search_paths(tool) {
@@ -579,60 +390,9 @@ fn native_removal_paths(tool: &str, inst: &ToolInstallation) -> Vec<PathBuf> {
         }
     }
     paths.push(inst.real.clone());
-    if let Some(directory) = qoder_native_bin_dir(tool, &inst.real) {
-        // The dispatcher in `entry/` is also used by the IDE. Keep it, as well as
-        // settings and sessions. Only remove executable versions owned by this CLI.
-        if let Ok(entries) = std::fs::read_dir(directory) {
-            for entry in entries.flatten() {
-                let path = entry.path();
-                if path
-                    .file_name()
-                    .and_then(|name| name.to_str())
-                    .is_some_and(|name| qoder_binary_name(tool, name))
-                    && is_native_executable(&path)
-                {
-                    paths.push(path);
-                }
-            }
-        }
-    }
-    if tool == "grok" {
-        if let Some(root) = grok_native_root(&inst.real) {
-            paths.extend(grok_installer_files(&root));
-        }
-    }
-    if tool == "opencode" {
-        paths.extend(opencode_v2_legacy_shims(&inst.real));
-    }
     let mut seen = std::collections::HashSet::new();
     paths.retain(|path| seen.insert(path.clone()));
     paths
-}
-
-/// OpenCode 2's installer (`opencode.ai/v2/install`) also writes an `opencode2` alias next
-/// to `opencode`. Remove it only when it is exactly that alias, never a file the user wrote.
-fn opencode_v2_legacy_shims(real: &Path) -> Vec<PathBuf> {
-    const SHIMS: [(&str, &str); 2] = [
-        (
-            "opencode2",
-            "#!/bin/sh\nexec \"$(dirname \"$0\")/opencode\" \"$@\"\n",
-        ),
-        (
-            "opencode2.cmd",
-            "@echo off\n\"%~dp0opencode.exe\" %*\nexit /b %errorlevel%\n",
-        ),
-    ];
-    let Some(dir) = real.parent() else {
-        return Vec::new();
-    };
-    SHIMS
-        .iter()
-        .map(|(name, body)| (dir.join(name), body))
-        .filter(|(path, body)| {
-            std::fs::read_to_string(path).is_ok_and(|text| text.replace("\r\n", "\n") == **body)
-        })
-        .map(|(path, _)| path)
-        .collect()
 }
 
 /// Remove only the listed files. No recursive deletion:
@@ -850,43 +610,22 @@ fn parse_wsl_installation(stdout: &str) -> Result<(String, String), String> {
 #[cfg(any(target_os = "windows", test))]
 fn wsl_uninstall_command(tool: &str, path: &str, real: &str) -> Result<String, String> {
     if real.contains("/Cellar/") || real.contains("/Caskroom/") {
-        // WSL support is limited to verified npm prefixes and Hermes' own uninstaller.
-        // A formula's libexec/node_modules must not fall through to npm.
         return Err("Use Homebrew to uninstall this WSL application.".into());
     }
-    let removal = if tool == "hermes" {
-        format!("{} uninstall --yes", shell_single_quote(path))
-    } else {
-        let primary = tool_spec(tool)
-            .npm_package
-            .ok_or("Use the original installer to uninstall this WSL application.")?;
-        let v2 = (tool == "opencode").then_some(OPENCODE_V2_NPM.name);
-        let (package, prefix) = [Some(primary), v2]
-            .into_iter()
-            .flatten()
-            .find_map(|package| {
-                real.split_once(&format!("/lib/node_modules/{package}/"))
-                    .filter(|(prefix, _)| {
-                        !prefix.is_empty() && path == format!("{prefix}/bin/{tool}")
-                    })
-                    .map(|(prefix, _)| (package, prefix))
-            })
-            .ok_or(
-                "Use the original installer or package manager to uninstall this WSL application.",
-            )?;
-        format!(
-            "npm uninstall -g --prefix {} {package}",
-            shell_single_quote(prefix)
-        )
-    };
-    let removal = if tool == "openclaw" {
-        format!(
-            "{} uninstall --service --yes --non-interactive && {removal}",
-            shell_single_quote(path)
-        )
-    } else {
-        removal
-    };
+    let package = tool_spec(tool)
+        .npm_package
+        .ok_or("Use the original installer to uninstall this WSL application.")?;
+    let prefix = real
+        .split_once(&format!("/lib/node_modules/{package}/"))
+        .filter(|(prefix, _)| !prefix.is_empty() && path == format!("{prefix}/bin/{tool}"))
+        .map(|(prefix, _)| prefix)
+        .ok_or(
+            "Use the original installer or package manager to uninstall this WSL application.",
+        )?;
+    let removal = format!(
+        "npm uninstall -g --prefix {} {package}",
+        shell_single_quote(prefix)
+    );
     // The outer shell may be fish. All POSIX syntax stays inside an explicit sh.
     // Recheck the target just before running; do not accept a dangling shim as success.
     let script = format!(
@@ -1095,29 +834,25 @@ mod tests {
         // 2. Local `node_modules/.bin` and installer launchers are rejected on both layouts.
         for windows in [false, true] {
             let temp = tempfile::tempdir().unwrap();
-            let release = temp.path().join(".pi/agent/install/releases/1.0");
-            let pkg = release.join("node_modules/@earendil-works/pi-coding-agent");
+            let release = temp.path().join(".claude/install/releases/1.0");
+            let pkg = release.join("node_modules/@openai/codex");
             std::fs::create_dir_all(&pkg).unwrap();
-            std::fs::write(
-                pkg.join("package.json"),
-                r#"{"name":"@earendil-works/pi-coding-agent"}"#,
-            )
-            .unwrap();
+            std::fs::write(pkg.join("package.json"), r#"{"name":"@openai/codex"}"#).unwrap();
             let target = pkg.join("cli.js");
             std::fs::write(&target, "launcher").unwrap();
-            let local_bin = release.join("node_modules/.bin/pi");
+            let local_bin = release.join("node_modules/.bin/codex");
             std::fs::create_dir_all(local_bin.parent().unwrap()).unwrap();
             std::fs::write(&local_bin, "launcher").unwrap();
             let inst = ToolInstallation {
                 real: std::fs::canonicalize(&target).unwrap(),
                 ..installation(&local_bin)
             };
-            assert!(npm_prefix_for_layout("pi", &inst, windows).is_none());
-            assert!(npm_prefix_for_layout("pi", &installation(&target), windows).is_none());
-            let bin = temp.path().join(".local/bin/pi");
+            assert!(npm_prefix_for_layout("codex", &inst, windows).is_none());
+            assert!(npm_prefix_for_layout("codex", &installation(&target), windows).is_none());
+            let bin = temp.path().join(".local/bin/codex");
             std::fs::create_dir_all(bin.parent().unwrap()).unwrap();
-            std::fs::write(&bin, "#!/bin/sh\nexec release/node_modules/.bin/pi").unwrap();
-            assert!(npm_prefix_for_layout("pi", &installation(&bin), windows).is_none());
+            std::fs::write(&bin, "#!/bin/sh\nexec release/node_modules/.bin/codex").unwrap();
+            assert!(npm_prefix_for_layout("codex", &installation(&bin), windows).is_none());
         }
 
         // 3. POSIX global npm requires `lib/node_modules` AND a matching `<prefix>/bin/<tool>`.
@@ -1143,58 +878,9 @@ mod tests {
         assert!(npm_prefix_for_layout("codex", &unrelated, false).is_none());
     }
 
-    /// OpenCode 2 is `@opencode/cli`; looking only for `opencode-ai` left it un-uninstallable.
-    #[test]
-    fn opencode_v2_npm_install_is_owned_by_its_own_package() {
-        for (package, dir) in [
-            ("opencode-ai", "opencode-ai"),
-            ("@opencode/cli", "@opencode/cli"),
-        ] {
-            let temp = tempfile::tempdir().unwrap();
-            let prefix = temp.path().join("prefix");
-            let pkg = prefix.join("lib/node_modules").join(dir);
-            std::fs::create_dir_all(pkg.join("bin")).unwrap();
-            std::fs::write(
-                pkg.join("package.json"),
-                format!(r#"{{"name":"{package}"}}"#),
-            )
-            .unwrap();
-            let target = pkg.join("bin/opencode.exe");
-            std::fs::write(&target, "binary").unwrap();
-            let inst = ToolInstallation {
-                path: prefix.join("bin/opencode").to_string_lossy().into_owned(),
-                ..installation(&target)
-            };
-            assert_eq!(
-                npm_prefix_for_layout("opencode", &inst, false),
-                Some((package, prefix.clone()))
-            );
-        }
-
-        // Windows npm shim of a 2.x install.
-        let temp = tempfile::tempdir().unwrap();
-        let pkg = temp.path().join("node_modules/@opencode/cli");
-        std::fs::create_dir_all(&pkg).unwrap();
-        std::fs::write(pkg.join("package.json"), r#"{"name":"@opencode/cli"}"#).unwrap();
-        let shim = temp.path().join("opencode.cmd");
-        std::fs::write(
-            &shim,
-            r#""%dp0%\node_modules\@opencode\cli\bin\opencode.exe"   %*"#,
-        )
-        .unwrap();
-        assert_eq!(
-            npm_prefix_for_layout("opencode", &installation(&shim), true),
-            Some(("@opencode/cli", temp.path().to_path_buf()))
-        );
-    }
-
     #[test]
     fn unverified_sources_and_receipts_do_not_prove_ownership() {
-        for (tool, manager) in [
-            ("codex", "volta"),
-            ("opencode", "pnpm"),
-            ("openclaw", "bun"),
-        ] {
+        for (tool, manager) in [("codex", "volta"), ("claude", "pnpm"), ("copilot", "bun")] {
             let temp = tempfile::tempdir().unwrap();
             let entry = temp.path().join(format!("{tool}.cmd"));
             std::fs::write(&entry, "unrelated launcher").unwrap();
@@ -1207,28 +893,6 @@ mod tests {
             };
             assert!(plan_for_install(tool, &inst).is_err());
             assert!(entry.exists());
-        }
-
-        // MiniMax installer receipt alone does not authorize native or global npm removal.
-        let temp = tempfile::tempdir().unwrap();
-        let root = temp.path().join("custom minimax");
-        std::fs::create_dir_all(&root).unwrap();
-        std::fs::write(
-            root.join("install.json"),
-            serde_json::json!({
-                "product": "minimax-code", "updateOwner": "npm-prefix", "prefix": root,
-            })
-            .to_string(),
-        )
-        .unwrap();
-        #[cfg(target_os = "windows")]
-        let entry = root.join("mcode.cmd");
-        #[cfg(not(target_os = "windows"))]
-        let entry = root.join("bin/mcode");
-        std::fs::create_dir_all(entry.parent().unwrap()).unwrap();
-        for contents in ["#!/bin/sh\nexec release/mcode", "MZ"] {
-            std::fs::write(&entry, contents).unwrap();
-            assert!(plan_for_install("mcode", &installation(&entry)).is_err());
         }
     }
 
@@ -1245,16 +909,15 @@ mod tests {
         assert!(!known_native_install("codex", &installation(&unknown)));
 
         // Launcher in installer dir pointing to an unrelated binary is rejected.
-        for (tool, launcher) in [
-            ("grok", ".grok/bin/grok"),
-            ("codex", "Programs/OpenAI/Codex/bin/codex.exe"),
-        ] {
-            let inst = ToolInstallation {
-                path: temp.path().join(launcher).to_string_lossy().into_owned(),
-                ..installation(&unknown)
-            };
-            assert!(!known_native_install(tool, &inst));
-        }
+        let inst = ToolInstallation {
+            path: temp
+                .path()
+                .join("Programs/OpenAI/Codex/bin/codex.exe")
+                .to_string_lossy()
+                .into_owned(),
+            ..installation(&unknown)
+        };
+        assert!(!known_native_install("codex", &inst));
 
         // User shell wrapper in `~/.local/bin` is rejected; ELF/Mach-O native binary is accepted.
         let local_bin = temp.path().join(".local/bin");
@@ -1269,21 +932,11 @@ mod tests {
                 .native
         );
 
-        let omp = local_bin.join("omp");
-        std::fs::write(&omp, [0xcf, 0xfa, 0xed, 0xfe]).unwrap();
-        assert!(known_native_install("omp", &installation(&omp)));
-        let omp_script = temp.path().join("omp");
-        std::fs::write(&omp_script, "#!/usr/bin/env bun\n").unwrap();
-        assert!(!known_native_install("omp", &installation(&omp_script)));
-
         for (tool, binary) in [
-            ("grok", ".grok/downloads/grok-linux-x86_64"),
-            ("grok", ".grok/bin/grok-1.1.0-beta.1.exe"),
             (
                 "codex",
                 ".codex/packages/standalone/releases/0.157.0-linux/bin/codex",
             ),
-            ("opencode", ".opencode/bin/opencode"),
             ("agy", ".local/bin/agy"),
             ("agy", "AppData/Local/agy/bin/agy.exe"),
         ] {
@@ -1291,113 +944,6 @@ mod tests {
             std::fs::create_dir_all(path.parent().unwrap()).unwrap();
             std::fs::write(&path, b"\x7fELF").unwrap();
             assert!(known_native_install(tool, &installation(&path)), "{binary}");
-        }
-    }
-
-    #[test]
-    fn opencode_native_removal_includes_only_the_v2_installer_alias() {
-        let temp = tempfile::tempdir().unwrap();
-        let bin = temp.path().join(".opencode/bin");
-        std::fs::create_dir_all(&bin).unwrap();
-        let entry = bin.join("opencode");
-        std::fs::write(&entry, b"\x7fELF").unwrap();
-        let inst = installation(&entry);
-        assert!(!native_removal_paths("opencode", &inst)
-            .iter()
-            .any(|path| path.ends_with("opencode2")));
-
-        let alias = bin.join("opencode2");
-        std::fs::write(
-            &alias,
-            "#!/bin/sh\nexec \"$(dirname \"$0\")/opencode\" \"$@\"\n",
-        )
-        .unwrap();
-        let cmd = bin.join("opencode2.cmd");
-        std::fs::write(
-            &cmd,
-            "@echo off\r\n\"%~dp0opencode.exe\" %*\r\nexit /b %errorlevel%\r\n",
-        )
-        .unwrap();
-        let paths = native_removal_paths("opencode", &inst);
-        assert!(paths.contains(&inst.real.parent().unwrap().join("opencode2")));
-        assert!(paths.contains(&inst.real.parent().unwrap().join("opencode2.cmd")));
-
-        // A user's own script under that name stays.
-        std::fs::write(&alias, "#!/bin/sh\necho mine\n").unwrap();
-        assert!(!native_removal_paths("opencode", &inst)
-            .contains(&inst.real.parent().unwrap().join("opencode2")));
-    }
-
-    #[test]
-    fn openclaw_removes_only_the_service_before_its_npm_package() {
-        let temp = tempfile::tempdir().unwrap();
-        #[cfg(target_os = "windows")]
-        let modules = temp.path().join("node_modules");
-        #[cfg(not(target_os = "windows"))]
-        let modules = temp.path().join("lib/node_modules");
-        let package = modules.join("openclaw");
-        std::fs::create_dir_all(&package).unwrap();
-        std::fs::write(package.join("package.json"), r#"{"name":"openclaw"}"#).unwrap();
-        let executable = package.join("openclaw.mjs");
-        std::fs::write(&executable, "launcher").unwrap();
-        #[cfg(target_os = "windows")]
-        let entry = temp.path().join("openclaw.cmd");
-        #[cfg(not(target_os = "windows"))]
-        let entry = temp.path().join("bin/openclaw");
-        std::fs::create_dir_all(entry.parent().unwrap()).unwrap();
-        std::fs::write(&entry, "node node_modules/openclaw/openclaw.mjs").unwrap();
-        let inst = ToolInstallation {
-            real: if cfg!(target_os = "windows") {
-                std::fs::canonicalize(&entry).unwrap()
-            } else {
-                std::fs::canonicalize(executable).unwrap()
-            },
-            ..installation(&entry)
-        };
-        write_fixture_npm(&entry);
-        let plan = plan_for_install("openclaw", &inst).unwrap();
-        assert!(plan.command.starts_with(&format!(
-            "{} uninstall --service --yes --non-interactive && ",
-            quote(&inst.path)
-        )));
-        assert!(plan.command.contains("uninstall -g --prefix"));
-        for flag in ["--all", "--state", "--workspace", "--app"] {
-            assert!(!plan.command.contains(flag));
-        }
-        assert!(entry.exists(), "planning must not execute uninstaller");
-    }
-
-    #[cfg(target_os = "windows")]
-    #[test]
-    fn windows_service_failure_blocks_package_removal_and_success_continues() {
-        let temp = tempfile::tempdir().unwrap();
-        let root = temp.path().join("prefix with spaces");
-        let package = root.join("node_modules/openclaw");
-        std::fs::create_dir_all(&package).unwrap();
-        std::fs::write(package.join("package.json"), r#"{"name":"openclaw"}"#).unwrap();
-        let entry = root.join("openclaw.cmd");
-        let marker = root.join("npm-ran.txt");
-        let npm = root.join("npm.cmd");
-        std::fs::write(
-            &npm,
-            format!(
-                "@echo off\r\necho removed>\"{}\"\r\nexit /b 0\r\n",
-                marker.display()
-            ),
-        )
-        .unwrap();
-        for exit_code in [23, 0] {
-            std::fs::write(
-                &entry,
-                format!(
-                    "@echo off\r\nrem node_modules/openclaw/openclaw.mjs\r\nexit /b {exit_code}\r\n"
-                ),
-            )
-            .unwrap();
-            let plan = plan_for_install("openclaw", &installation(&entry)).unwrap();
-            let result = run_package_uninstall(&plan.command, &ToolLifecycleProgress::noop());
-            assert_eq!(result.is_ok(), exit_code == 0);
-            assert_eq!(marker.exists(), exit_code == 0);
         }
     }
 
@@ -1415,15 +961,6 @@ mod tests {
         assert!(command.contains("npm uninstall -g --prefix"));
         assert!(!command.contains("call "));
         assert!(command.contains("[ ! -L"));
-        let opencode_v2 = wsl_uninstall_command(
-            "opencode",
-            "/usr/local/bin/opencode",
-            "/usr/local/lib/node_modules/@opencode/cli/bin/opencode.exe",
-        )
-        .unwrap();
-        assert!(opencode_v2.contains("/lib/node_modules/@opencode/cli/"));
-        assert!(opencode_v2.contains("npm uninstall -g --prefix"));
-        assert!(opencode_v2.contains(" @opencode/cli && "));
         for (path, real) in [
             ("/usr/local/bin/codex", "/usr/local/Cellar/mise/1/bin/mise"),
             (
@@ -1437,23 +974,6 @@ mod tests {
         ] {
             assert!(wsl_uninstall_command("codex", path, real).is_err());
         }
-
-        let hermes = wsl_uninstall_command(
-            "hermes",
-            "/home/me/.local/bin/hermes",
-            "/home/me/hermes/venv/bin/hermes",
-        )
-        .unwrap();
-        assert!(hermes.contains("uninstall --yes"));
-        assert!(!hermes.contains("pip") && !hermes.contains("--full"));
-
-        let openclaw = wsl_uninstall_command(
-            "openclaw",
-            "/usr/local/bin/openclaw",
-            "/usr/local/lib/node_modules/openclaw/openclaw.mjs",
-        )
-        .unwrap();
-        assert!(openclaw.contains("uninstall --service --yes --non-interactive && npm uninstall"));
     }
 
     #[test]
@@ -1613,11 +1133,9 @@ mod tests {
         for (tool, real) in [
             ("codex", "/opt/homebrew/Cellar/mise/1/bin/mise"),
             ("claude", "/opt/homebrew/Cellar/volta/1/bin/volta-shim"),
-            ("grok", "/opt/homebrew/Cellar/grok/1/bin/grok"),
             ("claude", "/opt/homebrew/Cellar/claude-code/1/bin/claude"),
             ("codex", "/opt/homebrew/Cellar/codex/1/bin/codex"),
             ("codex", "/opt/homebrew/Caskroom/unrelated/1/bin/codex"),
-            ("gemini", "/opt/homebrew/Caskroom/gemini-cli/1/gemini"),
         ] {
             let inst = ToolInstallation {
                 path: format!("/Users/me/.local/share/mise/shims/{tool}"),
@@ -1642,10 +1160,8 @@ mod tests {
             ("claude", "Caskroom", "claude-code", "--cask"),
             ("claude", "Caskroom", "claude-code@latest", "--cask"),
             ("codex", "Caskroom", "codex", "--cask"),
-            ("gemini", "Cellar", "gemini-cli", "--formula"),
-            ("opencode", "Cellar", "opencode", "--formula"),
-            ("opencode", "Cellar", "opencode-v2", "--formula"),
             ("agy", "Caskroom", "antigravity-cli", "--cask"),
+            ("copilot", "Caskroom", "copilot-cli", "--cask"),
         ] {
             let real = format!("{prefix}/{location}/{token}/1/bin/{tool}");
             let command = brew_uninstall_command(tool, &real).unwrap().unwrap();
@@ -1655,11 +1171,8 @@ mod tests {
             );
         }
         let inst = ToolInstallation {
-            path: format!("{prefix}/bin/gemini"),
-            real: format!(
-                "{prefix}/Cellar/gemini-cli/1/libexec/lib/node_modules/@google/gemini-cli/dist/index.js"
-            )
-            .into(),
+            path: format!("{prefix}/bin/codex"),
+            real: format!("{prefix}/Caskroom/codex/1/bin/codex").into(),
             version: None,
             runnable: true,
             error: None,
@@ -1667,36 +1180,20 @@ mod tests {
             source: "homebrew".into(),
             is_path_default: true,
         };
-        let plan = plan_for_install("gemini", &inst).unwrap();
-        assert!(plan.command.contains("uninstall --formula") && !plan.command.contains("npm"));
+        let plan = plan_for_install("codex", &inst).unwrap();
+        assert!(plan.command.contains("uninstall --cask") && !plan.command.contains("npm"));
         std::fs::remove_file(&brew).unwrap();
-        assert!(plan_for_install("gemini", &inst).is_err());
-    }
-
-    #[test]
-    fn hermes_plan_uses_the_selected_cli_without_python_or_pip() {
-        let temp = tempfile::tempdir().unwrap();
-        let bin = temp.path().join(".local/bin");
-        std::fs::create_dir_all(&bin).unwrap();
-        let entry = bin.join("hermes");
-        std::fs::write(&entry, "hermes launcher").unwrap();
-        let inst = installation(&entry);
-        let plan = plan_for_install("hermes", &inst).unwrap();
-        assert_eq!(
-            plan.command,
-            format!("{} uninstall --yes", quote(&inst.path))
-        );
-        assert!(entry.exists(), "preparing a plan must be read-only");
-        std::fs::write(bin.join("python"), "unrelated Python").unwrap();
-        assert_eq!(plan_for_install("hermes", &inst).unwrap(), plan);
+        assert!(plan_for_install("codex", &inst).is_err());
     }
 
     #[test]
     fn confirmation_and_native_removal_reject_changed_targets_and_keep_config() {
         let temp = tempfile::tempdir().unwrap();
-        let entry = temp.path().join("hermes");
-        std::fs::write(&entry, "launcher").unwrap();
-        let plan = plan_for_install("hermes", &installation(&entry)).unwrap();
+        let bin_dir = temp.path().join(".local").join("bin");
+        std::fs::create_dir_all(&bin_dir).unwrap();
+        let entry = bin_dir.join("agy");
+        std::fs::write(&entry, b"\x7fELF").unwrap();
+        let plan = plan_for_install("agy", &installation(&entry)).unwrap();
         assert!(validate_confirmed_plan(&plan, &plan).is_ok());
 
         for mutate in [
@@ -1736,115 +1233,5 @@ mod tests {
         assert!(verify_removed("codex", &entry.to_string_lossy()).is_err());
         std::fs::remove_file(&entry).unwrap();
         assert!(verify_removed("codex", &entry.to_string_lossy()).is_ok());
-    }
-
-    #[cfg(unix)]
-    #[test]
-    fn grok_native_removal_covers_every_installer_binary_and_launcher() {
-        use std::os::unix::fs::symlink;
-        assert!(!is_grok_binary_name("bin", "grok-latest"));
-        assert!(!is_grok_binary_name(
-            "downloads",
-            "grok-1.0.3-freebsd-x86_64"
-        ));
-        assert!(!is_grok_binary_name("lib", "grok-1.0.50"));
-
-        let temp = tempfile::tempdir().unwrap();
-        assert!(grok_native_root(&temp.path().join("tools/bin/grok-1.0.50")).is_none());
-
-        let root = std::fs::canonicalize(temp.path()).unwrap().join(".grok");
-        let bin = root.join("bin");
-        let downloads = root.join("downloads");
-        std::fs::create_dir_all(&bin).unwrap();
-        std::fs::create_dir_all(&downloads).unwrap();
-        let current = bin.join("grok-1.0.50");
-        let previous = bin.join("grok-1.0.46");
-        let fetched = downloads.join("grok-1.0.3-macos-aarch64");
-        let legacy = downloads.join("grok-macos-aarch64");
-        for binary in [&current, &previous, &fetched, &legacy] {
-            std::fs::write(binary, [0xcf, 0xfa, 0xed, 0xfe]).unwrap();
-        }
-        let config = root.join("config.toml");
-        let session = root.join("sessions/one.json");
-        std::fs::create_dir_all(session.parent().unwrap()).unwrap();
-        std::fs::write(&config, "[cli]\ninstaller = \"internal\"\n").unwrap();
-        std::fs::write(&session, "{}").unwrap();
-        let notes = bin.join("grok-notes.txt");
-        std::fs::write(&notes, "user file").unwrap();
-        let unrelated = temp.path().join("elsewhere");
-        std::fs::write(&unrelated, [0x7f, b'E', b'L', b'F']).unwrap();
-        symlink("grok-1.0.50", bin.join("grok")).unwrap();
-        symlink("../downloads/grok-1.0.3-macos-aarch64", bin.join("agent")).unwrap();
-        let foreign_agent = root.join("bin/agent.exe");
-        symlink(&unrelated, &foreign_agent).unwrap();
-
-        let inst = ToolInstallation {
-            path: bin.join("grok").to_string_lossy().into_owned(),
-            ..installation(&current)
-        };
-        assert!(known_native_install("grok", &inst));
-        let (plan, removals) = plan_and_removals("grok", &inst).unwrap();
-        assert!(plan.native);
-        assert_eq!(removals.first(), Some(&bin.join("grok")));
-        for path in [&current, &previous, &fetched, &legacy, &bin.join("agent")] {
-            assert!(removals.contains(path), "{}", path.display());
-            assert!(plan.command.contains(&*path.to_string_lossy()));
-        }
-        for kept in [&config, &session, &notes, &unrelated, &foreign_agent] {
-            assert!(!removals.contains(kept), "{}", kept.display());
-        }
-
-        remove_native_files(&inst, &removals).unwrap();
-        assert!(std::fs::symlink_metadata(bin.join("grok")).is_err());
-        assert!(std::fs::symlink_metadata(bin.join("agent")).is_err());
-        for path in [&current, &previous, &fetched, &legacy] {
-            assert!(!path.exists());
-        }
-        for kept in [&config, &session, &notes, &unrelated] {
-            assert!(kept.exists());
-        }
-        assert!(std::fs::symlink_metadata(&foreign_agent).is_ok());
-    }
-    #[test]
-    fn qoder_native_uninstall_removes_only_its_edition_binaries() {
-        let directory = tempfile::tempdir().unwrap();
-        for (tool, root, binary) in [
-            ("qoder", ".qoder", "qodercli"),
-            ("qodercn", ".qoder-cn", "qoderclicn"),
-        ] {
-            let root = directory.path().join(root);
-            let bin = root.join("bin").join(binary);
-            std::fs::create_dir_all(&bin).unwrap();
-            let current = bin.join(format!("{binary}-1.1.76.exe"));
-            let previous = bin.join(format!("{binary}-1.1.75.exe"));
-            let launcher = bin.join(format!("{binary}.exe"));
-            for path in [&current, &previous, &launcher] {
-                std::fs::write(path, b"MZfixture").unwrap();
-            }
-            let config = root.join("settings.json");
-            let session = root.join("projects/session.jsonl");
-            std::fs::create_dir_all(session.parent().unwrap()).unwrap();
-            std::fs::write(&config, "{}").unwrap();
-            std::fs::write(&session, "session").unwrap();
-            let notes = bin.join(format!("{binary}-notes.txt"));
-            std::fs::write(&notes, b"MZuser file").unwrap();
-            let inst = installation(&launcher);
-            assert!(known_native_install(tool, &inst));
-            assert!(!known_native_install(
-                if tool == "qoder" { "qodercn" } else { "qoder" },
-                &inst
-            ));
-            let (plan, removals) = plan_and_removals(tool, &inst).unwrap();
-            assert!(plan.native);
-            assert!(removals.contains(&std::fs::canonicalize(&current).unwrap()));
-            assert!(removals.contains(&std::fs::canonicalize(&previous).unwrap()));
-            remove_native_files(&inst, &removals).unwrap();
-            for kept in [&config, &session, &notes] {
-                assert!(kept.exists());
-            }
-            for removed in [&current, &previous, &launcher] {
-                assert!(!removed.exists());
-            }
-        }
     }
 }

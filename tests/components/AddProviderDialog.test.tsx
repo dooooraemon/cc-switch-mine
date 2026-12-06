@@ -312,7 +312,7 @@ describe("AddProviderDialog", () => {
     });
   });
 
-  it.each(["codex", "gemini", "grokbuild"] as const)(
+  it.each(["codex"] as const)(
     "%s 新增时带上表单投影出的底，和编辑器同一套保存规则",
     async (appId) => {
       const handleSubmit = vi.fn().mockResolvedValue(undefined);
@@ -450,182 +450,14 @@ describe("AddProviderDialog", () => {
     });
   });
 
-  it("新建 Grok Build 自定义供应商时不补默认 Grok 图标", async () => {
-    const handleSubmit = vi.fn().mockResolvedValue(undefined);
-
-    mockFormValues = {
-      name: "tes 1",
-      websiteUrl: "",
-      icon: "",
-      iconColor: "",
-      settingsConfig: JSON.stringify({
-        config: `[models]
-default = "grok-4.5"
-
-[model."grok-4.5"]
-model = "grok-4.5"
-base_url = "https://grok.example.com/v1"
-name = "tes 1"
-api_key = "secret"
-api_backend = "responses"
-context_window = 500000
-`,
-      }),
-    };
-
-    render(
-      <AddProviderDialog
-        open
-        onOpenChange={vi.fn()}
-        appId="grokbuild"
-        onSubmit={handleSubmit}
-      />,
-    );
-
-    fireEvent.click(await screen.findByRole("button", { name: "common.add" }));
-
-    await waitFor(() => expect(handleSubmit).toHaveBeenCalledTimes(1));
-
-    const submitted = handleSubmit.mock.calls[0][0];
-    expect(submitted.icon).toBeUndefined();
-    expect(submitted.iconColor).toBeUndefined();
-  });
-
-  it.each([
-    ["绑了 xAI 账号时新建一张卡", "user-a", false],
-    ["不绑账号时补回固定的种子卡", undefined, true],
-  ] as const)("Grok Official：%s", async (_label, accountId, ensureSeed) => {
-    const handleSubmit = vi.fn().mockResolvedValue(undefined);
-    mockFormValues = {
-      name: "Grok Official",
-      websiteUrl: "https://x.ai/grok",
-      settingsConfig: JSON.stringify({ config: "" }),
-      presetId: "grokbuild-official",
-      presetCategory: "official",
-      meta: accountId
-        ? {
-            authBinding: {
-              source: "managed_account",
-              authProvider: "xai_oauth",
-              accountId,
-            },
-          }
-        : undefined,
-    };
-
-    render(
-      <AddProviderDialog
-        open
-        onOpenChange={vi.fn()}
-        appId="grokbuild"
-        onSubmit={handleSubmit}
-      />,
-    );
-
-    fireEvent.click(await screen.findByRole("button", { name: "common.add" }));
-    await waitFor(() => expect(handleSubmit).toHaveBeenCalledTimes(1));
-    expect(handleSubmit.mock.calls[0][0].ensureGrokBuildOfficialSeed).toBe(
-      ensureSeed,
-    );
-  });
-
-  it("Pi 添加供应商时仅提交供应商目录", async () => {
-    const handleSubmit = vi.fn().mockResolvedValue(undefined);
-    mockFormValues = {
-      name: "Pi Provider",
-      providerKey: "pi-provider",
-      websiteUrl: "",
-      settingsConfig: JSON.stringify({
-        baseUrl: "https://api.example.com/v1",
-        models: [
-          { id: "selected-model", name: "Selected" },
-          { id: "other-model", name: "Other" },
-        ],
-      }),
-      meta: {
-        isPartner: true,
-        endpointAutoSelect: true,
-        custom_endpoints: {
-          "https://failover.example.com/v1": {
-            url: "https://failover.example.com/v1",
-            addedAt: 1,
-          },
-        },
-      },
-    };
-
-    render(
-      <AddProviderDialog
-        open
-        onOpenChange={vi.fn()}
-        appId="pi"
-        onSubmit={handleSubmit}
-      />,
-    );
-
-    fireEvent.click(await screen.findByRole("button", { name: "common.add" }));
-    await waitFor(() => expect(handleSubmit).toHaveBeenCalledTimes(1));
-    expect(handleSubmit.mock.calls[0][0]).toMatchObject({
-      providerKey: "pi-provider",
-      meta: { isPartner: true },
-    });
-    expect(handleSubmit.mock.calls[0][0]).not.toHaveProperty(
-      "piActivateModelId",
-    );
-  });
-
-  it("重新打开 Pi 表单后忽略上一轮的就绪回调", async () => {
-    const props = {
-      onOpenChange: vi.fn(),
-      appId: "pi" as const,
-      onSubmit: vi.fn(),
-    };
-    const { rerender } = render(<AddProviderDialog open {...props} />);
-
-    const addButton = await screen.findByRole("button", { name: "common.add" });
-    await waitFor(() => expect(addButton).toBeEnabled());
-    const staleCallback = submitReadyCallbacks.at(-1);
-    expect(staleCallback).toBeDefined();
-
-    rerender(<AddProviderDialog open={false} {...props} />);
-    mockFormReady = false;
-    rerender(<AddProviderDialog open {...props} />);
-    const reopenedButton = await screen.findByRole("button", {
-      name: "common.add",
-    });
-    await waitFor(() => expect(reopenedButton).toBeDisabled());
-
-    act(() => staleCallback?.(true));
-    expect(reopenedButton).toBeDisabled();
-  });
-
-  // Oh My Pi 用 Pi 的表单：标识与模型都在表单里，必填项对话框看不见，按钮必须等表单报告就绪。
-  it("Oh My Pi 添加表单报告未就绪时禁用添加按钮", async () => {
-    mockFormReady = false;
-    render(
-      <AddProviderDialog
-        open
-        onOpenChange={vi.fn()}
-        appId="omp"
-        onSubmit={vi.fn()}
-      />,
-    );
-
-    const addButton = await screen.findByRole("button", { name: "common.add" });
-    await waitFor(() => expect(addButton).toBeDisabled());
-
-    act(() => submitReadyCallbacks.at(-1)?.(true));
-    await waitFor(() => expect(addButton).toBeEnabled());
-  });
-
-  // 统一供应商只能投影到 Claude Code / Codex / Gemini（后端 `UniversalProviderApps`），
-  // 所以对话框对 omp 不能把入口交给表单；Claude Code 作为对照必须照旧传。
+  // 统一供应商只能投影到 Claude Code / Codex（后端 `UniversalProviderApps`），
+  // 所以对话框对 agy 不能把入口交给表单；Claude Code 作为对照必须照旧传。
   it("只有能接收统一供应商的应用才拿到统一预设入口", async () => {
     const { rerender } = render(
       <AddProviderDialog
         open
         onOpenChange={vi.fn()}
-        appId="omp"
+        appId="agy"
         onSubmit={vi.fn()}
       />,
     );
@@ -666,7 +498,7 @@ context_window = 500000
     expect(screen.getByText("Codex（聚合模式）")).toBeInTheDocument();
     expect(addButton).toBeDisabled();
 
-    rerender(<AddProviderDialog open appId="gemini" {...props} />);
+    rerender(<AddProviderDialog open appId="agy" {...props} />);
     await waitFor(() =>
       expect(screen.queryByText("Codex（聚合模式）")).not.toBeInTheDocument(),
     );
@@ -675,8 +507,8 @@ context_window = 500000
     act(() => submittingCallbacks.at(-1)?.(true));
     expect(screen.getByRole("button", { name: "common.add" })).toBeDisabled();
 
-    rerender(<AddProviderDialog open={false} appId="gemini" {...props} />);
-    rerender(<AddProviderDialog open appId="gemini" {...props} />);
+    rerender(<AddProviderDialog open={false} appId="agy" {...props} />);
+    rerender(<AddProviderDialog open appId="agy" {...props} />);
     await waitFor(() =>
       expect(screen.getByRole("button", { name: "common.add" })).toBeEnabled(),
     );
@@ -716,7 +548,7 @@ context_window = 500000
       <AddProviderDialog
         open
         onOpenChange={handleOpenChange}
-        appId="gemini"
+        appId="agy"
         onSubmit={handleSubmit}
       />,
     );

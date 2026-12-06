@@ -157,7 +157,7 @@ export const pluginPatches = {
     },
 };
 
-/** 目录条目装好后在已安装列表里的 id（OpenClaw 的目录给的是包名）。 */
+/** 目录条目装好后在已安装列表里的 id。 */
 export const installedIdOf = (entry: PluginEntry) =>
   entry.installedId || entry.id;
 
@@ -176,8 +176,7 @@ export function installedFromCatalog(
     ...entry,
     id,
     name: id === entry.id ? entry.name : id,
-    // 没有市场概念的应用（OpenClaw、Pi）已装条目不显示来源
-    marketplace: app === "openclaw" || app === "pi" ? "" : entry.marketplace,
+    marketplace: entry.marketplace,
     installedId: null,
     catalogId: null,
     installed: true,

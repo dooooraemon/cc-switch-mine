@@ -6,28 +6,17 @@ import type { DeleteSessionOptions } from "@/lib/api/sessions";
 import type { ProviderEditorSave, SwitchResult } from "@/lib/api/providers";
 import { parseLiveEditConflict } from "@/lib/errors/liveEditConflict";
 import type { Provider, SessionMeta, Settings } from "@/types";
-import {
-  extractErrorMessage,
-  translateKimiProviderMutationError,
-  translatePiProviderMutationError,
-} from "@/utils/errorUtils";
+import { extractErrorMessage } from "@/utils/errorUtils";
 import { generateUUID } from "@/utils/uuid";
-import { openclawKeys } from "@/hooks/useOpenClaw";
-import { invalidateHermesProviderCaches } from "@/hooks/useHermes";
-import { invalidateZcodeProviderCaches } from "@/hooks/useZcode";
 import { proxyKeys } from "@/lib/query/proxy";
 import { CLAUDE_DESKTOP_STATUS_QUERY_KEY } from "@/lib/query/queries";
 import { usageKeys } from "@/lib/query/usage";
 import { sessionKeys } from "@/lib/query/sessions";
-import { invalidatePiProviderCaches } from "@/lib/query/pi";
 import {
   invalidateAgyLoginCaches,
   invalidateClaudeOfficialLoginCaches,
-  invalidateGrokCliLoginCaches,
 } from "@/lib/query/subscription";
-import { GROKBUILD_OFFICIAL_PROVIDER_ID } from "@/utils/providerCapabilities";
 import { appHas } from "@/config/appSpecs";
-import { qoderEdition } from "@/config/qoder";
 
 export const useAddProviderMutation = (appId: AppId) => {
   const queryClient = useQueryClient();
@@ -39,7 +28,6 @@ export const useAddProviderMutation = (appId: AppId) => {
         providerKey?: string;
         addToLive?: boolean;
         ensureClaudeDesktopOfficialSeed?: boolean;
-        ensureGrokBuildOfficialSeed?: boolean;
         editorSave?: ProviderEditorSave;
       },
     ) => {
@@ -47,7 +35,6 @@ export const useAddProviderMutation = (appId: AppId) => {
         providerKey: _providerKey,
         addToLive,
         ensureClaudeDesktopOfficialSeed,
-        ensureGrokBuildOfficialSeed,
         editorSave,
         ...rest
       } = providerInput;
@@ -65,16 +52,6 @@ export const useAddProviderMutation = (appId: AppId) => {
         return { provider: officialProvider, alreadyExisted: !inserted };
       }
 
-      if (appId === "grokbuild" && ensureGrokBuildOfficialSeed) {
-        const inserted = await providersApi.ensureGrokBuildOfficialProvider();
-        const providers = await providersApi.getAll(appId);
-        const officialProvider = providers[GROKBUILD_OFFICIAL_PROVIDER_ID];
-        if (!officialProvider) {
-          throw new Error("Grok Build official provider was not created");
-        }
-        return { provider: officialProvider, alreadyExisted: !inserted };
-      }
-
       let id: string;
       let liveTarget = addToLive;
 
@@ -84,18 +61,10 @@ export const useAddProviderMutation = (appId: AppId) => {
         id = providerInput.providerKey || generateUUID();
         if (!providerInput.providerKey) liveTarget = false;
       } else if (appHas(appId, "additive")) {
-        if (
-          providerInput.category === "omo" ||
-          providerInput.category === "omo-slim"
-        ) {
-          const prefix = providerInput.category === "omo" ? "omo" : "omo-slim";
-          id = `${prefix}-${generateUUID()}`;
-        } else {
-          if (!providerInput.providerKey) {
-            throw new Error(`Provider key is required for ${appId}`);
-          }
-          id = providerInput.providerKey;
+        if (!providerInput.providerKey) {
+          throw new Error(`Provider key is required for ${appId}`);
         }
+        id = providerInput.providerKey;
       } else {
         id = generateUUID();
       }
@@ -112,34 +81,6 @@ export const useAddProviderMutation = (appId: AppId) => {
     },
     onSuccess: async (result) => {
       await queryClient.invalidateQueries({ queryKey: ["providers", appId] });
-
-      if (appId === "opencode") {
-        await queryClient.invalidateQueries({
-          queryKey: ["omo", "current-provider-id"],
-        });
-        await queryClient.invalidateQueries({
-          queryKey: ["omo", "provider-count"],
-        });
-        await queryClient.invalidateQueries({
-          queryKey: ["omo-slim", "current-provider-id"],
-        });
-        await queryClient.invalidateQueries({
-          queryKey: ["omo-slim", "provider-count"],
-        });
-      }
-
-      if (appId === "openclaw") {
-        await queryClient.invalidateQueries({
-          queryKey: openclawKeys.health,
-        });
-      }
-
-      if (appId === "hermes") {
-        await invalidateHermesProviderCaches(queryClient);
-      }
-      if (appId === "zcode") {
-        await invalidateZcodeProviderCaches(queryClient);
-      }
       try {
         await providersApi.updateTrayMenu();
       } catch (trayError) {
@@ -176,15 +117,7 @@ export const useAddProviderMutation = (appId: AppId) => {
     onError: (error: Error) => {
       // 编辑冲突由对话框让用户选保留哪一边，不弹失败提示。
       if (parseLiveEditConflict(error)) return;
-      const rawDetail = extractErrorMessage(error);
-      const detail =
-        (appHas(appId, "piFamily")
-          ? translatePiProviderMutationError(rawDetail, t)
-          : appId === "kimi"
-            ? translateKimiProviderMutationError(rawDetail, t)
-            : "") ||
-        rawDetail ||
-        t("common.unknown");
+      const detail = extractErrorMessage(error) || t("common.unknown");
       toast.error(
         t("notifications.addFailed", {
           defaultValue: "添加供应商失败: {{error}}",
@@ -193,9 +126,7 @@ export const useAddProviderMutation = (appId: AppId) => {
       );
     },
     onSettled: async (_data, _error, variables) => {
-      if (appHas(appId, "piFamily")) {
-        await invalidatePiProviderCaches(queryClient, appId);
-      } else if (appId === "agy") {
+      if (appId === "agy") {
         await invalidateAgyLoginCaches(queryClient);
       } else if (
         appId === "claude" &&
@@ -203,12 +134,6 @@ export const useAddProviderMutation = (appId: AppId) => {
           variables.meta?.authBinding?.authProvider === "claude_official")
       ) {
         await invalidateClaudeOfficialLoginCaches(queryClient);
-      } else if (
-        appId === "grokbuild" &&
-        (variables.category === "official" ||
-          variables.ensureGrokBuildOfficialSeed)
-      ) {
-        await invalidateGrokCliLoginCaches(queryClient);
       }
     },
   });
@@ -241,17 +166,6 @@ export const useUpdateProviderMutation = (appId: AppId) => {
           queryKey: usageKeys.script(variables.originalId, appId),
         });
       }
-      if (appId === "openclaw") {
-        await queryClient.invalidateQueries({
-          queryKey: openclawKeys.health,
-        });
-      }
-      if (appId === "hermes") {
-        await invalidateHermesProviderCaches(queryClient);
-      }
-      if (appId === "zcode") {
-        await invalidateZcodeProviderCaches(queryClient);
-      }
       toast.success(
         t("notifications.updateSuccess", {
           defaultValue: "供应商更新成功",
@@ -263,15 +177,7 @@ export const useUpdateProviderMutation = (appId: AppId) => {
     },
     onError: (error: Error) => {
       if (parseLiveEditConflict(error)) return;
-      const rawDetail = extractErrorMessage(error);
-      const detail =
-        (appHas(appId, "piFamily")
-          ? translatePiProviderMutationError(rawDetail, t)
-          : appId === "kimi"
-            ? translateKimiProviderMutationError(rawDetail, t)
-            : "") ||
-        rawDetail ||
-        t("common.unknown");
+      const detail = extractErrorMessage(error) || t("common.unknown");
       toast.error(
         t("notifications.updateFailed", {
           defaultValue: "更新供应商失败: {{error}}",
@@ -280,19 +186,8 @@ export const useUpdateProviderMutation = (appId: AppId) => {
       );
     },
     onSettled: async (_data, _error, variables) => {
-      if (appHas(appId, "piFamily")) {
-        await invalidatePiProviderCaches(queryClient, appId);
-      } else if (appId === "agy") {
+      if (appId === "agy") {
         await invalidateAgyLoginCaches(queryClient);
-      } else if (appId === "kimi" || appId === "qoder") {
-        // 默认模型可能在 Kimi Code / Qoder 里改过：失败时也重读，页面上的「默认」才跟得上
-        await queryClient.invalidateQueries({
-          queryKey: ["providers", appId],
-        });
-      } else if (appId === "grokbuild") {
-        // 保存当前绑号的 Grok 官方卡会把原 CLI 登录收进授权中心再写入绑定的号；
-        // 写入失败前也可能已经收过：成功失败都重读
-        await invalidateGrokCliLoginCaches(queryClient);
       } else if (
         appId === "claude" &&
         (variables.provider.category === "official" ||
@@ -315,34 +210,6 @@ export const useDeleteProviderMutation = (appId: AppId) => {
     },
     onSuccess: async () => {
       await queryClient.invalidateQueries({ queryKey: ["providers", appId] });
-
-      if (appId === "opencode") {
-        await queryClient.invalidateQueries({
-          queryKey: ["omo", "current-provider-id"],
-        });
-        await queryClient.invalidateQueries({
-          queryKey: ["omo", "provider-count"],
-        });
-        await queryClient.invalidateQueries({
-          queryKey: ["omo-slim", "current-provider-id"],
-        });
-        await queryClient.invalidateQueries({
-          queryKey: ["omo-slim", "provider-count"],
-        });
-      }
-
-      if (appId === "openclaw") {
-        await queryClient.invalidateQueries({
-          queryKey: openclawKeys.health,
-        });
-      }
-
-      if (appId === "hermes") {
-        await invalidateHermesProviderCaches(queryClient);
-      }
-      if (appId === "zcode") {
-        await invalidateZcodeProviderCaches(queryClient);
-      }
       try {
         await providersApi.updateTrayMenu();
       } catch (trayError) {
@@ -362,31 +229,13 @@ export const useDeleteProviderMutation = (appId: AppId) => {
       );
     },
     onError: (error: Error) => {
-      const rawDetail = extractErrorMessage(error);
-      const detail =
-        (appHas(appId, "piFamily")
-          ? translatePiProviderMutationError(rawDetail, t)
-          : appId === "kimi"
-            ? translateKimiProviderMutationError(rawDetail, t)
-            : "") ||
-        rawDetail ||
-        t("common.unknown");
+      const detail = extractErrorMessage(error) || t("common.unknown");
       toast.error(
         t("notifications.deleteFailed", {
           defaultValue: "删除供应商失败: {{error}}",
           error: detail,
         }),
       );
-    },
-    onSettled: async () => {
-      if (appHas(appId, "piFamily")) {
-        await invalidatePiProviderCaches(queryClient, appId);
-      } else if (appId === "kimi" || appId === "qoder") {
-        // 默认模型可能在 Kimi Code / Qoder 里改过：失败时也重读，页面上的「默认」才跟得上
-        await queryClient.invalidateQueries({
-          queryKey: ["providers", appId],
-        });
-      }
     },
   });
 };
@@ -412,38 +261,6 @@ export const useSwitchProviderMutation = (appId: AppId) => {
         });
       }
 
-      // OpenCode/OpenClaw: also invalidate live provider IDs cache to update button state
-      if (appId === "opencode") {
-        await queryClient.invalidateQueries({
-          queryKey: ["opencodeLiveProviderIds"],
-        });
-        await queryClient.invalidateQueries({
-          queryKey: ["opencode", "runtime-models"],
-        });
-        await queryClient.invalidateQueries({
-          queryKey: ["omo", "current-provider-id"],
-        });
-        await queryClient.invalidateQueries({
-          queryKey: ["omo-slim", "current-provider-id"],
-        });
-      }
-      if (appId === "openclaw") {
-        await queryClient.invalidateQueries({
-          queryKey: openclawKeys.liveProviderIds,
-        });
-        await queryClient.invalidateQueries({
-          queryKey: openclawKeys.defaultModel,
-        });
-        await queryClient.invalidateQueries({
-          queryKey: openclawKeys.health,
-        });
-      }
-      if (appId === "hermes") {
-        await invalidateHermesProviderCaches(queryClient);
-      }
-      if (appId === "zcode") {
-        await invalidateZcodeProviderCaches(queryClient);
-      }
       try {
         await providersApi.updateTrayMenu();
       } catch (trayError) {
@@ -474,17 +291,9 @@ export const useSwitchProviderMutation = (appId: AppId) => {
       );
     },
     onSettled: async () => {
-      if (appHas(appId, "piFamily")) {
-        await invalidatePiProviderCaches(queryClient, appId);
-      }
       if (appId === "agy") {
         // 切卡可能切换 Antigravity 网关或绑定账号；只等快速的登录状态，额度后台异步刷新，不阻塞切卡
         await invalidateAgyLoginCaches(queryClient, { awaitQuota: false });
-      }
-      if (appId === "grokbuild") {
-        // 切到绑号的 Grok 官方卡时，后端可能把原 CLI 登录收成了新账号；
-        // 切换失败前也可能已经收过，所以成功失败都重读授权中心和 CLI 额度
-        await invalidateGrokCliLoginCaches(queryClient);
       }
     },
   });
@@ -550,29 +359,13 @@ export const useDeleteSessionMutation = () => {
 
 export const useSaveSettingsMutation = () => {
   const queryClient = useQueryClient();
-  const { i18n } = useTranslation();
 
   return useMutation({
     mutationFn: async (settings: Settings) => {
-      // 保存前的版本要在保存前从缓存里取：没选版本时改界面语言也会换版本
-      const previous = queryClient.getQueryData<Settings>(["settings"]);
       await settingsApi.save(settings);
-      return (
-        qoderEdition(previous, i18n.language) !==
-        qoderEdition(settings, i18n.language)
-      );
     },
-    onSuccess: async (qoderEditionChanged) => {
+    onSuccess: async () => {
       await queryClient.invalidateQueries({ queryKey: ["settings"] });
-      await queryClient.invalidateQueries({
-        queryKey: ["opencode", "runtime-models"],
-      });
-      // 供应商列表的键不带版本：换了版本不重读，就还显示上一个版本的「已添加 / 默认」
-      if (qoderEditionChanged) {
-        await queryClient.invalidateQueries({
-          queryKey: ["providers", "qoder"],
-        });
-      }
     },
   });
 };

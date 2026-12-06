@@ -14,93 +14,40 @@ macro_rules! app_flags {
         #[derive(Debug, Clone, Serialize, Deserialize, Default, PartialEq)]
         pub struct $name {
             #[serde(default)]
-            pub mcode: bool,
-            #[serde(default)]
-            pub kimi: bool,
-            #[serde(default)]
-            pub dsh: bool,
-            #[serde(default)]
-            pub workbuddy: bool,
-            #[serde(default)]
             pub agy: bool,
             #[serde(default)]
             pub copilot: bool,
             #[serde(default)]
-            pub codebuddy: bool,
-            #[serde(default)]
-            pub zcode: bool,
-            #[serde(default)]
-            pub qoder: bool,
-            #[serde(default)]
             pub claude: bool,
             #[serde(default)]
             pub codex: bool,
-            #[serde(default)]
-            pub gemini: bool,
-            #[serde(default)]
-            pub grokbuild: bool,
-            #[serde(default)]
-            pub opencode: bool,
-            #[serde(default)]
-            pub hermes: bool,
-            #[serde(default)]
-            pub pi: bool,
-            #[serde(default)]
-            pub omp: bool,
         }
 
         impl $name {
             /// [`Self::enabled_apps`] 的顺序：同步、移除都按它走，不要随意调整
-            const ORDER: [AppType; 17] = [
+            const ORDER: [AppType; 4] = [
                 AppType::Claude,
                 AppType::Codex,
-                AppType::Gemini,
-                AppType::GrokBuild,
-                AppType::OpenCode,
                 AppType::Agy,
                 AppType::Copilot,
-                AppType::Dsh,
-                AppType::Kimi,
-                AppType::WorkBuddy,
-                AppType::Codebuddy,
-                AppType::Mcode,
-                AppType::Hermes,
-                AppType::Pi,
-                AppType::Omp,
-                AppType::ZCode,
-                AppType::Qoder,
             ];
 
             fn slot(&mut self, app: &AppType) -> Option<&mut bool> {
                 match app {
                     AppType::Claude => Some(&mut self.claude),
                     AppType::Codex => Some(&mut self.codex),
-                    AppType::Gemini => Some(&mut self.gemini),
-                    AppType::GrokBuild => Some(&mut self.grokbuild),
-                    AppType::OpenCode => Some(&mut self.opencode),
-                    AppType::Hermes => Some(&mut self.hermes),
-                    AppType::Mcode => Some(&mut self.mcode),
-                    AppType::Kimi => Some(&mut self.kimi),
-                    AppType::Dsh => Some(&mut self.dsh),
-                    AppType::Pi => Some(&mut self.pi),
-                    AppType::Omp => Some(&mut self.omp),
                     AppType::Agy => Some(&mut self.agy),
                     AppType::Copilot => Some(&mut self.copilot),
-                    AppType::WorkBuddy => Some(&mut self.workbuddy),
-                    AppType::Codebuddy => Some(&mut self.codebuddy),
-                    AppType::ZCode => Some(&mut self.zcode),
-                    AppType::Qoder => Some(&mut self.qoder),
-                    AppType::OpenClaw | AppType::ClaudeDesktop => None,
+                    AppType::ClaudeDesktop => None,
                 }
             }
 
             /// 检查指定应用是否启用
             pub fn is_enabled_for(&self, app: &AppType) -> bool {
-                // 只维护一张 `slot` 映射表；读取时复制 17 个 bool 换取不写第二张表
                 self.clone().slot(app).is_some_and(|enabled| *enabled)
             }
 
-            /// 设置指定应用的启用状态（Claude Desktop、OpenClaw 忽略）
+            /// 设置指定应用的启用状态（Claude Desktop 忽略）
             pub fn set_enabled_for(&mut self, app: &AppType, enabled: bool) {
                 if let Some(slot) = self.slot(app) {
                     *slot = enabled;
@@ -248,19 +195,6 @@ pub struct McpRoot {
     pub claude_desktop: McpConfig,
     #[serde(default, skip_serializing_if = "McpConfig::is_empty")]
     pub codex: McpConfig,
-    #[serde(default, skip_serializing_if = "McpConfig::is_empty")]
-    pub gemini: McpConfig,
-    #[serde(default, skip_serializing_if = "McpConfig::is_empty")]
-    pub grokbuild: McpConfig,
-    /// OpenCode MCP 配置（v4.0.0+，实际使用 opencode.json）
-    #[serde(default, skip_serializing_if = "McpConfig::is_empty")]
-    pub opencode: McpConfig,
-    /// OpenClaw MCP 配置（v4.1.0+，实际使用 openclaw.json）
-    #[serde(default, skip_serializing_if = "McpConfig::is_empty")]
-    pub openclaw: McpConfig,
-    /// Hermes MCP 配置（实际使用 config.yaml）
-    #[serde(default, skip_serializing_if = "McpConfig::is_empty")]
-    pub hermes: McpConfig,
 }
 
 impl Default for McpRoot {
@@ -272,11 +206,6 @@ impl Default for McpRoot {
             claude: McpConfig::default(),
             claude_desktop: McpConfig::default(),
             codex: McpConfig::default(),
-            gemini: McpConfig::default(),
-            grokbuild: McpConfig::default(),
-            opencode: McpConfig::default(),
-            openclaw: McpConfig::default(),
-            hermes: McpConfig::default(),
         }
     }
 }
@@ -302,16 +231,6 @@ pub struct PromptRoot {
     pub claude_desktop: PromptConfig,
     #[serde(default)]
     pub codex: PromptConfig,
-    #[serde(default)]
-    pub gemini: PromptConfig,
-    #[serde(default)]
-    pub grokbuild: PromptConfig,
-    #[serde(default)]
-    pub opencode: PromptConfig,
-    #[serde(default)]
-    pub openclaw: PromptConfig,
-    #[serde(default)]
-    pub hermes: PromptConfig,
 }
 
 use crate::config::{copy_file, get_app_config_dir, get_app_config_path, write_json_file};
@@ -325,22 +244,8 @@ pub enum AppType {
     Claude,
     ClaudeDesktop,
     Codex,
-    Gemini,
-    GrokBuild,
-    OpenCode,
-    OpenClaw,
-    Hermes,
-    Pi,
-    Mcode,
-    Kimi,
-    Dsh,
     Agy,
-    Omp,
     Copilot,
-    WorkBuddy,
-    Codebuddy,
-    ZCode,
-    Qoder,
 }
 
 /// 一个应用支持哪些功能。每个应用都在 [`AppType::spec`] 里写全每一项，新增应用时漏写
@@ -390,69 +295,6 @@ impl AppType {
                 route_mode: true,
                 stack: true,
             },
-            AppType::Gemini => AppSpec {
-                id: "gemini",
-                additive: false,
-                local_proxy: true,
-                route_mode: true,
-                stack: false,
-            },
-            AppType::GrokBuild => AppSpec {
-                id: "grokbuild",
-                additive: false,
-                local_proxy: true,
-                route_mode: true,
-                stack: false,
-            },
-            AppType::OpenCode => AppSpec {
-                id: "opencode",
-                additive: true,
-                local_proxy: false,
-                route_mode: false,
-                stack: false,
-            },
-            AppType::OpenClaw => AppSpec {
-                id: "openclaw",
-                additive: true,
-                local_proxy: false,
-                route_mode: false,
-                stack: false,
-            },
-            AppType::Hermes => AppSpec {
-                id: "hermes",
-                additive: true,
-                local_proxy: false,
-                route_mode: false,
-                stack: false,
-            },
-            AppType::Pi => AppSpec {
-                id: "pi",
-                additive: true,
-                local_proxy: false,
-                route_mode: false,
-                stack: false,
-            },
-            AppType::Mcode => AppSpec {
-                id: "mcode",
-                additive: true,
-                local_proxy: false,
-                route_mode: false,
-                stack: false,
-            },
-            AppType::Kimi => AppSpec {
-                id: "kimi",
-                additive: true,
-                local_proxy: false,
-                route_mode: false,
-                stack: false,
-            },
-            AppType::Dsh => AppSpec {
-                id: "dsh",
-                additive: true,
-                local_proxy: false,
-                route_mode: false,
-                stack: false,
-            },
             AppType::Agy => AppSpec {
                 id: "agy",
                 additive: false,
@@ -460,45 +302,8 @@ impl AppType {
                 route_mode: true,
                 stack: true,
             },
-            AppType::Omp => AppSpec {
-                id: "omp",
-                additive: true,
-                local_proxy: false,
-                route_mode: false,
-                stack: false,
-            },
             AppType::Copilot => AppSpec {
                 id: "copilot",
-                additive: true,
-                local_proxy: false,
-                route_mode: false,
-                stack: false,
-            },
-            AppType::WorkBuddy => AppSpec {
-                id: "workbuddy",
-                additive: true,
-                local_proxy: false,
-                route_mode: false,
-                stack: false,
-            },
-            AppType::Codebuddy => AppSpec {
-                id: "codebuddy",
-                additive: true,
-                local_proxy: false,
-                route_mode: false,
-                stack: false,
-            },
-            AppType::ZCode => AppSpec {
-                id: "zcode",
-                additive: true,
-                local_proxy: false,
-                route_mode: false,
-                stack: false,
-            },
-            // 国际版、国内版是同一个应用，按设备设置 `qoderEdition` 选数据目录和 CLI。
-            // 累加式（同 Kimi）：卡片存库，「添加」写进所选版本 settings.json 的 providers。
-            AppType::Qoder => AppSpec {
-                id: "qoder",
                 additive: true,
                 local_proxy: false,
                 route_mode: false,
@@ -511,53 +316,25 @@ impl AppType {
         self.spec().id
     }
 
-    /// 应用全称（产品名，不翻译）。Claude 与 Claude Desktop、Pi 与 Oh My Pi
-    /// 必须能区分，用户可见的错误文案和托盘菜单都用它，不要另建映射。
+    /// 应用全称（产品名，不翻译）。Claude 与 Claude Desktop 必须能区分，
+    /// 用户可见的错误文案和托盘菜单都用它，不要另建映射。
     pub fn display_name(&self) -> &'static str {
         match self {
             AppType::Claude => "Claude Code",
             AppType::ClaudeDesktop => "Claude Desktop",
             AppType::Codex => "Codex",
-            AppType::Gemini => "Gemini CLI",
-            AppType::GrokBuild => "Grok Build",
-            AppType::OpenCode => "OpenCode",
-            AppType::OpenClaw => "OpenClaw",
-            AppType::Hermes => "Hermes",
-            AppType::Pi => "Pi",
-            AppType::Mcode => "MiniMax Code",
-            AppType::Kimi => "Kimi Code",
-            AppType::Dsh => "DeepSeek Harness",
-            AppType::WorkBuddy => "WorkBuddy",
             AppType::Agy => "Antigravity",
-            AppType::Omp => "Oh My Pi",
             AppType::Copilot => "Copilot CLI",
-            AppType::Codebuddy => "CodeBuddy",
-            AppType::ZCode => "ZCode",
-            AppType::Qoder => "Qoder CLI",
         }
     }
 
     /// 所有应用，按默认顺序
-    pub const ALL: [AppType; 19] = [
+    pub const ALL: [AppType; 5] = [
         AppType::Claude,
         AppType::ClaudeDesktop,
         AppType::Codex,
-        AppType::Gemini,
-        AppType::GrokBuild,
-        AppType::OpenCode,
-        AppType::OpenClaw,
-        AppType::Hermes,
-        AppType::Pi,
-        AppType::Mcode,
-        AppType::Kimi,
-        AppType::Dsh,
         AppType::Agy,
-        AppType::Omp,
         AppType::Copilot,
-        AppType::WorkBuddy,
-        AppType::Codebuddy,
-        AppType::ZCode,
-        AppType::Qoder,
     ];
 
     pub fn all() -> impl Iterator<Item = AppType> {
@@ -606,28 +383,14 @@ impl FromStr for AppType {
             "claude" => Ok(AppType::Claude),
             "claude-desktop" | "claude_desktop" | "claudedesktop" => Ok(AppType::ClaudeDesktop),
             "codex" => Ok(AppType::Codex),
-            "gemini" => Ok(AppType::Gemini),
-            "grokbuild" | "grok-build" | "grok_build" | "grok" => Ok(AppType::GrokBuild),
-            "opencode" => Ok(AppType::OpenCode),
-            "openclaw" => Ok(AppType::OpenClaw),
-            "hermes" => Ok(AppType::Hermes),
-            "pi" => Ok(AppType::Pi),
-            "mcode" => Ok(AppType::Mcode),
-            "kimi" | "kimi-code" => Ok(AppType::Kimi),
-            "dsh" | "deepseek-harness" => Ok(AppType::Dsh),
             "agy" | "antigravity" | "antigravity-cli" => Ok(AppType::Agy),
-            "omp" | "oh-my-pi" | "oh_my_pi" | "ohmypi" => Ok(AppType::Omp),
             "copilot" | "copilot-cli" | "github-copilot" | "github-copilot-cli" => {
                 Ok(AppType::Copilot)
             }
-            "workbuddy" | "work-buddy" | "work_buddy" => Ok(AppType::WorkBuddy),
-            "codebuddy" | "codebuddy-code" | "codebuddy_code" => Ok(AppType::Codebuddy),
-            "zcode" | "z-code" | "z_code" => Ok(AppType::ZCode),
-            "qoder" | "qoder-cli" | "qodercli" => Ok(AppType::Qoder),
             other => Err(AppError::localized(
                 "unsupported_app",
-                format!("不支持的应用标识: '{other}'。可选值: claude, claude-desktop, codex, gemini, grokbuild, opencode, openclaw, hermes, pi, mcode, kimi, dsh, agy, omp, copilot, workbuddy, codebuddy, zcode, qoder。"),
-                format!("Unsupported app id: '{other}'. Allowed: claude, claude-desktop, codex, gemini, grokbuild, opencode, openclaw, hermes, pi, mcode, kimi, dsh, agy, omp, copilot, workbuddy, codebuddy, zcode, qoder."),
+                format!("不支持的应用标识: '{other}'。可选值: claude, claude-desktop, codex, agy, copilot。"),
+                format!("Unsupported app id: '{other}'. Allowed: claude, claude-desktop, codex, agy, copilot."),
             )),
         }
     }
@@ -641,18 +404,6 @@ pub struct CommonConfigSnippets {
 
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub codex: Option<String>,
-
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub gemini: Option<String>,
-
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub opencode: Option<String>,
-
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub openclaw: Option<String>,
-
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub hermes: Option<String>,
 }
 
 /// 多应用配置结构（向后兼容）
@@ -690,11 +441,6 @@ impl Default for MultiAppConfig {
         apps.insert("claude".to_string(), ProviderManager::default());
         apps.insert("claude-desktop".to_string(), ProviderManager::default());
         apps.insert("codex".to_string(), ProviderManager::default());
-        apps.insert("gemini".to_string(), ProviderManager::default());
-        apps.insert("grokbuild".to_string(), ProviderManager::default());
-        apps.insert("opencode".to_string(), ProviderManager::default());
-        apps.insert("openclaw".to_string(), ProviderManager::default());
-        apps.insert("hermes".to_string(), ProviderManager::default());
         apps.insert("agy".to_string(), ProviderManager::default());
         apps.insert("copilot".to_string(), ProviderManager::default());
 
@@ -777,14 +523,6 @@ impl MultiAppConfig {
             }
         }
 
-        // 确保 gemini 应用存在（兼容旧配置文件）
-        if !config.apps.contains_key("gemini") {
-            config
-                .apps
-                .insert("gemini".to_string(), ProviderManager::default());
-            updated = true;
-        }
-
         // 执行 MCP 迁移（v3.6.x → v3.7.0）
         let migrated = config.migrate_mcp_to_unified()?;
         if migrated {
@@ -858,11 +596,6 @@ impl MultiAppConfig {
         // 为每个应用尝试自动导入提示词
         Self::auto_import_prompt_if_exists(&mut config, AppType::Claude)?;
         Self::auto_import_prompt_if_exists(&mut config, AppType::Codex)?;
-        Self::auto_import_prompt_if_exists(&mut config, AppType::Gemini)?;
-        Self::auto_import_prompt_if_exists(&mut config, AppType::GrokBuild)?;
-        Self::auto_import_prompt_if_exists(&mut config, AppType::OpenCode)?;
-        Self::auto_import_prompt_if_exists(&mut config, AppType::OpenClaw)?;
-        Self::auto_import_prompt_if_exists(&mut config, AppType::Hermes)?;
 
         Ok(config)
     }
@@ -882,11 +615,6 @@ impl MultiAppConfig {
         if !self.prompts.claude.prompts.is_empty()
             || !self.prompts.claude_desktop.prompts.is_empty()
             || !self.prompts.codex.prompts.is_empty()
-            || !self.prompts.gemini.prompts.is_empty()
-            || !self.prompts.grokbuild.prompts.is_empty()
-            || !self.prompts.opencode.prompts.is_empty()
-            || !self.prompts.openclaw.prompts.is_empty()
-            || !self.prompts.hermes.prompts.is_empty()
         {
             return Ok(false);
         }
@@ -894,15 +622,7 @@ impl MultiAppConfig {
         log::info!("检测到已存在配置文件且 Prompt 列表为空，将尝试从现有提示词文件自动导入");
 
         let mut imported = false;
-        for app in [
-            AppType::Claude,
-            AppType::Codex,
-            AppType::Gemini,
-            AppType::GrokBuild,
-            AppType::OpenCode,
-            AppType::OpenClaw,
-            AppType::Hermes,
-        ] {
+        for app in [AppType::Claude, AppType::Codex] {
             // 复用已有的单应用导入逻辑
             if Self::auto_import_prompt_if_exists(self, app)? {
                 imported = true;
@@ -971,24 +691,7 @@ impl MultiAppConfig {
             AppType::Claude => &mut config.prompts.claude.prompts,
             AppType::ClaudeDesktop => &mut config.prompts.claude_desktop.prompts,
             AppType::Codex => &mut config.prompts.codex.prompts,
-            AppType::Gemini => &mut config.prompts.gemini.prompts,
-            AppType::GrokBuild => &mut config.prompts.grokbuild.prompts,
-            AppType::OpenCode => &mut config.prompts.opencode.prompts,
-            AppType::OpenClaw => &mut config.prompts.openclaw.prompts,
-            AppType::Hermes => &mut config.prompts.hermes.prompts,
-            // Pi was added after prompts moved to SQLite. Keeping it out of
-            // this legacy config avoids a second, unused prompt state.
-            AppType::Pi
-            | AppType::Mcode
-            | AppType::Kimi
-            | AppType::Dsh
-            | AppType::ZCode
-            | AppType::Qoder
-            | AppType::Agy
-            | AppType::Omp
-            | AppType::Copilot
-            | AppType::WorkBuddy
-            | AppType::Codebuddy => return Ok(false),
+            AppType::Agy | AppType::Copilot => return Ok(false),
         };
 
         prompts.insert(id, prompt);
@@ -1017,32 +720,11 @@ impl MultiAppConfig {
         let mut conflicts = Vec::new();
 
         // 收集所有应用的 MCP
-        for app in [
-            AppType::Claude,
-            AppType::Codex,
-            AppType::Gemini,
-            AppType::OpenCode,
-        ] {
+        for app in [AppType::Claude, AppType::Codex] {
             let old_servers = match app {
                 AppType::Claude => &self.mcp.claude.servers,
-                AppType::ClaudeDesktop => continue, // Claude Desktop 3P profiles don't use MCP here
+                AppType::ClaudeDesktop | AppType::Agy | AppType::Copilot => continue,
                 AppType::Codex => &self.mcp.codex.servers,
-                AppType::Gemini => &self.mcp.gemini.servers,
-                AppType::GrokBuild => continue,
-                AppType::OpenCode => &self.mcp.opencode.servers,
-                AppType::OpenClaw => continue, // OpenClaw MCP is still in development, skip
-                AppType::Hermes => continue,   // Hermes didn't exist in v3.6.x, skip
-                AppType::Pi
-                | AppType::Mcode
-                | AppType::Kimi
-                | AppType::Dsh
-                | AppType::ZCode
-                | AppType::Qoder
-                | AppType::Agy
-                | AppType::Omp
-                | AppType::Copilot
-                | AppType::WorkBuddy
-                | AppType::Codebuddy => continue, // Pi didn't exist in v3.6.x, skip
             };
 
             for (id, entry) in old_servers {
@@ -1144,7 +826,6 @@ impl MultiAppConfig {
         // 清空旧的分应用配置
         self.mcp.claude = McpConfig::default();
         self.mcp.codex = McpConfig::default();
-        self.mcp.gemini = McpConfig::default();
 
         Ok(true)
     }
@@ -1195,16 +876,6 @@ mod tests {
         for app in AppType::all() {
             assert_eq!(app.as_str().parse::<AppType>().unwrap(), app);
         }
-    }
-
-    #[test]
-    fn app_type_parses_omp_aliases() {
-        assert_eq!("omp".parse::<AppType>().unwrap(), AppType::Omp);
-        assert_eq!("oh-my-pi".parse::<AppType>().unwrap(), AppType::Omp);
-        assert_eq!("oh_my_pi".parse::<AppType>().unwrap(), AppType::Omp);
-        assert_eq!("ohmypi".parse::<AppType>().unwrap(), AppType::Omp);
-        assert_eq!("OMP".parse::<AppType>().unwrap(), AppType::Omp);
-        assert_eq!(AppType::Omp.as_str(), "omp");
     }
 
     fn write_prompt_file(app: AppType, content: &str) {
@@ -1293,68 +964,16 @@ mod tests {
 
     #[test]
     #[serial]
-    fn auto_imports_gemini_prompt_on_first_launch() {
-        let _home = TempUserHome::new();
-        write_prompt_file(AppType::Gemini, "# Gemini Prompt\n\nTest content");
-
-        let config = MultiAppConfig::load().expect("load config");
-
-        assert_eq!(config.prompts.gemini.prompts.len(), 1);
-        let prompt = config
-            .prompts
-            .gemini
-            .prompts
-            .values()
-            .next()
-            .expect("gemini prompt exists");
-        assert!(prompt.enabled, "gemini prompt should be enabled");
-        assert_eq!(prompt.content, "# Gemini Prompt\n\nTest content");
-        assert_eq!(
-            prompt.description,
-            Some("Automatically imported on first launch".to_string())
-        );
-    }
-
-    #[test]
-    #[serial]
-    fn auto_imports_grokbuild_prompt_on_first_launch() {
-        let _home = TempUserHome::new();
-        write_prompt_file(AppType::GrokBuild, "# Grok Build Prompt\n\nTest content");
-
-        let config = MultiAppConfig::load().expect("load config");
-
-        assert_eq!(config.prompts.grokbuild.prompts.len(), 1);
-        let prompt = config
-            .prompts
-            .grokbuild
-            .prompts
-            .values()
-            .next()
-            .expect("grokbuild prompt exists");
-        assert!(prompt.enabled, "grokbuild prompt should be enabled");
-        assert_eq!(prompt.content, "# Grok Build Prompt\n\nTest content");
-        assert_eq!(
-            prompt.description,
-            Some("Automatically imported on first launch".to_string())
-        );
-    }
-
-    #[test]
-    #[serial]
-    fn auto_imports_all_three_apps_prompts() {
+    fn auto_imports_claude_and_codex_prompts() {
         let _home = TempUserHome::new();
         write_prompt_file(AppType::Claude, "# Claude prompt");
         write_prompt_file(AppType::Codex, "# Codex prompt");
-        write_prompt_file(AppType::Gemini, "# Gemini prompt");
 
         let config = MultiAppConfig::load().expect("load config");
 
-        // 验证所有三个应用的提示词都被导入
         assert_eq!(config.prompts.claude.prompts.len(), 1);
         assert_eq!(config.prompts.codex.prompts.len(), 1);
-        assert_eq!(config.prompts.gemini.prompts.len(), 1);
 
-        // 验证所有提示词都被启用
         assert!(
             config
                 .prompts
@@ -1369,16 +988,6 @@ mod tests {
             config
                 .prompts
                 .codex
-                .prompts
-                .values()
-                .next()
-                .unwrap()
-                .enabled
-        );
-        assert!(
-            config
-                .prompts
-                .gemini
                 .prompts
                 .values()
                 .next()

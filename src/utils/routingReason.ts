@@ -21,7 +21,7 @@ export function getRoutingReason(
   const isCopilotProvider =
     app === "claude" && provider.meta?.providerType === "github_copilot";
   const isCodexChatFormat =
-    (app === "codex" || app === "grokbuild") &&
+    app === "codex" &&
     (provider.meta?.apiFormat === "openai_chat" ||
       (typeof (provider.settingsConfig as Record<string, any>)?.config ===
         "string" &&
@@ -31,7 +31,7 @@ export function getRoutingReason(
           ),
         )));
   const isCodexAnthropicFormat =
-    (app === "codex" || app === "grokbuild") &&
+    app === "codex" &&
     (provider.meta?.apiFormat === "anthropic" ||
       (typeof (provider.settingsConfig as Record<string, any>)?.config ===
         "string" &&
@@ -49,7 +49,7 @@ export function getRoutingReason(
         defaultValue: "使用 GitHub Copilot 作为 Claude 供应商",
       });
     } else if (isOAuthProviderType(provider.meta?.providerType)) {
-      // 托管 OAuth（codex_oauth / xai_oauth 等）：凭据由本地代理注入，
+      // 托管 OAuth（codex_oauth 等）：凭据由本地代理注入，
       // 是否需路由由 providerType 权威决定，不看 apiFormat（后端亦无视，
       // 见 forwarder.rs）——避免 codex_oauth 被改成 anthropic / 旧数据缺省
       // apiFormat 时漏判。Claude 下的 Copilot 保留上面的专属文案。
@@ -84,7 +84,7 @@ export function getRoutingReason(
       });
     } else if (
       provider.meta?.isFullUrl &&
-      (app === "claude" || app === "codex" || app === "grokbuild")
+      (app === "claude" || app === "codex")
     ) {
       proxyRequiredReason = t("notifications.proxyReasonFullUrl", {
         defaultValue: "开启了完整 URL 连接模式",

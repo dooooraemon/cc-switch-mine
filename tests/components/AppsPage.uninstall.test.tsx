@@ -25,10 +25,6 @@ import {
 
 const mocks = vi.hoisted(() => ({
   getToolVersions: vi.fn(),
-  getConfigStatus: vi.fn(async () => ({
-    exists: true,
-    path: "/home/me/.workbuddy",
-  })),
   getAgyDesktopStatus: vi.fn(async () => ({
     supported: true,
     installed: false,
@@ -178,18 +174,18 @@ describe("AppsPage uninstall flows", () => {
 
   it("lists every installation and uninstalls only the one the user picks", async () => {
     const native = {
-      ...uninstallPlan("grok"),
-      path: "/Users/me/.grok/bin/grok",
-      real_path: "/Users/me/.grok/bin/grok-1.0.50",
+      ...uninstallPlan("codex"),
+      path: "/Users/me/.codex/bin/codex",
+      real_path: "/Users/me/.codex/bin/codex-1.0.50",
       command:
-        "rm -- '/Users/me/.grok/bin/grok' '/Users/me/.grok/bin/grok-1.0.50'",
+        "rm -- '/Users/me/.codex/bin/codex' '/Users/me/.codex/bin/codex-1.0.50'",
       native: true,
     };
     const npm = {
-      ...uninstallPlan("grok"),
-      path: "/Users/me/.nvm/versions/node/v22/bin/grok",
+      ...uninstallPlan("codex"),
+      path: "/Users/me/.nvm/versions/node/v22/bin/codex",
       command:
-        "npm uninstall -g --prefix /Users/me/.nvm/versions/node/v22 @xai-official/grok",
+        "npm uninstall -g --prefix /Users/me/.nvm/versions/node/v22 @openai/codex",
     };
     mocks.prepareToolUninstall.mockResolvedValueOnce([
       candidate(native, { version: "1.0.50" }),
@@ -200,25 +196,25 @@ describe("AppsPage uninstall flows", () => {
         reinstalled_by_updater: true,
       }),
       candidate(null, {
-        path: "/opt/tools/grok",
+        path: "/opt/tools/codex",
         version: "0.9.0",
         is_path_default: false,
         unavailable_reason:
-          "Cannot automatically uninstall Grok Build at /opt/tools/grok.",
+          "Cannot automatically uninstall Codex at /opt/tools/codex.",
       }),
     ]);
     await renderApps();
-    await openUninstall("Grok Build");
+    await openUninstall("Codex");
     const dialog = within(screen.getByRole("dialog"));
     const npmRadio = await dialog.findByRole("radio", { name: npm.path });
     const nativeRadio = dialog.getByRole("radio", { name: native.path });
-    const manualRadio = dialog.getByRole("radio", { name: "/opt/tools/grok" });
+    const manualRadio = dialog.getByRole("radio", { name: "/opt/tools/codex" });
     expect(nativeRadio).not.toBeChecked();
     expect(npmRadio).not.toBeChecked();
     expect(manualRadio).toBeDisabled();
     expect(
       dialog.getByText(
-        "Cannot automatically uninstall Grok Build at /opt/tools/grok.",
+        "Cannot automatically uninstall Codex at /opt/tools/codex.",
       ),
     ).toBeInTheDocument();
     expect(
@@ -244,7 +240,7 @@ describe("AppsPage uninstall flows", () => {
     fireEvent.click(confirm);
     await waitFor(() =>
       expect(mocks.runToolLifecycleAction).toHaveBeenCalledWith(
-        ["grok"],
+        ["codex"],
         "uninstall",
         {},
         native,
@@ -471,66 +467,6 @@ describe("AppsPage uninstall flows", () => {
         ).toBeEnabled();
       } finally {
         errorLog.mockRestore();
-      }
-    },
-  );
-
-  it.each([
-    ["Windows NT 10.0", null, true],
-    ["Windows NT 10.0", "Ubuntu", false],
-    ["X11; Linux x86_64", null, false],
-  ])(
-    "warns about Hermes leftovers only on native Windows (%s, %s)",
-    async (userAgent, distro, warn) => {
-      const platform = vi
-        .spyOn(navigator, "userAgent", "get")
-        .mockReturnValue(userAgent);
-      try {
-        mocks.prepareToolUninstall.mockResolvedValueOnce([
-          candidate({
-            ...uninstallPlan("hermes"),
-            command: "hermes uninstall --yes",
-            wsl_distro: distro,
-          }),
-        ]);
-        mocks.runToolLifecycleAction.mockImplementationOnce(async () => {
-          missing.add("hermes");
-        });
-        await renderApps();
-        await openUninstall("Hermes");
-        const dialog = within(screen.getByRole("dialog"));
-        const confirm = await dialog.findByRole("button", {
-          name: "settings.toolUninstall",
-        });
-        expect(
-          dialog.queryByText("settings.toolUninstallHermesWindowsHint") !==
-            null,
-        ).toBe(warn);
-        expect(mocks.runToolLifecycleAction).not.toHaveBeenCalled();
-        fireEvent.click(confirm);
-        await waitFor(() =>
-          expect(
-            card("Hermes").getByRole("button", {
-              name: "settings.toolInstall",
-            }),
-          ).toBeEnabled(),
-        );
-        if (warn) {
-          expect(mocks.warning).toHaveBeenCalledWith(
-            "settings.toolUninstallWarningTitle",
-            {
-              description: "settings.toolUninstallHermesWindowsHint",
-              closeButton: true,
-            },
-          );
-          expect(mocks.success).not.toHaveBeenCalled();
-        } else {
-          expect(mocks.warning).not.toHaveBeenCalled();
-          expect(mocks.success).toHaveBeenCalledOnce();
-        }
-        expect(mocks.error).not.toHaveBeenCalled();
-      } finally {
-        platform.mockRestore();
       }
     },
   );

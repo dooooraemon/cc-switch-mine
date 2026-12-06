@@ -6,66 +6,11 @@ import {
   resolveCodexOfficialIdentity,
   supportsOfficialProxyTakeover,
   supportsConnectivityCheck,
-  isOfficialAccount,
 } from "@/utils/providerCapabilities";
 
 function mkProvider(overrides: Partial<Provider> = {}): Provider {
   return { id: "p1", name: "Test", settingsConfig: {}, ...overrides };
 }
-
-describe("Kimi official account identity", () => {
-  it.each([
-    "oauth/kimi-code",
-    "kimi-code",
-    "oauth/kimi-code-env-0e4f99c69cc27850",
-  ])(
-    "recognizes a native OAuth reference %s without relying on a legacy category",
-    (key) => {
-      const provider = mkProvider({
-        id: "managed:kimi-code",
-        settingsConfig: { provider: { type: "kimi", oauth: { key } } },
-      });
-      expect(isOfficialAccount("kimi", provider)).toBe(true);
-    },
-  );
-  it("recognizes an official account with its own provider ID and credential slot", () => {
-    expect(
-      isOfficialAccount(
-        "kimi",
-        mkProvider({
-          id: "kimi-code-ccs-second",
-          settingsConfig: {
-            provider: {
-              type: "kimi",
-              oauth: { key: "oauth/kimi-code-ccs-second" },
-            },
-          },
-        }),
-      ),
-    ).toBe(true);
-  });
-  it("does not mark an API-key or custom OAuth provider as the official login", () => {
-    expect(
-      isOfficialAccount(
-        "kimi",
-        mkProvider({
-          id: "managed:kimi-code",
-          category: "official",
-          settingsConfig: { provider: { api_key: "test-key" } },
-        }),
-      ),
-    ).toBe(false);
-    expect(
-      isOfficialAccount(
-        "kimi",
-        mkProvider({
-          id: "my-provider",
-          settingsConfig: { provider: { oauth: { key: "oauth/kimi-code" } } },
-        }),
-      ),
-    ).toBe(false);
-  });
-});
 
 // wire_api 取自 config.toml；chat_completions 需转换（需路由），responses 直连。
 const codexConfig = (wireApi: "chat_completions" | "responses") =>
@@ -301,28 +246,6 @@ describe("providerNeedsRouting", () => {
         ),
       ).toBe(true);
     });
-
-    it("Codex 下 xai_oauth 需要路由（原生 Responses 也要注入 token）", () => {
-      expect(
-        providerNeedsRouting(
-          "codex",
-          mkProvider({
-            meta: { providerType: "xai_oauth", apiFormat: "openai_responses" },
-          }),
-        ),
-      ).toBe(true);
-    });
-
-    it("grokbuild 下 xai_oauth 需要路由", () => {
-      expect(
-        providerNeedsRouting(
-          "grokbuild",
-          mkProvider({
-            meta: { providerType: "xai_oauth", apiFormat: "openai_responses" },
-          }),
-        ),
-      ).toBe(true);
-    });
   });
 
   describe("Claude 非 OAuth 按格式判定", () => {
@@ -419,7 +342,7 @@ describe("providerNeedsRouting", () => {
       ).toBe(true);
     });
 
-    it.each(["github_copilot", "codex_oauth", "xai_oauth"])(
+    it.each(["github_copilot", "codex_oauth"])(
       "direct 模式的托管 OAuth %s 仍需要路由",
       (providerType) => {
         expect(
@@ -439,36 +362,19 @@ describe("providerNeedsRouting", () => {
 });
 
 describe("supportsConnectivityCheck", () => {
-  it("第三方 OpenCode 供应商可以检测连通", () => {
+  it("非官方供应商卡片支持连通检测，官方与 Copilot 账号卡不支持", () => {
+    expect(supportsConnectivityCheck("claude-desktop", mkProvider())).toBe(
+      true,
+    );
+    expect(supportsConnectivityCheck("claude", mkProvider())).toBe(true);
+    expect(
+      supportsConnectivityCheck("claude", mkProvider({ category: "official" })),
+    ).toBe(false);
     expect(
       supportsConnectivityCheck(
-        "opencode",
-        mkProvider({
-          settingsConfig: {
-            npm: "@ai-sdk/openai-compatible",
-            options: { baseURL: "http://127.0.0.1:8317/v1" },
-          },
-        }),
+        "copilot",
+        mkProvider({ category: "official" }),
       ),
-    ).toBe(true);
+    ).toBe(false);
   });
-
-  it.each(["official", "omo", "omo-slim"] as const)(
-    "%s 卡片没有可探测的上游地址",
-    (category) => {
-      expect(
-        supportsConnectivityCheck(
-          "opencode",
-          mkProvider({ category, settingsConfig: {} }),
-        ),
-      ).toBe(false);
-    },
-  );
-
-  it.each(["mcode", "dsh", "kimi", "workbuddy"] as const)(
-    "%s 不支持连通检测",
-    (appId) => {
-      expect(supportsConnectivityCheck(appId, mkProvider())).toBe(false);
-    },
-  );
 });

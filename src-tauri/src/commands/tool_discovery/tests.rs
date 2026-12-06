@@ -9,51 +9,6 @@ fn probe_version_command_captures_healthy_tool_output() {
     assert!(out.status.success());
 }
 
-#[test]
-fn legacy_kimi_native_update_reruns_the_installer() {
-    let install = |path: &str, version: &str| ToolInstallation {
-        path: path.to_string(),
-        version: Some(version.to_string()),
-        runnable: true,
-        error: None,
-        exited_with_error: false,
-        source: infer_install_source(Path::new(path)).to_string(),
-        is_path_default: true,
-        real: PathBuf::from(path),
-    };
-    let (path, root) = if cfg!(target_os = "windows") {
-        (
-            r"C:\Users\sc\.kimi-code\bin\kimi.exe",
-            r"C:\Users\sc\.kimi-code",
-        )
-    } else {
-        ("/home/me/.kimi-code/bin/kimi", "/home/me/.kimi-code")
-    };
-
-    // 0.43.0 之前 `upgrade --yes` 在非 TTY 下只打印提示就 exit 0（#9032）。
-    assert_eq!(
-        installs_anchored_command("kimi", &[install(path, "0.23.1")]),
-        Some(kimi_installer_update_command(root))
-    );
-    let current = installs_anchored_command("kimi", &[install(path, "2.4.0")]).unwrap();
-    assert!(current.contains("upgrade --yes"), "{current}");
-    assert_eq!(
-        installs_anchored_command("kimi", &[install(path, "0.43.0")]),
-        Some(current)
-    );
-    // Volta 的 shim 也是 `bin/kimi`，必须交给 Volta，不能让 installer 覆盖。
-    #[cfg(not(target_os = "windows"))]
-    {
-        let volta =
-            installs_anchored_command("kimi", &[install("/home/me/.volta/bin/kimi", "0.23.1")])
-                .unwrap();
-        assert!(
-            volta.ends_with("volta install @moonshot-ai/kimi-code"),
-            "{volta}"
-        );
-    }
-}
-
 /// 锚定落空后的兜底：认不出渠道的原生可执行文件不再退回裸 `npm i -g`（#7650），
 /// 脚本 shim / node_modules 里的入口 / 定位不到默认那处仍保持静态命令。
 mod unmanaged_native_update {
@@ -86,40 +41,40 @@ mod unmanaged_native_update {
     fn resolve_update_command_guards_unmanaged_native_binaries() {
         let dir = tempfile::tempdir().unwrap();
 
-        let gemini = installed(&dir, "nix-profile/bin/gemini", &MACH_O_64, true);
+        let codex = installed(&dir, "nix-profile/bin/codex", &MACH_O_64, true);
         assert_eq!(
-            resolve_update_command("gemini", &[gemini]),
+            resolve_update_command("codex", &[codex]),
             UpdateCommand::Unmanaged
         );
-        let pi = installed(&dir, "bin/pi", b"\x7fELF\x02\x01\x01", true);
+        let copilot = installed(&dir, "bin/copilot", b"\x7fELF\x02\x01\x01", true);
         assert_eq!(
-            resolve_update_command("pi", &[pi]),
+            resolve_update_command("copilot", &[copilot]),
             UpdateCommand::Unmanaged
         );
 
-        let expected_static = UpdateCommand::Static(static_fallback_command("gemini"));
+        let expected_static = UpdateCommand::Static(static_fallback_command("codex"));
         let shim = installed(
             &dir,
-            ".asdf/shims/gemini",
-            b"#!/usr/bin/env bash\nexec asdf exec gemini \"$@\"\n",
+            ".asdf/shims/codex",
+            b"#!/usr/bin/env bash\nexec asdf exec codex \"$@\"\n",
             true,
         );
-        assert_eq!(resolve_update_command("gemini", &[shim]), expected_static);
+        assert_eq!(resolve_update_command("codex", &[shim]), expected_static);
 
         let bundled = installed(
             &dir,
-            "prefix/lib/node_modules/@google/gemini-cli/bin/gemini",
+            "prefix/lib/node_modules/@openai/codex/bin/codex",
             &MACH_O_64,
             true,
         );
         assert_eq!(
-            resolve_update_command("gemini", &[bundled]),
+            resolve_update_command("codex", &[bundled]),
             expected_static
         );
 
-        let a = installed(&dir, "a/bin/gemini", &MACH_O_64, false);
-        let b = installed(&dir, "b/bin/gemini", &MACH_O_64, false);
-        assert_eq!(resolve_update_command("gemini", &[a, b]), expected_static);
+        let a = installed(&dir, "a/bin/codex", &MACH_O_64, false);
+        let b = installed(&dir, "b/bin/codex", &MACH_O_64, false);
+        assert_eq!(resolve_update_command("codex", &[a, b]), expected_static);
     }
 
     #[test]
@@ -201,14 +156,6 @@ mod anchored_upgrade {
 
     #[test]
     fn anchored_command_by_install_channel() {
-        let grok_native_default = format!(
-            "npm_config_allow_scripts=@xai-official/grok npm_config_ignore_scripts=false npm_config_include=optional /Users/me/.grok/bin/grok update || {GROK_INSTALL_UNIX}"
-        );
-        let grok_native_custom = format!(
-            "npm_config_allow_scripts=@xai-official/grok npm_config_ignore_scripts=false npm_config_include=optional /Users/me/bin/grok update || {GROK_INSTALL_UNIX}"
-        );
-        let mcode_native =
-            format!("MCODE_INSTALL_DIR='/Users/me/.minimax-code' {MCODE_INSTALL_UNIX}");
         let codex_standalone_custom = format!(
             "CODEX_NON_INTERACTIVE=1 CODEX_INSTALL_DIR='/opt/tools/codex bin' CODEX_HOME='/data/codex-home' {CODEX_INSTALL_UNIX}"
         );
@@ -222,47 +169,10 @@ mod anchored_upgrade {
                 Some("/Users/me/.local/bin/claude update"),
             ),
             (
-                "hermes",
-                "/usr/local/bin/hermes",
-                "/usr/local/bin/hermes",
-                Some("/usr/local/bin/hermes update"),
-            ),
-            (
                 "agy",
                 "/opt/homebrew/bin/agy",
                 "/opt/homebrew/Caskroom/antigravity-cli/1.3.4/antigravity",
                 Some("/opt/homebrew/bin/agy update"),
-            ),
-            (
-                "opencode",
-                "/Users/me/.opencode/bin/opencode",
-                "/Users/me/.opencode/bin/opencode",
-                Some("/Users/me/.opencode/bin/opencode upgrade"),
-            ),
-            (
-                "grok",
-                "/Users/me/.grok/bin/grok",
-                "/Users/me/.grok/downloads/grok-macos-aarch64",
-                Some(grok_native_default.as_str()),
-            ),
-            (
-                "grok",
-                "/Users/me/bin/grok",
-                "/Users/me/.grok/downloads/grok-macos-aarch64",
-                Some(grok_native_custom.as_str()),
-            ),
-            (
-                "mcode",
-                "/Users/me/.local/bin/mcode",
-                "/Users/me/.minimax-code/bin/mcode",
-                Some(mcode_native.as_str()),
-            ),
-            // `codebuddy install` puts a native build outside node_modules: its own updater only
-            (
-                "codebuddy",
-                "/Users/me/.local/bin/codebuddy",
-                "/Users/me/.local/bin/codebuddy",
-                Some("/Users/me/.local/bin/codebuddy update"),
             ),
             (
                 "codex",
@@ -271,12 +181,6 @@ mod anchored_upgrade {
                 Some(codex_standalone_custom.as_str()),
             ),
             // Homebrew formula & cask (Apple Silicon + Intel)
-            (
-                "gemini",
-                "/opt/homebrew/bin/gemini",
-                "/opt/homebrew/Cellar/gemini-cli/0.13.0/libexec/lib/node_modules/@google/gemini-cli/dist/index.js",
-                Some("/opt/homebrew/bin/brew upgrade gemini-cli"),
-            ),
             (
                 "codex",
                 "/usr/local/bin/codex",
@@ -289,19 +193,7 @@ mod anchored_upgrade {
                 "/opt/homebrew/Caskroom/claude-code/2.1.274/claude",
                 Some("/opt/homebrew/bin/brew upgrade --cask claude-code"),
             ),
-            (
-                "omp",
-                "/opt/homebrew/bin/omp",
-                "/opt/homebrew/Cellar/omp/14.1.0/bin/omp",
-                Some("/opt/homebrew/bin/brew upgrade omp"),
-            ),
-            // Node managers: nvm / fnm / homebrew npm / volta / bun
-            (
-                "gemini",
-                "/Users/me/.nvm/versions/node/v22.14.0/bin/gemini",
-                "/Users/me/.nvm/versions/node/v22.14.0/lib/node_modules/@google/gemini-cli/dist/index.js",
-                Some("PATH='/Users/me/.nvm/versions/node/v22.14.0/bin':\"$PATH\" /Users/me/.nvm/versions/node/v22.14.0/bin/npm i -g @google/gemini-cli@latest"),
-            ),
+            // Node managers: nvm / fnm / homebrew npm / volta
             (
                 "codex",
                 "/Users/me/.local/share/fnm_multishells/12345_abc/bin/codex",
@@ -309,42 +201,12 @@ mod anchored_upgrade {
                 Some("PATH='/Users/me/.local/share/fnm_multishells/12345_abc/bin':\"$PATH\" /Users/me/.local/share/fnm_multishells/12345_abc/bin/npm i -g @openai/codex@latest"),
             ),
             (
-                "mcode",
-                "/Users/me/.nvm/versions/node/v22.19.0/bin/mcode",
-                "/Users/me/.nvm/versions/node/v22.19.0/lib/node_modules/@minimax-ai/code/cli.js",
-                Some("PATH='/Users/me/.nvm/versions/node/v22.19.0/bin':\"$PATH\" /Users/me/.nvm/versions/node/v22.19.0/bin/npm i -g @minimax-ai/code@latest --ignore-scripts=false --include=optional \"--allow-scripts=@minimax-ai/code,better-sqlite3\""),
-            ),
-            (
-                "codebuddy",
-                "/Users/me/.local/share/mise/installs/node/26.10.0/bin/codebuddy",
-                "/Users/me/.local/share/mise/installs/node/26.10.0/lib/node_modules/@tencent-ai/codebuddy-code/bin/codebuddy",
-                Some("/Users/me/.local/share/mise/installs/node/26.10.0/bin/codebuddy update || PATH='/Users/me/.local/share/mise/installs/node/26.10.0/bin':\"$PATH\" /Users/me/.local/share/mise/installs/node/26.10.0/bin/npm i -g @tencent-ai/codebuddy-code@latest"),
-            ),
-            (
-                "openclaw",
-                "/opt/homebrew/bin/openclaw",
-                "/opt/homebrew/lib/node_modules/openclaw/openclaw.mjs",
-                Some("/opt/homebrew/bin/openclaw update --yes || PATH='/opt/homebrew/bin':\"$PATH\" /opt/homebrew/bin/npm i -g openclaw@latest"),
-            ),
-            (
-                "openclaw",
-                "/Users/me/.volta/bin/openclaw",
-                "/Users/me/.volta/tools/image/packages/openclaw/lib/node_modules/openclaw",
-                Some("/Users/me/.volta/bin/openclaw update --yes || /Users/me/.volta/bin/volta install openclaw"),
-            ),
-            (
                 "codex",
                 "/Users/me/.volta/bin/codex",
                 "/Users/me/.volta/tools/image/packages/codex/lib/node_modules/@openai/codex",
                 Some("/Users/me/.volta/bin/volta install @openai/codex"),
             ),
-            (
-                "opencode",
-                "/Users/me/.bun/bin/opencode",
-                "/Users/me/.bun/install/global/node_modules/opencode-ai/bin/opencode",
-                Some("/Users/me/.bun/bin/opencode upgrade || /Users/me/.bun/bin/bun add -g opencode-ai@latest"),
-            ),
-            // Scoped postinstall settings for npm-managed Claude / OpenCode (managed + system prefix)
+            // Scoped postinstall settings for npm-managed Claude (managed + system prefix)
             (
                 "claude",
                 "/Users/me/.local/share/mise/installs/node/22/bin/claude",
@@ -356,51 +218,6 @@ mod anchored_upgrade {
                 "/usr/local/bin/claude",
                 "/usr/local/lib/node_modules/@anthropic-ai/claude-code/bin/claude.exe",
                 Some("npm_config_allow_scripts=@anthropic-ai/claude-code npm_config_ignore_scripts=false npm_config_include=optional /usr/local/bin/claude update"),
-            ),
-            (
-                "opencode",
-                "/Users/me/.nvm/versions/node/v22/bin/opencode",
-                "/Users/me/.nvm/versions/node/v22/lib/node_modules/opencode-ai/bin/opencode.exe",
-                Some("npm_config_allow_scripts=opencode-ai npm_config_ignore_scripts=false npm_config_include=optional /Users/me/.nvm/versions/node/v22/bin/opencode upgrade || PATH='/Users/me/.nvm/versions/node/v22/bin':\"$PATH\" /Users/me/.nvm/versions/node/v22/bin/npm i -g opencode-ai@latest --ignore-scripts=false --include=optional --allow-scripts=opencode-ai"),
-            ),
-            // OpenCode 2 是另一个包（@opencode/cli）：兜底装 opencode-ai 会和它抢 `opencode`
-            // 命令（npm 报 EEXIST，pnpm / bun 静默顶掉 2.x 的入口）。
-            (
-                "opencode",
-                "/Users/me/.nvm/versions/node/v22/bin/opencode",
-                "/Users/me/.nvm/versions/node/v22/lib/node_modules/@opencode/cli/bin/opencode.exe",
-                Some("npm_config_allow_scripts=@opencode/cli npm_config_ignore_scripts=false npm_config_include=optional /Users/me/.nvm/versions/node/v22/bin/opencode upgrade || PATH='/Users/me/.nvm/versions/node/v22/bin':\"$PATH\" /Users/me/.nvm/versions/node/v22/bin/npm i -g @opencode/cli@latest --ignore-scripts=false --include=optional --allow-scripts=@opencode/cli"),
-            ),
-            (
-                "opencode",
-                "/Users/me/.bun/bin/opencode",
-                "/Users/me/.bun/install/global/node_modules/@opencode/cli/bin/opencode.exe",
-                Some("/Users/me/.bun/bin/opencode upgrade || /Users/me/.bun/bin/bun add -g @opencode/cli@latest"),
-            ),
-            (
-                "opencode",
-                "/opt/homebrew/bin/opencode",
-                "/opt/homebrew/Cellar/opencode-v2/2.4.2/bin/opencode",
-                Some("/opt/homebrew/bin/brew upgrade opencode-v2"),
-            ),
-            // omp special rules: bun fallback only, no npm fallback, Nix unmanaged (None)
-            (
-                "omp",
-                "/Users/me/.bun/bin/omp",
-                "/Users/me/.bun/install/global/node_modules/@oh-my-pi/pi-coding-agent/src/cli.ts",
-                Some("/Users/me/.bun/bin/omp update || /Users/me/.bun/bin/bun add -g @oh-my-pi/pi-coding-agent@latest"),
-            ),
-            (
-                "omp",
-                "/Users/me/.nvm/versions/node/v22.0.0/bin/omp",
-                "/Users/me/.nvm/versions/node/v22.0.0/lib/node_modules/@oh-my-pi/pi-coding-agent/src/cli.ts",
-                Some("/Users/me/.nvm/versions/node/v22.0.0/bin/omp update"),
-            ),
-            (
-                "omp",
-                "/Users/me/.nix-profile/bin/omp",
-                "/nix/store/abc-omp-14.1.0/bin/omp",
-                None,
             ),
             // Spaced paths quoted across channels
             (
@@ -420,12 +237,6 @@ mod anchored_upgrade {
                 "/Users/my name/.nvm/versions/node/v22/bin/codex",
                 "/Users/my name/.nvm/versions/node/v22/lib/node_modules/@openai/codex/bin/codex.js",
                 Some("PATH='/Users/my name/.nvm/versions/node/v22/bin':\"$PATH\" '/Users/my name/.nvm/versions/node/v22/bin/npm' i -g @openai/codex@latest"),
-            ),
-            (
-                "opencode",
-                "/Users/my name/.bun/bin/opencode",
-                "/Users/my name/.bun/install/global/node_modules/opencode-ai/bin/opencode",
-                Some("'/Users/my name/.bun/bin/opencode' upgrade || '/Users/my name/.bun/bin/bun' add -g opencode-ai@latest"),
             ),
         ];
 
@@ -738,13 +549,6 @@ mod anchored_upgrade {
     }
 
     #[test]
-    fn pi_search_paths_include_managed_install_bin() {
-        let home = crate::config::get_home_dir();
-        let paths = build_tool_search_paths("pi");
-        assert!(paths.contains(&home.join(".pi").join("agent").join("bin")));
-    }
-
-    #[test]
     fn agy_search_paths_include_desktop_app_bin() {
         // 只装了 Antigravity 桌面版时 agy 在 ~/.gemini/bin（#10105 / #10162）。
         let home = crate::config::get_home_dir();
@@ -756,7 +560,7 @@ mod anchored_upgrade {
     #[test]
     fn macos_search_paths_include_pnpm_global_bin_dirs() {
         let home = crate::config::get_home_dir();
-        let paths = build_tool_search_paths("pi");
+        let paths = build_tool_search_paths("claude");
         assert!(paths.contains(&home.join("Library/pnpm/bin")));
         assert!(paths.contains(&home.join("Library/pnpm")));
     }
@@ -765,7 +569,7 @@ mod anchored_upgrade {
     #[test]
     fn linux_search_paths_include_pnpm_global_bin_dirs() {
         let home = crate::config::get_home_dir();
-        let paths = build_tool_search_paths("pi");
+        let paths = build_tool_search_paths("claude");
         assert!(paths.contains(&home.join(".local/share/pnpm/bin")));
         assert!(paths.contains(&home.join(".local/share/pnpm")));
     }
@@ -778,16 +582,16 @@ mod anchored_upgrade {
         std::fs::create_dir_all(target.parent().unwrap()).unwrap();
         std::fs::write(&target, "#!/bin/sh\n").unwrap();
 
-        let launcher = dir.path().join("custom-bin/pi");
+        let launcher = dir.path().join("custom-bin/claude");
         std::fs::create_dir_all(launcher.parent().unwrap()).unwrap();
         std::os::unix::fs::symlink(&target, &launcher).unwrap();
 
         let real = std::fs::canonicalize(&launcher).unwrap();
         assert_ne!(launcher, real);
 
-        // 原始入口不在 search_paths 里时，也必须返回未展开软链的 launcher，保留 argv[0] = pi
+        // 原始入口不在 search_paths 里时，也必须返回未展开软链的 launcher，保留 argv[0]
         let resolved = locate_default_tool_in(
-            "pi",
+            "claude",
             Some(ResolvedPathDefault {
                 launcher: launcher.clone(),
                 real,
@@ -1088,27 +892,6 @@ fn windows_path_default_prefers_pathext_winner_over_where_order_issue_9931() {
 
 #[test]
 fn foreign_shims_are_rejected() {
-    assert!(is_foreign_pip_launcher(
-        "pi",
-        Path::new(r"D:\soft\Python\Python311\Scripts\pi.exe")
-    ));
-    assert!(is_foreign_pip_launcher(
-        "pi",
-        Path::new(r"C:\venvs\tools\SCRIPTS\PI.EXE")
-    ));
-    assert!(!is_foreign_pip_launcher(
-        "pi",
-        Path::new(r"D:\Scripts\pi.cmd")
-    ));
-    assert!(!is_foreign_pip_launcher(
-        "pi",
-        Path::new(r"C:\Users\me\.bun\bin\pi.exe")
-    ));
-    assert!(!is_foreign_pip_launcher(
-        "hermes",
-        Path::new(r"D:\soft\Python\Python311\Scripts\hermes.exe")
-    ));
-
     assert!(is_vscode_copilot_shim(
         "copilot",
         Path::new(r"D:\Microsoft VS Code\bin\copilot-shim\copilot.exe")
@@ -1254,88 +1037,7 @@ fn windows_path_lookup_ignores_same_named_file_in_current_directory() {
 
 #[cfg(target_os = "windows")]
 #[test]
-fn windows_opencode_desktop_sidecar_resolution() {
-    // 1. Sibling sidecar replaces desktop GUI executable.
-    let dir = tempfile::tempdir().unwrap();
-    let gui = dir.path().join("opencode.exe");
-    let sidecar = dir.path().join("opencode-cli.exe");
-    std::fs::write(&gui, "").unwrap();
-    std::fs::write(&sidecar, "").unwrap();
-    assert_eq!(
-        tool_executable_candidates("opencode", dir.path()),
-        vec![dir.path().join("opencode.cmd"), sidecar.clone()]
-    );
-    assert_eq!(
-        windows_preferred_tool_executable("opencode", &gui),
-        Some(sidecar)
-    );
-
-    // 2. Resources sidecar replaces Electron desktop app.
-    let dir = tempfile::tempdir().unwrap();
-    let gui = dir.path().join("opencode.exe");
-    let resources = dir.path().join("resources");
-    let sidecar = resources.join("opencode-cli.exe");
-    std::fs::create_dir(&resources).unwrap();
-    std::fs::write(&gui, "").unwrap();
-    std::fs::write(resources.join("app.asar"), "").unwrap();
-    std::fs::write(&sidecar, "").unwrap();
-    assert_eq!(
-        windows_preferred_tool_executable("opencode", &gui),
-        Some(sidecar)
-    );
-
-    // 3. Electron desktop without sidecar is skipped in favor of next CLI on PATH.
-    let desktop_dir = tempfile::tempdir().unwrap();
-    let resources = desktop_dir.path().join("resources");
-    std::fs::create_dir(&resources).unwrap();
-    let desktop = desktop_dir.path().join("opencode.exe");
-    std::fs::write(&desktop, "").unwrap();
-    std::fs::write(resources.join("app.asar"), "").unwrap();
-    assert_eq!(
-        windows_preferred_tool_executable("opencode", &desktop),
-        None
-    );
-
-    let cli_dir = tempfile::tempdir().unwrap();
-    let standalone = cli_dir.path().join("opencode.exe");
-    std::fs::write(&standalone, "").unwrap();
-    assert_eq!(
-        windows_preferred_tool_executable("opencode", &standalone),
-        Some(standalone.clone())
-    );
-    let raw = format!("{}\r\n{}\r\n", desktop.display(), standalone.display());
-    assert_eq!(
-        windows_preferred_path_default("opencode", &raw, None),
-        Some(standalone)
-    );
-}
-
-#[cfg(target_os = "windows")]
-#[test]
 fn windows_executable_candidates_filter_foreign_and_shadowed_shims() {
-    let root = tempfile::tempdir().unwrap();
-    let scripts = root.path().join("Python311").join("Scripts");
-    std::fs::create_dir_all(&scripts).unwrap();
-    let pip_pi = scripts.join("pi.exe");
-    std::fs::write(&pip_pi, "").unwrap();
-    assert!(tool_executable_candidates("pi", &scripts)
-        .iter()
-        .all(|c| c != &pip_pi));
-
-    let npm = root.path().join("npm");
-    std::fs::create_dir_all(&npm).unwrap();
-    let npm_pi = npm.join("pi.cmd");
-    std::fs::write(&npm_pi, "").unwrap();
-    let raw = format!("{}\r\n{}\r\n", pip_pi.display(), npm_pi.display());
-    assert_eq!(
-        windows_preferred_path_default("pi", &raw, None),
-        Some(npm_pi)
-    );
-    assert_eq!(
-        windows_preferred_path_default("pi", &format!("{}\r\n", pip_pi.display()), None),
-        None
-    );
-
     // Shadowed extensionless npm unix shim is skipped in favor of `.cmd`.
     let dir = tempfile::tempdir().unwrap();
     let extensionless = dir.path().join("codex");
@@ -1372,32 +1074,5 @@ fn run_windows_tool_version_command_accepts_canonicalized_cmd_path() {
     assert_eq!(
         decode_command_output(&output.stdout).trim(),
         "codex-cli 0.144.3"
-    );
-}
-
-#[test]
-fn opencode_desktop_sidecar_needs_the_gui_layout() {
-    let dir = tempfile::tempdir().unwrap();
-    std::fs::write(dir.path().join("opencode.exe"), b"").unwrap();
-    for relative in ["opencode-cli.exe", "resources/opencode-cli.exe"] {
-        let sidecar = dir.path().join(relative);
-        std::fs::create_dir_all(sidecar.parent().unwrap()).unwrap();
-        std::fs::write(&sidecar, b"").unwrap();
-        assert_eq!(
-            infer_install_source_for_tool("opencode", &sidecar, &sidecar),
-            "desktop"
-        );
-        assert_ne!(
-            infer_install_source_for_tool("codex", &sidecar, &sidecar),
-            "desktop"
-        );
-    }
-    // 不和 GUI 在一起的 opencode-cli.exe 不算 Desktop 自带
-    let unrelated = dir.path().join("standalone/opencode-cli.exe");
-    std::fs::create_dir_all(unrelated.parent().unwrap()).unwrap();
-    std::fs::write(&unrelated, b"").unwrap();
-    assert_eq!(
-        infer_install_source_for_tool("opencode", &unrelated, &unrelated),
-        "system"
     );
 }

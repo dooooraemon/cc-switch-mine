@@ -11,10 +11,7 @@ use std::os::windows::process::CommandExt;
 #[cfg(target_os = "macos")]
 use super::misc::decode_command_output;
 #[cfg(target_os = "windows")]
-use super::misc::{
-    effective_path_string, is_valid_wsl_distro_name, windows_cmd_double_quote_arg,
-    windows_shell_compatible_path, wsl_auto_shell_command, wsl_distro_for_tool, CREATE_NO_WINDOW,
-};
+use super::misc::{effective_path_string, windows_shell_compatible_path, CREATE_NO_WINDOW};
 
 // 以下 shell 解析辅助函数仅被 macOS/Linux 的终端启动逻辑使用；Windows 非 test 编译下为死代码。
 #[cfg_attr(windows, allow(dead_code))]
@@ -134,35 +131,6 @@ fn build_final_shell_cd_command(shell: &str, cwd: Option<&Path>) -> String {
     })
     .unwrap_or_default()
 }
-/// `hermes dashboard` 的启动命令行（交给 `launch_terminal_running`）。
-///
-/// Windows 上 Hermes 配置目录指向 WSL（UNC 路径）时，要进对应发行版里启动，
-/// 否则跑起来的是 Windows 本机的 hermes（或报找不到命令），#8689。
-/// Web UI 探测的 `127.0.0.1` 端口由 WSL2 的 localhost 转发到发行版里，不用改。
-pub(crate) fn hermes_dashboard_command_line() -> Result<String, String> {
-    #[cfg(target_os = "windows")]
-    {
-        if let Some(distro) = wsl_distro_for_tool("hermes") {
-            return wsl_hermes_dashboard_line(&distro);
-        }
-    }
-    Ok("hermes dashboard".to_string())
-}
-
-/// 用发行版里用户自己的登录交互 shell（`$SHELL -lic`）跑，PATH 才带得上
-/// `~/.local/bin` 这类在 `.bashrc` / `.profile` 里加的目录。只用一个 flag、
-/// 不像版本探测那样失败后换 flag 重试：dashboard 被 Ctrl+C 结束也是非零退出，
-/// 重试会把它再拉起来。
-#[cfg(target_os = "windows")]
-fn wsl_hermes_dashboard_line(distro: &str) -> Result<String, String> {
-    if !is_valid_wsl_distro_name(distro) {
-        return Err(format!("Invalid WSL distro name: {distro}"));
-    }
-    Ok(format!(
-        "wsl.exe -d {distro} -- sh -c {}",
-        windows_cmd_double_quote_arg(&wsl_auto_shell_command("hermes dashboard", Some("-lic")))
-    ))
-}
 
 /// 打开指定提供商的终端
 ///
@@ -210,7 +178,6 @@ pub async fn open_provider_terminal(
             copilot_terminal_launch(provider, account)?
         }
         AppType::Codex => codex_terminal_launch(state.db.as_ref(), provider)?,
-        AppType::GrokBuild => grok_terminal_launch(state.db.as_ref(), provider)?,
         AppType::Claude => {
             use crate::services::provider::claude_official::{terminal_account, AccountTerminal};
             match terminal_account(provider)? {
@@ -277,7 +244,7 @@ fn extract_env_vars_from_config(
         return env_vars;
     };
 
-    // 处理 env 字段（Claude/Gemini 通用）
+    // 处理 env 字段（Claude 通用）
     if let Some(env) = obj.get("env").and_then(|v| v.as_object()) {
         for (key, value) in env {
             if let Some(str_val) = value.as_str() {
@@ -288,7 +255,6 @@ fn extract_env_vars_from_config(
         // 处理 base_url: 根据应用类型添加对应的环境变量
         let base_url_key = match app_type {
             AppType::Claude | AppType::ClaudeDesktop => Some("ANTHROPIC_BASE_URL"),
-            AppType::Gemini => Some("GOOGLE_GEMINI_BASE_URL"),
             _ => None,
         };
 
@@ -303,13 +269,6 @@ fn extract_env_vars_from_config(
     if *app_type == AppType::Codex {
         if let Some(auth) = obj.get("auth").and_then(|v| v.as_str()) {
             env_vars.push(("OPENAI_API_KEY".to_string(), auth.to_string()));
-        }
-    }
-
-    // Gemini 使用 api_key 字段转换为 GEMINI_API_KEY
-    if *app_type == AppType::Gemini {
-        if let Some(api_key) = obj.get("api_key").and_then(|v| v.as_str()) {
-            env_vars.push(("GEMINI_API_KEY".to_string(), api_key.to_string()));
         }
     }
 
@@ -375,11 +334,10 @@ struct ProviderLaunch {
 impl ProviderLaunch {
     /// 用户在「打开终端」里勾了跳过权限确认：只加给这一次启动，不写进任何配置。
     fn skip_permissions(&mut self) {
-        // Claude Code 和 agy 的参数同名；Codex 跳过确认的同时也关掉沙箱；Grok Build 用自己的；
+        // Claude Code 和 agy 的参数同名；Codex 跳过确认的同时也关掉沙箱；
         // Copilot CLI 的 `--allow-all` 放开工具、路径和 URL 三类确认。
         let flag = match self.program {
             "codex" => "--dangerously-bypass-approvals-and-sandbox",
-            "grok" => "--always-approve",
             "copilot" => "--allow-all",
             _ => "--dangerously-skip-permissions",
         };
@@ -569,53 +527,6 @@ fn codex_launch(
         cleanup,
         proxy_env: Vec::new(),
     })
-}
-
-/// Grok Build：直接跑 `grok`，读的就是 live 的 `config.toml`，所以只能打开当前供应商。
-///
-/// Grok CLI 没有只对一个进程换配置的办法：没有 `-c` 之类的覆盖参数，`GROK_CONFIG_PATH`
-/// 不生效（1.0.70 实测），`GROK_HOME` 会把会话、登录、技能一起换到别的目录。
-/// `GROK_HOME` 定到 CC Switch 管的目录（设置里可以改），Grok 读的就是这里写的那份。
-fn grok_terminal_launch(
-    db: &crate::database::Database,
-    provider: &crate::provider::Provider,
-) -> Result<ProviderLaunch, String> {
-    use crate::mode::current::{self, Purpose};
-    let in_use = current::provider_for(db, &AppType::GrokBuild, Purpose::InUse)?;
-    if in_use.as_deref() != Some(provider.id.as_str()) {
-        return Err(crate::error::AppError::localized(
-            "grokbuild.terminal.not_current",
-            format!(
-                "Grok Build 不能只对一个终端换供应商：请先切换到「{}」，再打开终端",
-                provider.name
-            ),
-            format!(
-                "Grok Build can't use a different provider in a single terminal. Switch to \"{}\" first, then open the terminal",
-                provider.name
-            ),
-        )
-        .to_string());
-    }
-    Ok(grok_launch(
-        crate::grok_config::get_grok_config_dir()
-            .to_string_lossy()
-            .into_owned(),
-    ))
-}
-
-fn grok_launch(grok_home: String) -> ProviderLaunch {
-    ProviderLaunch {
-        title: "Starting Grok Build with its current config",
-        detail: None,
-        program: "grok",
-        args: Vec::new(),
-        // npm 装的是 grok.cmd：不加 `call` 跑完不回到启动 .bat，后面的清理就不执行了。
-        batch_command: "call grok".to_string(),
-        env: vec![("GROK_HOME", Some(grok_home))],
-        batch_vars: Vec::new(),
-        cleanup: Vec::new(),
-        proxy_env: Vec::new(),
-    }
 }
 
 /// Claude Code：把卡上的 env 和 `/model` 菜单写进临时 settings 文件，
@@ -1848,12 +1759,6 @@ fn escape_windows_batch_value(value: &str) -> String {
         .replace('(', "^(")
         .replace(')', "^)")
 }
-/// Windows: Run a start command with common error handling
-#[cfg(target_os = "windows")]
-fn run_windows_start_command(args: &[&str], terminal_name: &str) -> Result<(), String> {
-    run_windows_start_command_with_env(args, terminal_name, &[])
-}
-
 /// 组装 `cmd /C start ...`。终端里跑的 `claude` 等命令按这里的 PATH 查找：CC Switch
 /// 被 MSI 自动重启后只剩机器级 PATH（#6061），或是在装 CLI 之前就已启动，进程 PATH
 /// 都会缺用户级条目（#3877、#8446）。和检测、生命周期命令（#8173）一样用补全后的 PATH，
@@ -2350,48 +2255,6 @@ fn build_running_unix_script(
     )
 }
 
-#[cfg_attr(not(windows), allow(dead_code))]
-fn build_running_windows_bat(
-    command_line: &str,
-    label: &str,
-    exit_file: Option<&Path>,
-    proxy_env: &[(&'static str, String)],
-) -> String {
-    // 在 DisableDelayedExpansion 之后设置，密码里的 `!` 不会被吃掉
-    let proxy: String = proxy_env
-        .iter()
-        .map(|(name, value)| format!("set \"{name}={}\"\r\n", value.replace('%', "%%")))
-        .collect();
-    let exit_record = exit_file
-        .map(|path| {
-            let escaped = path.to_string_lossy().replace('%', "%%");
-            let tmp = format!("{escaped}.tmp");
-            format!(
-                "set \"_CC_SWITCH_RC=%ERRORLEVEL%\"\r\n(echo %_CC_SWITCH_RC%)>\"{tmp}\"\r\nmove /y \"{tmp}\" \"{escaped}\" >nul 2>&1 || del \"{tmp}\" >nul 2>&1\r\n"
-            )
-        })
-        .unwrap_or_default();
-    format!(
-        "@echo off\r\nsetlocal DisableDelayedExpansion\r\ncd /d \"%USERPROFILE%\" 2>nul\r\necho [cc-switch] Starting: {label}\r\necho.\r\n{proxy}{command_line}\r\n{exit_record}echo.\r\necho [cc-switch] Command exited. Press any key to close.\r\npause >nul\r\ndel \"%~f0\" >nul 2>&1\r\n"
-    )
-}
-
-/// 打开用户首选终端并在其中执行一段可信命令脚本。脚本尾部 `read -r` / `pause`
-/// 是刻意设计的——让命令退出后窗口不要瞬间关闭，用户才看得到 `command
-/// not found` / `ModuleNotFoundError` 这类诊断信息。
-///
-/// **Security**：`command_line` 会被原样拼进 shell/batch 脚本，调用方必须
-/// 保证它是可信字符串（当前只由后端硬编码调用）。
-///
-/// 设置里配了全局代理时，代理变量写在脚本里交给命令（脚本只给本人读写）。agy 登录自己
-/// 把代理拼进命令（含 SOCKS5），走 [`launch_terminal_running_with_exit_file`]，不经这里。
-pub(crate) fn launch_terminal_running(command_line: &str, label: &str) -> Result<(), String> {
-    let proxy_env = crate::proxy::http_client::get_current_proxy_url()
-        .map(|url| crate::services::claude_account::login::global_proxy_env(&url, false, |_| false))
-        .unwrap_or_default();
-    launch_terminal_with_script(command_line, label, None, &proxy_env)
-}
-
 /// 只有非 Windows 平台的 agy 登录在用；Windows 下 agy 不经脚本启动，走 [`launch_terminal_command_with_exit_file`]。
 #[cfg(not(target_os = "windows"))]
 pub(crate) fn launch_terminal_running_with_exit_file(
@@ -2402,6 +2265,7 @@ pub(crate) fn launch_terminal_running_with_exit_file(
     launch_terminal_with_script(command_line, label, exit_file, &[])
 }
 
+#[cfg(not(target_os = "windows"))]
 fn launch_terminal_with_script(
     command_line: &str,
     label: &str,
@@ -2484,52 +2348,6 @@ fn launch_terminal_with_script(
 
         let _ = std::fs::remove_file(&script_file);
         Err(last_error)
-    }
-
-    #[cfg(target_os = "windows")]
-    {
-        let preferred = crate::settings::get_preferred_terminal();
-        let terminal = preferred.as_deref().unwrap_or("cmd");
-
-        let bat_file = unique_temp_path(&format!("cc_switch_{label}"), "bat");
-        let content = build_running_windows_bat(command_line, label, exit_file, proxy_env);
-        std::fs::write(&bat_file, &content).map_err(|e| format!("写入批处理文件失败: {e}"))?;
-
-        let bat_path = bat_file.to_string_lossy();
-        let ps_cmd = format!("& '{}'", bat_path);
-
-        let result = match terminal {
-            "powershell" => run_windows_start_command(
-                &[
-                    windows_powershell_program(&effective_path_string()),
-                    "-NoExit",
-                    "-Command",
-                    &ps_cmd,
-                ],
-                "PowerShell",
-            ),
-            "wt" => run_windows_start_command(&["wt", "cmd", "/K", &bat_path], "Windows Terminal"),
-            _ => run_windows_start_command(&["cmd", "/K", &bat_path], "cmd"),
-        };
-
-        let final_result = if result.is_err() && terminal != "cmd" {
-            log::warn!(
-                "首选终端 {} 启动失败，回退到 cmd: {:?}",
-                terminal,
-                result.as_ref().err()
-            );
-            run_windows_start_command(&["cmd", "/K", &bat_path], "cmd")
-        } else {
-            result
-        };
-
-        // The .bat self-deletes (`del "%~f0"`) after it runs, but that only
-        // fires if *some* terminal actually launched it. If every attempt
-        // failed, sweep the temp file ourselves to avoid pollution.
-        if final_result.is_err() {
-            let _ = std::fs::remove_file(&bat_file);
-        }
-        final_result
     }
 
     #[cfg(not(any(target_os = "macos", target_os = "linux", target_os = "windows")))]
@@ -3173,20 +2991,6 @@ mod tests {
     #[test]
     #[serial_test::serial]
     fn provider_specific_terminal_launches() {
-        // Grok: managed GROK_HOME + skip_permissions + user args
-        let mut grok = grok_launch("/home/me/.grok".to_string());
-        grok.skip_permissions();
-        grok.append_user_args(vec!["--model".into(), "grok-4.6".into()])
-            .unwrap();
-        assert_eq!(grok.args, vec!["--always-approve", "--model", "grok-4.6"]);
-        assert_eq!(
-            grok.batch_command,
-            "call grok --always-approve \"%CC_SWITCH_ARG0%\" \"%CC_SWITCH_ARG1%\""
-        );
-        assert!(unix_launch_command(&grok).starts_with(
-            "env -u CC_SWITCH_LAUNCH_ENV_0 GROK_HOME=\"$CC_SWITCH_LAUNCH_ENV_0\" grok "
-        ));
-
         // Codex: separate `-c` overrides + API key kept out of command line
         let mut codex = codex_launch(
             "Kimi",
@@ -3274,12 +3078,7 @@ mod tests {
         expected.extend(
             ["NO_PROXY", "no_proxy"].map(|key| (key, "localhost,127.0.0.1,::1".to_string())),
         );
-        for app in [
-            AppType::Claude,
-            AppType::Codex,
-            AppType::Gemini,
-            AppType::Copilot,
-        ] {
+        for app in [AppType::Claude, AppType::Codex, AppType::Copilot] {
             assert_eq!(with_proxy(app, Some("http://127.0.0.1:7890")), expected);
         }
         assert!(with_proxy(AppType::Claude, Some("socks5://127.0.0.1:1080")).is_empty());
@@ -3653,18 +3452,6 @@ mod tests {
         let prompt_pos = unix.find("Press Enter to close.").unwrap();
         assert!(rc_pos < prompt_pos);
         assert!(unix.contains("mv -f"));
-
-        let bat = build_running_windows_bat(
-            "agy",
-            "agy_login",
-            Some(Path::new(r"C:\Temp\exit%1.status")),
-            &[],
-        );
-        assert!(bat.contains("cd /d \"%USERPROFILE%\" 2>nul\r\n"));
-        let err_pos = bat.find("set \"_CC_SWITCH_RC=%ERRORLEVEL%\"").unwrap();
-        let bat_prompt_pos = bat.find("Press any key to close.").unwrap();
-        assert!(err_pos < bat_prompt_pos);
-        assert!(bat.contains(r#"move /y "C:\Temp\exit%%1.status.tmp" "C:\Temp\exit%%1.status""#));
     }
 
     #[cfg(unix)]
@@ -3727,17 +3514,6 @@ mod tests {
         let (unc_cmd, unc_env) = build_windows_cwd_command_str(r"\\server\共享\repo");
         assert!(unc_cmd.starts_with("pushd \"%CC_SWITCH_INTERNAL_CWD%\" || exit /b 1\r\n"));
         assert_eq!(unc_env.as_deref(), Some(r"\\server\共享\repo"));
-    }
-
-    #[cfg(target_os = "windows")]
-    #[test]
-    fn wsl_hermes_dashboard_runs_inside_the_distro_login_shell() {
-        let line = wsl_hermes_dashboard_line("Ubuntu-22.04").expect("valid WSL command line");
-        assert_eq!(
-            line,
-            r#"wsl.exe -d Ubuntu-22.04 -- sh -c "\"${SHELL:-sh}\" -lic 'hermes dashboard'""#
-        );
-        assert!(wsl_hermes_dashboard_line("Ubuntu & calc").is_err());
     }
 
     #[cfg(unix)]

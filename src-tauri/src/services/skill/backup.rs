@@ -150,17 +150,7 @@ impl SkillService {
         }
 
         for app in AppType::all() {
-            if matches!(
-                app,
-                AppType::Mcode
-                    | AppType::Agy
-                    | AppType::Kimi
-                    | AppType::Dsh
-                    | AppType::Copilot
-                    | AppType::WorkBuddy
-                    | AppType::Codebuddy
-            ) && !skill.apps.is_enabled_for(&app)
-            {
+            if matches!(app, AppType::Agy | AppType::Copilot) && !skill.apps.is_enabled_for(&app) {
                 continue;
             }
             let app_dir = match Self::get_app_skills_dir(&app) {

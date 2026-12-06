@@ -157,7 +157,7 @@ describe("EditProviderDialog", () => {
     apiMocks.getOpenClawLiveProvider.mockReset();
   });
 
-  it.each(["claude", "codex", "gemini", "grokbuild"] as const)(
+  it.each(["claude", "codex", "agy"] as const)(
     "ignores an old %s save conflict without replacing the current conflict",
     async (appId) => {
       let rejectPrevious!: (error: Error) => void;
@@ -430,7 +430,7 @@ describe("EditProviderDialog", () => {
 
   it.each([
     [
-      "gemini",
+      "agy",
       {
         env: { GEMINI_API_KEY: "db-key", GEMINI_MODEL: "m" },
         config: {},
@@ -439,11 +439,6 @@ describe("EditProviderDialog", () => {
         env: { GEMINI_SANDBOX: "docker", GEMINI_API_KEY: "db-key" },
         config: { ui: { theme: "dark" } },
       },
-    ],
-    [
-      "grokbuild",
-      { config: '[models]\ndefault = "grok-4.5"\n' },
-      { config: '[ui]\ntheme = "dark"\n\n[models]\ndefault = "grok-4.5"\n' },
     ],
   ] as const)(
     "%s 也显示切换投影，并把它作为保存时三方比较的基准",
@@ -665,110 +660,6 @@ describe("EditProviderDialog", () => {
       authProvider: "codex_oauth",
       accountId: "acct-managed",
     });
-  });
-
-  it("编辑 Pi 供应商时保留通用元数据", async () => {
-    const provider: Provider = {
-      id: "pi-provider",
-      name: "Pi Provider",
-      settingsConfig: {
-        baseUrl: "https://api.example.com/v1",
-        models: [{ id: "model" }],
-      },
-      meta: {
-        isPartner: true,
-        endpointAutoSelect: true,
-        custom_endpoints: {
-          "https://failover.example.com/v1": {
-            url: "https://failover.example.com/v1",
-            addedAt: 1,
-          },
-        },
-      },
-    };
-    const handleSubmit = vi.fn().mockResolvedValue(undefined);
-
-    render(
-      <EditProviderDialog
-        open
-        provider={provider}
-        onOpenChange={vi.fn()}
-        onSubmit={handleSubmit}
-        appId="pi"
-      />,
-    );
-
-    fireEvent.click(screen.getByRole("button", { name: "common.save" }));
-
-    await waitFor(() => expect(handleSubmit).toHaveBeenCalledTimes(1));
-    expect(handleSubmit.mock.calls[0][0].provider.meta).toMatchObject({
-      isPartner: true,
-    });
-    expect(handleSubmit.mock.calls[0][0]).not.toHaveProperty(
-      "expectedSettingsConfig",
-    );
-  });
-
-  it("重新打开 Pi 编辑表单后忽略上一轮的就绪回调", async () => {
-    const provider: Provider = {
-      id: "pi-provider",
-      name: "Pi Provider",
-      settingsConfig: { models: [{ id: "model" }] },
-    };
-    const props = {
-      provider,
-      onOpenChange: vi.fn(),
-      onSubmit: vi.fn(),
-      appId: "pi" as const,
-    };
-    const { rerender } = render(<EditProviderDialog open {...props} />);
-
-    const saveButton = await screen.findByRole("button", {
-      name: "common.save",
-    });
-    await waitFor(() => expect(saveButton).toBeEnabled());
-    const staleCallback = submitReadyCallbacks.at(-1);
-    expect(staleCallback).toBeDefined();
-
-    rerender(<EditProviderDialog open={false} {...props} />);
-    mockFormReady = false;
-    rerender(<EditProviderDialog open {...props} />);
-    const reopenedButton = await screen.findByRole("button", {
-      name: "common.save",
-    });
-    await waitFor(() => expect(reopenedButton).toBeDisabled());
-
-    act(() => staleCallback?.(true));
-    expect(reopenedButton).toBeDisabled();
-  });
-
-  it("Oh My Pi 编辑表单报告未就绪时禁用保存按钮", async () => {
-    const provider: Provider = {
-      id: "omp-provider",
-      name: "Oh My Pi Provider",
-      settingsConfig: {
-        baseUrl: "https://api.example.com/v1",
-        api: "openai-completions",
-      },
-    };
-    mockFormReady = false;
-    render(
-      <EditProviderDialog
-        open
-        provider={provider}
-        onOpenChange={vi.fn()}
-        onSubmit={vi.fn()}
-        appId="omp"
-      />,
-    );
-
-    const saveButton = await screen.findByRole("button", {
-      name: "common.save",
-    });
-    await waitFor(() => expect(saveButton).toBeDisabled());
-
-    act(() => submitReadyCallbacks.at(-1)?.(true));
-    await waitFor(() => expect(saveButton).toBeEnabled());
   });
 
   it("does not reload editorView when isProxyTakeover changes mid-edit", async () => {

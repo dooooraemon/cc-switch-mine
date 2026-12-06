@@ -358,11 +358,9 @@ impl SkillService {
 
     /// 更新单个 Skill（重新下载并替换本地文件）
     pub async fn update_skill(&self, db: &Arc<Database>, skill_id: &str) -> Result<InstalledSkill> {
-        let mut skill = db
+        let skill = db
             .get_installed_skill(skill_id)?
             .ok_or_else(|| anyhow!("Skill not found: {skill_id}"))?;
-        skill.apps.pi = Self::skill_exists_in_app(&skill.directory, &AppType::Pi);
-        skill.apps.omp = Self::skill_exists_in_app(&skill.directory, &AppType::Omp);
 
         // 本函数后续三种危险操作都用 directory 拼路径：备份源（把任意目录复制进
         // 备份区并在界面列出）、remove_dir_all（删任意目录）、copy_dir_recursive
@@ -391,12 +389,6 @@ impl SkillService {
         };
 
         let ssot_dir = Self::get_ssot_dir()?;
-        if skill.apps.pi {
-            Self::get_distinct_app_skills_dir(&ssot_dir, &AppType::Pi)?;
-        }
-        if skill.apps.omp {
-            Self::get_distinct_app_skills_dir(&ssot_dir, &AppType::Omp)?;
-        }
 
         // 下载仓库
         let (temp_guard, used_branch) = self.download_repo_bounded(&repo).await?;
@@ -444,7 +436,7 @@ impl SkillService {
         // 下载和扫描期间用户可能已经卸载了该 Skill。必须在任何备份、删除或
         // 复制之前重新确认记录仍存在；否则即使最终的 metadata UPDATE 能发现
         // 缺行，这里也会先把已卸载的 SSOT 目录重新创建出来。
-        let mut current_skill = db
+        let current_skill = db
             .get_installed_skill(&skill.id)?
             .ok_or_else(|| anyhow!("Skill no longer installed: {}", skill.id))?;
         if current_skill.directory != skill.directory
@@ -457,23 +449,11 @@ impl SkillService {
             return Err(anyhow!("Skill changed during update: {}", skill.id));
         }
         Self::require_valid_directory(&current_skill.directory)?;
-        current_skill.apps.pi = Self::skill_exists_in_app(&current_skill.directory, &AppType::Pi);
-        current_skill.apps.omp = Self::skill_exists_in_app(&current_skill.directory, &AppType::Omp);
         let skill = current_skill;
 
         let dest = ssot_dir.join(&skill.directory);
         let mut deployments = Vec::new();
-        for app in [
-            AppType::Pi,
-            AppType::Mcode,
-            AppType::Agy,
-            AppType::Kimi,
-            AppType::Dsh,
-            AppType::Omp,
-            AppType::Copilot,
-            AppType::WorkBuddy,
-            AppType::Codebuddy,
-        ] {
+        for app in [AppType::Agy, AppType::Copilot] {
             if skill.apps.is_enabled_for(&app) {
                 let destination =
                     Self::get_distinct_app_skills_dir(&ssot_dir, &app)?.join(&skill.directory);
@@ -490,26 +470,12 @@ impl SkillService {
             log::warn!("更新前备份 Skill {} 失败: {e}", skill.directory);
         }
 
-        if !(skill.apps.mcode
-            || skill.apps.agy
-            || skill.apps.kimi
-            || skill.apps.dsh
-            || skill.apps.copilot
-            || skill.apps.workbuddy
-            || skill.apps.codebuddy)
-        {
+        if !(skill.apps.agy || skill.apps.copilot) {
             Self::replace_dir_staged(&source, &dest)?;
         }
 
         // 计算新哈希 + 解析新元数据
-        let metadata_source = if skill.apps.mcode
-            || skill.apps.agy
-            || skill.apps.kimi
-            || skill.apps.dsh
-            || skill.apps.copilot
-            || skill.apps.workbuddy
-            || skill.apps.codebuddy
-        {
+        let metadata_source = if skill.apps.agy || skill.apps.copilot {
             &source
         } else {
             &dest
@@ -549,32 +515,17 @@ impl SkillService {
             updated_at: chrono::Utc::now().timestamp(),
         };
 
-        let mut updated_skill = if skill.apps.mcode
-            || skill.apps.agy
-            || skill.apps.kimi
-            || skill.apps.dsh
-            || skill.apps.copilot
-            || skill.apps.workbuddy
-            || skill.apps.codebuddy
-        {
+        let updated_skill = if skill.apps.agy || skill.apps.copilot {
             Self::update_managed_skill_files(
                 &source,
                 &dest,
                 &skill.directory,
                 &deployments,
-                &[
-                    AppType::Mcode,
-                    AppType::Agy,
-                    AppType::Kimi,
-                    AppType::Dsh,
-                    AppType::Copilot,
-                    AppType::WorkBuddy,
-                    AppType::Codebuddy,
-                ]
-                .iter()
-                .filter(|app| skill.apps.is_enabled_for(app))
-                .map(|app| Self::get_app_skills_dir(app).map(|dir| dir.join(&skill.directory)))
-                .collect::<Result<Vec<_>>>()?,
+                &[AppType::Agy, AppType::Copilot]
+                    .iter()
+                    .filter(|app| skill.apps.is_enabled_for(app))
+                    .map(|app| Self::get_app_skills_dir(app).map(|dir| dir.join(&skill.directory)))
+                    .collect::<Result<Vec<_>>>()?,
                 || {
                     if !db.update_skill_metadata(&updated_metadata)? {
                         return Err(anyhow!("Skill no longer installed: {}", skill.id));
@@ -594,23 +545,10 @@ impl SkillService {
             }
             Self::persist_updated_skill_metadata(db, &updated_metadata)?
         };
-        updated_skill.apps.pi = Self::skill_exists_in_app(&updated_skill.directory, &AppType::Pi);
-        updated_skill.apps.omp = Self::skill_exists_in_app(&updated_skill.directory, &AppType::Omp);
 
         // 同步到所有已启用的应用目录
         for app in updated_skill.apps.enabled_apps() {
-            if matches!(
-                app,
-                AppType::Pi
-                    | AppType::Mcode
-                    | AppType::Agy
-                    | AppType::Kimi
-                    | AppType::Dsh
-                    | AppType::Omp
-                    | AppType::Copilot
-                    | AppType::WorkBuddy
-                    | AppType::Codebuddy
-            ) {
+            if matches!(app, AppType::Agy | AppType::Copilot) {
                 continue;
             }
             if let Err(e) = Self::sync_to_app_dir(&updated_skill.directory, &app) {
@@ -661,26 +599,6 @@ impl SkillService {
             );
         }
         Ok(())
-    }
-
-    // Keep the old SSOT and native copies until metadata is committed. In particular,
-    // a failed native write must not make the old copy appear to be a user edit.
-    #[cfg(test)]
-    pub(super) fn update_mcode_skill_files<T>(
-        source: &Path,
-        ssot: &Path,
-        directory: &str,
-        deployments: &[(PathBuf, PiSkillDeployment, AppType)],
-        commit: impl FnOnce() -> Result<T>,
-    ) -> Result<T> {
-        Self::update_managed_skill_files(
-            source,
-            ssot,
-            directory,
-            deployments,
-            &[Self::get_app_skills_dir(&AppType::Mcode)?.join(directory)],
-            commit,
-        )
     }
 
     pub(super) fn update_managed_skill_files<T>(

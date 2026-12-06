@@ -21,7 +21,6 @@ const TODAY: UsageRangeSelection = { preset: "today" };
 const MANAGED_AUTH_PROVIDERS: ManagedAuthProvider[] = [
   "github_copilot",
   "codex_oauth",
-  "xai_oauth",
 ];
 
 /**

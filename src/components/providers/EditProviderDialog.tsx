@@ -13,7 +13,6 @@ import {
 } from "@/components/providers/forms/ProviderForm";
 import { AuthSettingsPanel } from "@/components/providers/AuthSettingsPanel";
 import {
-  openclawApi,
   providersApi,
   vscodeApi,
   type AppId,
@@ -49,15 +48,8 @@ interface EditProviderDialogProps {
 const LIVE_FILE: Partial<Record<AppId, string>> = {
   claude: "~/.claude/settings.json",
   codex: "~/.codex/config.toml",
-  gemini: "~/.gemini/.env",
 };
-const SWITCH_APPS: AppId[] = [
-  "claude",
-  "codex",
-  "gemini",
-  "grokbuild",
-  "claude-desktop",
-];
+const SWITCH_APPS: AppId[] = ["claude", "codex", "claude-desktop"];
 
 const asRecord = (value: unknown): Record<string, unknown> | null =>
   typeof value === "object" && value !== null && !Array.isArray(value)
@@ -123,12 +115,10 @@ export function EditProviderDialog({
   );
   const [formReadyState, setFormReadyState] = useState({
     token: formSessionToken,
-    ready: !appHas(appId, "piFamily"),
+    ready: true,
   });
   const isFormReady =
-    formReadyState.token === formSessionToken
-      ? formReadyState.ready
-      : !appHas(appId, "piFamily");
+    formReadyState.token === formSessionToken ? formReadyState.ready : true;
   const handleSubmitReadyChange = useCallback(
     (ready: boolean) => {
       if (currentFormSessionToken.current === formSessionToken) {
@@ -240,37 +230,8 @@ export function EditProviderDialog({
         return;
       }
 
-      // OpenCode uses additive mode, while Pi's (and Oh My Pi's) native models
-      // file is owned by its provider service. Neither has a per-provider generic
-      // live snapshot that may replace the DB aggregate in this form.
-      if (
-        appId === "opencode" ||
-        appId === "pi" ||
-        appId === "mcode" ||
-        appId === "kimi" ||
-        appId === "qoder" ||
-        appId === "dsh" ||
-        appId === "omp" ||
-        appId === "copilot" ||
-        appId === "workbuddy" ||
-        appId === "codebuddy" ||
-        appId === "zcode"
-      ) {
+      if (appId === "copilot") {
         commitLiveState(true, null, null);
-        return;
-      }
-
-      if (appId === "openclaw") {
-        try {
-          const live = await openclawApi.getLiveProvider(provider.id);
-          commitLiveState(
-            true,
-            live && typeof live === "object" ? live : null,
-            null,
-          );
-        } catch {
-          commitLiveState(true, null, null);
-        }
         return;
       }
 
@@ -338,11 +299,7 @@ export function EditProviderDialog({
         string,
         unknown
       >;
-      const nextProviderId =
-        (appId === "opencode" || appId === "openclaw" || appId === "pi") &&
-        values.providerKey?.trim()
-          ? values.providerKey.trim()
-          : provider.id;
+      const nextProviderId = provider.id;
 
       const updatedProvider: Provider = {
         ...provider,
@@ -423,7 +380,7 @@ export function EditProviderDialog({
       }
       backLabel={t("provider.backToList")}
       onClose={handlePanelClose}
-      contentClassName={appId === "pi" ? "pb-0 pt-4" : "pt-4"}
+      contentClassName="pt-4"
       footer={
         <>
           <Button

@@ -30,9 +30,6 @@ import { codexProviderPresets } from "@/config/codexProviderPresets";
 import { geminiProviderPresets } from "@/config/geminiProviderPresets";
 import { claudeDesktopProviderPresets } from "@/config/claudeDesktopProviderPresets";
 import { extractCodexBaseUrl } from "@/utils/codexConfigUtils";
-import { extractGrokBuildBaseUrl } from "@/utils/grokBuildConfig";
-import { GROKBUILD_OFFICIAL_PROVIDER_ID } from "@/utils/providerCapabilities";
-import type { OpenClawSuggestedDefaults } from "@/config/openclawProviderPresets";
 import type { UniversalProviderPreset } from "@/config/universalProviderPresets";
 import type { AuthCenterTarget } from "@/lib/api";
 import type { AppMode } from "@/types/proxy";
@@ -45,9 +42,7 @@ interface AddProviderDialogProps {
   onSubmit: (
     provider: Omit<Provider, "id"> & {
       providerKey?: string;
-      suggestedDefaults?: OpenClawSuggestedDefaults;
       ensureClaudeDesktopOfficialSeed?: boolean;
-      ensureGrokBuildOfficialSeed?: boolean;
       editorSave?: ProviderEditorSave;
     },
   ) => Promise<void> | void;
@@ -63,23 +58,7 @@ export function AddProviderDialog({
   modeView,
 }: AddProviderDialogProps) {
   const { t } = useTranslation();
-  // OpenCode and OpenClaw don't support universal providers
-  const showUniversalTab =
-    appId !== "opencode" &&
-    appId !== "openclaw" &&
-    appId !== "hermes" &&
-    appId !== "pi" &&
-    appId !== "omp" &&
-    appId !== "mcode" &&
-    appId !== "dsh" &&
-    appId !== "kimi" &&
-    appId !== "qoder" &&
-    appId !== "copilot" &&
-    appId !== "workbuddy" &&
-    appId !== "codebuddy" &&
-    appId !== "zcode" &&
-    appId !== "grokbuild" &&
-    appId !== "claude-desktop";
+  const showUniversalTab = appId === "claude" || appId === "codex";
   // 两步：先选预设，再填写（每次打开都从第 1 步开始）
   const [step, setStep] = useState<"pick" | "form">("pick");
   const [pickerHost, setPickerHost] = useState<HTMLDivElement | null>(null);
@@ -248,12 +227,10 @@ export function AddProviderDialog({
   }, [authSettingsTarget, closeDialog, step]);
   const [formReadyState, setFormReadyState] = useState({
     token: formSessionToken,
-    ready: !appHas(appId, "piFamily"),
+    ready: true,
   });
   const isFormReady =
-    formReadyState.token === formSessionToken
-      ? formReadyState.ready
-      : !appHas(appId, "piFamily");
+    formReadyState.token === formSessionToken ? formReadyState.ready : true;
   const handleSubmitReadyChange = useCallback(
     (ready: boolean) => {
       if (currentFormSessionToken.current === formSessionToken) {
@@ -323,9 +300,7 @@ export function AddProviderDialog({
       // 构造基础提交数据
       const providerData: Omit<Provider, "id"> & {
         providerKey?: string;
-        suggestedDefaults?: OpenClawSuggestedDefaults;
         ensureClaudeDesktopOfficialSeed?: boolean;
-        ensureGrokBuildOfficialSeed?: boolean;
       } = {
         name: values.name.trim(),
         notes: values.notes?.trim() || undefined,
@@ -336,6 +311,9 @@ export function AddProviderDialog({
         ...(values.presetCategory ? { category: values.presetCategory } : {}),
         ...(values.meta ? { meta: values.meta } : {}),
       };
+      if (values.providerKey) {
+        providerData.providerKey = values.providerKey;
+      }
       if (appId === "claude-desktop" && values.presetId) {
         const presetIndex = parseInt(
           values.presetId.replace("claude-desktop-", ""),
@@ -346,25 +324,11 @@ export function AddProviderDialog({
           preset?.category === "official";
       }
 
-      if (appId === "grokbuild" && values.presetId) {
-        // 绑了 xAI 账号的官方卡是一张新卡（可以有多张）；不绑账号的就是那张固定的
-        // 「跟随 Grok CLI 登录」种子卡
-        providerData.ensureGrokBuildOfficialSeed =
-          values.presetCategory === "official" &&
-          values.presetId === GROKBUILD_OFFICIAL_PROVIDER_ID &&
-          !values.meta?.authBinding?.accountId;
-      }
-
-      // Apps whose native catalog has a stable provider key use it as the
-      // managed provider identity.
-      if (appHas(appId, "additive") && values.providerKey) {
-        providerData.providerKey = values.providerKey;
-      }
       const hasCustomEndpoints =
         providerData.meta?.custom_endpoints &&
         Object.keys(providerData.meta.custom_endpoints).length > 0;
 
-      if (!hasCustomEndpoints && values.presetCategory !== "omo") {
+      if (!hasCustomEndpoints) {
         const urlSet = new Set<string>();
 
         const addUrl = (rawUrl?: string) => {
@@ -403,7 +367,7 @@ export function AddProviderDialog({
                 preset.endpointCandidates.forEach(addUrl);
               }
             }
-          } else if (appId === "gemini" || appId === "agy") {
+          } else if (appId === "agy") {
             const presets = geminiProviderPresets;
             const presetIndex = parseInt(
               values.presetId.replace("gemini-", ""),
@@ -455,31 +419,10 @@ export function AddProviderDialog({
               addUrl(extractedBaseUrl);
             }
           }
-        } else if (appId === "gemini" || appId === "agy") {
+        } else if (appId === "agy") {
           const env = parsedConfig.env as Record<string, any> | undefined;
           if (env?.GOOGLE_GEMINI_BASE_URL) {
             addUrl(env.GOOGLE_GEMINI_BASE_URL);
-          }
-        } else if (appId === "grokbuild") {
-          const config = parsedConfig.config as string | undefined;
-          if (config) {
-            addUrl(extractGrokBuildBaseUrl(config));
-          }
-        } else if (appId === "opencode") {
-          const options = parsedConfig.options as
-            | Record<string, any>
-            | undefined;
-          if (options?.baseURL) {
-            addUrl(options.baseURL);
-          }
-        } else if (appId === "openclaw") {
-          // OpenClaw uses baseUrl directly
-          if (parsedConfig.baseUrl) {
-            addUrl(parsedConfig.baseUrl as string);
-          }
-        } else if (appId === "hermes") {
-          if (parsedConfig.base_url) {
-            addUrl(parsedConfig.base_url as string);
           }
         }
 
@@ -500,11 +443,6 @@ export function AddProviderDialog({
             custom_endpoints: customEndpoints,
           };
         }
-      }
-
-      // OpenClaw: pass suggestedDefaults for model registration
-      if (appId === "openclaw" && values.suggestedDefaults) {
-        providerData.suggestedDefaults = values.suggestedDefaults;
       }
 
       const editorBase =
@@ -623,11 +561,7 @@ export function AddProviderDialog({
       onClose={handlePanelClose}
       footer={footer}
       contentClassName={
-        step === "pick"
-          ? "flex h-full flex-col space-y-0 p-0"
-          : appHas(appId, "piFamily")
-            ? "pb-0 pt-4"
-            : "pt-4"
+        step === "pick" ? "flex h-full flex-col space-y-0 p-0" : "pt-4"
       }
     >
       <PresetStepContext.Provider value={stepState}>

@@ -41,9 +41,9 @@ base_url = "${CODEX_BASE_URL}"`,
   });
 
   it("injects Command Code into other apps too", () => {
-    const provider = injectCodingPlanUsageScript("opencode", {
+    const provider = injectCodingPlanUsageScript("claude-desktop", {
       settingsConfig: {
-        options: { baseURL: CODEX_BASE_URL },
+        env: { ANTHROPIC_BASE_URL: CLAUDE_BASE_URL },
       },
     }) as { meta?: { usage_script?: { codingPlanProvider?: string } } };
 

@@ -12,7 +12,6 @@ import {
   invalidateAgyLoginCaches,
   invalidateAgyQuotaCaches,
   invalidateManagedAuthQuotaCaches,
-  subscriptionKeys,
   syncAgyLoginOnWindowFocus,
 } from "@/lib/query/subscription";
 import { subscribeWindowFocus } from "@/lib/windowActivity";
@@ -82,23 +81,13 @@ export function useManagedAuth(
     ...(authProvider === "agy_oauth"
       ? { refetchOnWindowFocus: agyAuthStatusQuery.refetchOnWindowFocus }
       : {}),
-    // A rejected xAI refresh token is persisted as `requires_reauth` by the
-    // proxy hot path. Periodically refresh local status so an already-open Auth
-    // Center stops showing the account as logged in without requiring a reload.
-    // WorkBuddy auto-absorbs the desktop app's current sign-in on every status
-    // read, so poll while the Auth Center is open to surface a freshly logged-in
-    // account (and refresh its snapshot) without a manual "import" click.
-    // CodeBuddy 与 Antigravity 的当前账号可能在终端/外部被换掉，定期本地刷新状态（不发网络请求）。
+    // Antigravity 的当前账号可能在终端/外部被换掉，定期本地刷新状态（不发网络请求）。
     refetchInterval:
       pollingState === "polling"
         ? false
-        : authProvider === "xai_oauth" ||
-            authProvider === "codebuddy_oauth" ||
-            authProvider === "agy_oauth"
+        : authProvider === "agy_oauth"
           ? 15_000
-          : authProvider === "workbuddy_account"
-            ? 5_000
-            : false,
+          : false,
   });
 
   const stopPolling = useCallback(() => {
@@ -114,12 +103,11 @@ export function useManagedAuth(
 
   const cancelBackendFlow = useCallback(
     async (deviceCode: string | null): Promise<boolean> => {
-      // Codex（设备码）、Antigravity（本机回调服务）、CodeBuddy（等凭据文件变化）和 Claude
-      // 官方账号（后台的 claude 进程）在后端记着这次登录，要通知取消
+      // Codex（设备码）、Antigravity（本机回调服务）和 Claude 官方账号（后台的 claude 进程）
+      // 在后端记着这次登录，要通知取消
       if (
         (authProvider !== "codex_oauth" &&
           authProvider !== "agy_oauth" &&
-          authProvider !== "codebuddy_oauth" &&
           authProvider !== "claude_official") ||
         !deviceCode
       )
@@ -357,13 +345,6 @@ export function useManagedAuth(
           queryKey: ["providers", "codex"],
         });
       }
-      // 移除/登出的 xAI 账号若正是 Grok CLI 当前登录的号，后端会把 CLI 登录让出来：
-      // 没绑号的 Grok 官方卡查的就是 CLI 当前登录，要重查
-      if (authProvider === "xai_oauth") {
-        await queryClient.invalidateQueries({
-          queryKey: subscriptionKeys.quota("grokbuild"),
-        });
-      }
       await invalidateManagedAuthQuotaCaches(queryClient, authProvider, {
         allAccounts: true,
       });
@@ -403,13 +384,6 @@ export function useManagedAuth(
       if (authProvider === "codex_oauth") {
         await queryClient.invalidateQueries({
           queryKey: ["providers", "codex"],
-        });
-      }
-      // 移除/登出的 xAI 账号若正是 Grok CLI 当前登录的号，后端会把 CLI 登录让出来：
-      // 没绑号的 Grok 官方卡查的就是 CLI 当前登录，要重查
-      if (authProvider === "xai_oauth") {
-        await queryClient.invalidateQueries({
-          queryKey: subscriptionKeys.quota("grokbuild"),
         });
       }
       await invalidateManagedAuthQuotaCaches(queryClient, authProvider, {

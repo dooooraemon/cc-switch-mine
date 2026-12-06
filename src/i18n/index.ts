@@ -1,8 +1,7 @@
 import i18n, { type BackendModule, type ResourceKey } from "i18next";
 import { initReactI18next } from "react-i18next";
 import {
-  isLanguage,
-  languageFromLocale,
+  DEFAULT_LANGUAGE,
   syncDocumentLanguage,
   type Language,
 } from "./languages";
@@ -11,14 +10,7 @@ const LOCALE_LOADERS: Record<
   Language,
   () => Promise<{ default: ResourceKey }>
 > = {
-  de: () => import("./locales/de.json"),
-  en: () => import("./locales/en.json"),
-  ja: () => import("./locales/ja.json"),
-  ko: () => import("./locales/ko.json"),
-  ru: () => import("./locales/ru.json"),
-  tr: () => import("./locales/tr.json"),
   zh: () => import("./locales/zh.json"),
-  "zh-TW": () => import("./locales/zh-TW.json"),
 };
 
 const inFlightLoads = new Map<Language, Promise<ResourceKey>>();
@@ -53,50 +45,25 @@ const localeBackend: BackendModule = {
   type: "backend",
   init() {},
   read(language, _namespace, callback) {
-    if (!isLanguage(language)) {
+    if (language !== DEFAULT_LANGUAGE) {
       callback(null, {});
       return;
     }
-    loadLocaleResource(language)
+    loadLocaleResource(DEFAULT_LANGUAGE)
       .then((resource) => callback(null, resource))
       .catch((error) => callback(error as Error, null));
   },
 };
 
-const getInitialLanguage = (): Language => {
-  if (typeof window !== "undefined") {
-    try {
-      const stored = window.localStorage.getItem("language");
-      if (isLanguage(stored)) {
-        return stored;
-      }
-    } catch (error) {
-      console.warn("[i18n] Failed to read stored language preference", error);
-    }
-  }
-
-  const navigatorLang =
-    typeof navigator !== "undefined"
-      ? (navigator.language?.toLowerCase() ??
-        navigator.languages?.[0]?.toLowerCase())
-      : undefined;
-
-  return languageFromLocale(navigatorLang ?? "");
-};
-
-const initialLanguage = getInitialLanguage();
-
-// 页面 `<html lang>` 跟随界面语言：启动时的语言校正、设置页切换、托盘用量页
-// 跟随都经 languageChanged，挂在这一处即可（#10097）。
-syncDocumentLanguage(initialLanguage);
+syncDocumentLanguage(DEFAULT_LANGUAGE);
 i18n.on("languageChanged", syncDocumentLanguage);
 
 export const i18nReady: Promise<void> = i18n
   .use(localeBackend)
   .use(initReactI18next)
   .init({
-    lng: initialLanguage, // 根据本地存储或系统语言按需加载初始语言
-    fallbackLng: "en", // 如果缺少翻译则退回英文
+    lng: DEFAULT_LANGUAGE,
+    fallbackLng: DEFAULT_LANGUAGE,
     load: "currentOnly",
     partialBundledLanguages: true,
 
@@ -112,33 +79,24 @@ export const i18nReady: Promise<void> = i18n
     debug: false,
   })
   .then(async () => {
-    await ensureLocaleLoaded(initialLanguage);
-    if (initialLanguage !== "en") {
-      await ensureLocaleLoaded("en");
-    }
+    await ensureLocaleLoaded(DEFAULT_LANGUAGE);
   });
 
 /**
- * 用后端 settings.json 里保存的语言校正界面语言。
- *
- * 首屏语言取自 localStorage（同步可读），但它只是缓存：开发版与正式版的
- * WebView 来源不同、WebView 数据被清空时都会读不到或读到旧值，界面就落到
- * 系统语言。启动后拿到后端设置再对一次，不一致时切换并回写缓存。
+ * 界面已固定为简体中文 `zh`：确保中文资源已加载并同步本地语言标记。
  */
 export const syncLanguageFromSettings = async (
-  language?: string | null,
+  _language?: string | null,
 ): Promise<void> => {
-  if (!isLanguage(language)) return;
-
   await i18nReady;
-  await ensureLocaleLoaded(language);
-  if (i18n.language !== language) {
-    await i18n.changeLanguage(language);
+  await ensureLocaleLoaded(DEFAULT_LANGUAGE);
+  if (i18n.language !== DEFAULT_LANGUAGE) {
+    await i18n.changeLanguage(DEFAULT_LANGUAGE);
   }
 
   try {
-    if (window.localStorage.getItem("language") !== language) {
-      window.localStorage.setItem("language", language);
+    if (window.localStorage.getItem("language") !== DEFAULT_LANGUAGE) {
+      window.localStorage.setItem("language", DEFAULT_LANGUAGE);
     }
   } catch (error) {
     console.warn("[i18n] Failed to persist language preference", error);

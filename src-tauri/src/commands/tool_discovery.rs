@@ -17,22 +17,6 @@ fn push_env_single_dir(
     }
 }
 
-fn extend_from_path_list(
-    paths: &mut IndexSet<std::path::PathBuf>,
-    value: Option<std::ffi::OsString>,
-    suffix: Option<&str>,
-) {
-    if let Some(raw) = value {
-        for p in std::env::split_paths(&raw) {
-            let dir = match suffix {
-                Some(s) => p.join(s),
-                None => p,
-            };
-            push_unique_path(paths, dir);
-        }
-    }
-}
-
 fn extend_from_cli_path_env(
     paths: &mut IndexSet<std::path::PathBuf>,
     value: Option<std::ffi::OsString>,
@@ -141,74 +125,6 @@ fn extend_windows_cli_manager_search_paths(paths: &mut IndexSet<std::path::PathB
     push_unique_path(paths, program_data.join("scoop").join("shims"));
 }
 
-/// OpenCode install.sh 路径优先级（见 https://github.com/anomalyco/opencode README）:
-///   $OPENCODE_INSTALL_DIR > $XDG_BIN_DIR > $HOME/bin > $HOME/.opencode/bin
-/// 额外扫描 Bun 默认全局安装路径（~/.bun/bin）
-/// 和 Go 安装路径（~/go/bin、$GOPATH/*/bin）。
-fn opencode_extra_search_paths(
-    home: &Path,
-    opencode_install_dir: Option<std::ffi::OsString>,
-    xdg_bin_dir: Option<std::ffi::OsString>,
-    gopath: Option<std::ffi::OsString>,
-) -> Vec<std::path::PathBuf> {
-    let mut paths = IndexSet::new();
-
-    push_env_single_dir(&mut paths, opencode_install_dir);
-    push_env_single_dir(&mut paths, xdg_bin_dir);
-
-    if !home.as_os_str().is_empty() {
-        push_unique_path(&mut paths, home.join("bin"));
-        push_unique_path(&mut paths, home.join(".opencode").join("bin"));
-        push_unique_path(&mut paths, home.join(".bun").join("bin"));
-        push_unique_path(&mut paths, home.join("go").join("bin"));
-    }
-
-    extend_from_path_list(&mut paths, gopath, Some("bin"));
-
-    paths.into_iter().collect()
-}
-
-/// Grok's official installer writes the launcher to `$GROK_BIN_DIR` or, by
-/// default, `~/.grok/bin`. Keep these ahead of generic npm/Node locations so
-/// version probing and anchored updates can see the native distribution even
-/// when the GUI process inherited a stale PATH.
-fn grok_extra_search_paths(
-    home: &Path,
-    grok_bin_dir: Option<std::ffi::OsString>,
-) -> Vec<std::path::PathBuf> {
-    let mut paths = IndexSet::new();
-    push_env_single_dir(&mut paths, grok_bin_dir);
-    if !home.as_os_str().is_empty() {
-        push_unique_path(&mut paths, home.join(".grok").join("bin"));
-    }
-    paths.into_iter().collect()
-}
-
-/// MiniMax Code 官方 installer 的入口：POSIX 在 `<root>/bin/mcode`，Windows 的
-/// `mcode.cmd` / `mcode.ps1` 直接放在 `<root>` 下（不在 `bin`）。root 默认
-/// `~/.minimax-code`，可由 `MCODE_INSTALL_DIR` 改。installer 只改 shell rc / 用户 PATH，
-/// GUI 进程继承的旧 PATH 看不到，所以同 Grok 一样显式排在通用 npm/Node 目录前面。
-fn mcode_extra_search_paths(
-    home: &Path,
-    mcode_install_dir: Option<std::ffi::OsString>,
-) -> Vec<std::path::PathBuf> {
-    let launcher_dir = |root: std::path::PathBuf| {
-        if cfg!(target_os = "windows") {
-            root
-        } else {
-            root.join("bin")
-        }
-    };
-    let mut paths = IndexSet::new();
-    if let Some(root) = mcode_install_dir.filter(|value| !value.is_empty()) {
-        push_unique_path(&mut paths, launcher_dir(std::path::PathBuf::from(root)));
-    }
-    if !home.as_os_str().is_empty() {
-        push_unique_path(&mut paths, launcher_dir(home.join(".minimax-code")));
-    }
-    paths.into_iter().collect()
-}
-
 /// PATHEXT 里 `.CMD` 是否排在 `.EXE` 之前。未设置或两者都不在时按 Windows 默认
 /// （`.EXE` 在前）处理。
 #[cfg(any(target_os = "windows", test))]
@@ -247,7 +163,7 @@ fn pathext_shadowing_sibling(path: &Path, pathext: Option<&str>) -> Option<std::
 
 /// `path` 是否被同目录的 PATHEXT 兄弟遮住。调用方只对已知是同一处安装多出来的入口用它
 /// （Hermes 的 bin 目录里 `hermes.cmd` 与 `hermes.exe` 并存，#8839 / #9931）。
-#[cfg(any(target_os = "windows", test))]
+#[cfg(test)]
 fn shadowed_by_pathext_sibling(path: &Path, pathext: Option<&str>) -> bool {
     pathext_shadowing_sibling(path, pathext).is_some()
 }
@@ -450,100 +366,12 @@ fn expand_env_chars_with_lookup(
 /// 构建某工具的候选搜索目录（原生安装优先，PATH 兜底）。
 /// 单探兜底 (`scan_cli_version`) 与全量枚举 (`enumerate_tool_installations`) 共用，
 /// 确保两条路径看到的是同一组安装位置。
-/// 在终端里启动 CLI 时用的可执行文件：按工具搜索路径找，跳过版本管理器的 shim 目录
-/// （mise/asdf/scoop 的 shim 可能已失效，例如 `mise ERROR codebuddy is not a valid shim`），
-/// 找不到真实安装时再退回 shim。都没有就返回 `None`，由调用方用裸命令名兜底。
-pub(crate) fn locate_cli_for_terminal(tool: &str) -> Option<std::path::PathBuf> {
-    let mut shim = None;
-    for dir in build_tool_search_paths(tool) {
-        let in_shims = dir.file_name().is_some_and(|name| name == "shims");
-        for candidate in tool_executable_candidates(tool, &dir) {
-            if !is_launchable_file(&candidate) {
-                continue;
-            }
-            if !in_shims {
-                return Some(candidate);
-            }
-            shim.get_or_insert(candidate);
-        }
-    }
-    shim
-}
-
-#[cfg(unix)]
-fn is_launchable_file(path: &Path) -> bool {
-    use std::os::unix::fs::PermissionsExt;
-
-    path.metadata()
-        .map(|metadata| metadata.is_file() && metadata.permissions().mode() & 0o111 != 0)
-        .unwrap_or(false)
-}
-
-#[cfg(not(unix))]
-fn is_launchable_file(path: &Path) -> bool {
-    path.is_file()
-}
-
 pub(super) fn build_tool_search_paths(tool: &str) -> Vec<std::path::PathBuf> {
     let home = crate::config::get_home_dir();
 
     // 常见的安装路径（原生安装优先）
     // Preserve search priority without scanning all previous paths for every insertion.
     let mut search_paths = IndexSet::new();
-    if tool == "kimi" {
-        let install_dir = std::env::var_os("KIMI_INSTALL_DIR")
-            .filter(|value| !value.is_empty())
-            .map(PathBuf::from)
-            .unwrap_or_else(|| home.join(".kimi-code"));
-        push_unique_path(&mut search_paths, install_dir.join("bin"));
-    }
-    if tool == "grok" {
-        let extra_paths = grok_extra_search_paths(&home, std::env::var_os("GROK_BIN_DIR"));
-        for path in extra_paths {
-            push_unique_path(&mut search_paths, path);
-        }
-    }
-    if tool == "mcode" {
-        let extra_paths = mcode_extra_search_paths(&home, std::env::var_os("MCODE_INSTALL_DIR"));
-        for path in extra_paths {
-            push_unique_path(&mut search_paths, path);
-        }
-    }
-    if matches!(tool, "qoder" | "qodercn") {
-        // 官方 installer 把 CLI 放在各版本数据目录的 bin 下，GUI 进程的 PATH 里通常没有
-        let edition = if tool == "qodercn" {
-            crate::qoder_config::QoderEdition::Cn
-        } else {
-            crate::qoder_config::QoderEdition::Global
-        };
-        push_unique_path(
-            &mut search_paths,
-            crate::qoder_config::data_dir(edition).join("bin"),
-        );
-    }
-    if tool == "omp" {
-        // A Bun global install (`bun install -g @oh-my-pi/pi-coding-agent`) puts
-        // the launcher in Bun's global bin, which is not on the PATH a GUI process
-        // inherits — same reason OpenCode scans it. The official installer's
-        // prebuilt binary (`~/.local/bin`) and Homebrew are covered below.
-        if !home.as_os_str().is_empty() {
-            push_unique_path(&mut search_paths, home.join(".bun").join("bin"));
-        }
-    }
-    if tool == "pi" {
-        if let Some(agent_dir) = std::env::var_os("PI_CODING_AGENT_DIR")
-            .filter(|value| !value.is_empty())
-            .map(PathBuf::from)
-        {
-            push_unique_path(&mut search_paths, agent_dir.join("bin"));
-        }
-        if !home.as_os_str().is_empty() {
-            push_unique_path(
-                &mut search_paths,
-                home.join(".pi").join("agent").join("bin"),
-            );
-        }
-    }
     if !home.as_os_str().is_empty() {
         push_unique_path(&mut search_paths, home.join(".local/bin"));
         push_unique_path(&mut search_paths, home.join(".npm-global/bin"));
@@ -576,19 +404,6 @@ pub(super) fn build_tool_search_paths(tool: &str) -> Vec<std::path::PathBuf> {
             &mut search_paths,
             std::path::PathBuf::from("/usr/local/bin"),
         );
-        if tool == "hermes" {
-            let python_base = home.join("Library").join("Python");
-            if python_base.exists() {
-                if let Ok(entries) = std::fs::read_dir(&python_base) {
-                    for entry in entries.flatten() {
-                        let bin_path = entry.path().join("bin");
-                        if bin_path.exists() {
-                            push_unique_path(&mut search_paths, bin_path);
-                        }
-                    }
-                }
-            }
-        }
     }
 
     #[cfg(target_os = "linux")]
@@ -654,34 +469,6 @@ pub(super) fn build_tool_search_paths(tool: &str) -> Vec<std::path::PathBuf> {
         }
         if let Some(appdata) = dirs::data_dir() {
             push_unique_path(&mut search_paths, appdata.join("npm"));
-            if tool == "hermes" {
-                let python_base = appdata.join("Python");
-                if python_base.exists() {
-                    if let Ok(entries) = std::fs::read_dir(&python_base) {
-                        for entry in entries.flatten() {
-                            let scripts_path = entry.path().join("Scripts");
-                            if scripts_path.exists() {
-                                push_unique_path(&mut search_paths, scripts_path);
-                            }
-                        }
-                    }
-                }
-            }
-        }
-        if tool == "hermes" {
-            if let Some(local_data) = dirs::data_local_dir() {
-                let programs_python = local_data.join("Programs").join("Python");
-                if programs_python.exists() {
-                    if let Ok(entries) = std::fs::read_dir(&programs_python) {
-                        for entry in entries.flatten() {
-                            let scripts_path = entry.path().join("Scripts");
-                            if scripts_path.exists() {
-                                push_unique_path(&mut search_paths, scripts_path);
-                            }
-                        }
-                    }
-                }
-            }
         }
         push_unique_path(
             &mut search_paths,
@@ -714,19 +501,6 @@ pub(super) fn build_tool_search_paths(tool: &str) -> Vec<std::path::PathBuf> {
         }
     }
 
-    if tool == "opencode" {
-        let extra_paths = opencode_extra_search_paths(
-            &home,
-            std::env::var_os("OPENCODE_INSTALL_DIR"),
-            std::env::var_os("XDG_BIN_DIR"),
-            std::env::var_os("GOPATH"),
-        );
-
-        for path in extra_paths {
-            push_unique_path(&mut search_paths, path);
-        }
-    }
-
     let path_env = effective_path_os();
     extend_from_cli_path_env(&mut search_paths, path_env);
     search_paths.into_iter().collect()
@@ -749,22 +523,6 @@ fn windows_runnable_sibling_for_extensionless_tool(path: &Path) -> Option<std::p
         .iter()
         .map(|ext| path.with_extension(ext))
         .find(|candidate| candidate.is_file())
-}
-
-/// Pi ships via npm and its managed installer (both using `.cmd`/script launchers on Windows),
-/// while PyPI has an unrelated Python 2 package also named `pi` whose console script lands in
-/// a Python `Scripts` dir as `pi.exe`. That file is never the Pi coding agent: probing it
-/// reports a Python traceback as "installed but broken", and uninstall would target it (#9267).
-/// Only pip's own layout is matched (`<tool>.exe` directly inside a `Scripts` dir); npm writes
-/// `.cmd` shims, so a custom npm prefix under some `Scripts` folder is left alone.
-#[cfg(any(target_os = "windows", test))]
-fn is_foreign_pip_launcher(tool: &str, path: &Path) -> bool {
-    tool == "pi"
-        && path
-            .to_string_lossy()
-            .replace('\\', "/")
-            .to_ascii_lowercase()
-            .ends_with(&format!("/scripts/{tool}.exe"))
 }
 
 /// VS Code's `bin\copilot-shim\copilot.exe` is a placeholder that only prints
@@ -790,38 +548,10 @@ fn is_vscode_copilot_shim_launcher(tool: &str, path: &Path) -> bool {
             || std::fs::canonicalize(path).is_ok_and(|real| is_vscode_copilot_shim(tool, &real)))
 }
 
-/// OpenCode Desktop has shipped both root-level and Electron `resources/` CLI sidecars.
-/// Some Electron releases omitted the sidecar; `resources/app.asar` still identifies the
-/// Desktop bundle, so skip its GUI instead of probing `opencode.exe` with `--version`.
-/// A standalone OpenCode CLI install remains valid when no Desktop marker is present.
-/// Also skips launchers that only share the tool's name (`is_foreign_pip_launcher`).
 #[cfg(target_os = "windows")]
 fn windows_preferred_tool_executable(tool: &str, path: &Path) -> Option<std::path::PathBuf> {
-    if is_foreign_pip_launcher(tool, path) || is_vscode_copilot_shim(tool, path) {
+    if is_vscode_copilot_shim(tool, path) {
         return None;
-    }
-    if tool == "opencode"
-        && path
-            .file_name()
-            .and_then(|name| name.to_str())
-            .is_some_and(|name| name.eq_ignore_ascii_case("opencode.exe"))
-    {
-        if let Some(parent) = path.parent() {
-            let sidecar = parent.join("opencode-cli.exe");
-            if sidecar.is_file() {
-                return Some(sidecar);
-            }
-
-            let resources = parent.join("resources");
-            let bundled_sidecar = resources.join("opencode-cli.exe");
-            if bundled_sidecar.is_file() {
-                return Some(bundled_sidecar);
-            }
-
-            if resources.join("app.asar").is_file() {
-                return None;
-            }
-        }
     }
 
     Some(
@@ -1128,36 +858,8 @@ fn infer_install_source_for_install(launcher: &Path, real: &Path) -> &'static st
     }
 }
 
-/// OpenCode Desktop 自带的命令行（`opencode-cli.exe`，在 GUI 的 `opencode.exe` 同目录或其
-/// `resources/` 下）由 Desktop 应用自己更新；不和 GUI 在一起的 `opencode-cli.exe` 不算。
-fn is_opencode_desktop_sidecar(path: &Path) -> bool {
-    if !path.file_name().is_some_and(|name| {
-        name.to_string_lossy()
-            .eq_ignore_ascii_case("opencode-cli.exe")
-    }) {
-        return false;
-    }
-    let Some(parent) = path.parent() else {
-        return false;
-    };
-    if parent.join("opencode.exe").is_file() {
-        return true;
-    }
-    parent
-        .file_name()
-        .is_some_and(|name| name.to_string_lossy().eq_ignore_ascii_case("resources"))
-        && parent
-            .parent()
-            .is_some_and(|root| root.join("opencode.exe").is_file())
-}
-
-/// 安装来源，在 [`infer_install_source_for_install`] 之上认出 OpenCode Desktop 自带的命令行。
-fn infer_install_source_for_tool(tool: &str, launcher: &Path, real: &Path) -> &'static str {
-    if tool == "opencode" && is_opencode_desktop_sidecar(launcher) {
-        "desktop"
-    } else {
-        infer_install_source_for_install(launcher, real)
-    }
+fn infer_install_source_for_tool(_tool: &str, launcher: &Path, real: &Path) -> &'static str {
+    infer_install_source_for_install(launcher, real)
 }
 
 /// 从 shell 输出里挑出第一个绝对路径行（trim 后以 `/` 开头），跳过交互式登录 shell
@@ -1538,20 +1240,11 @@ pub(super) fn locate_tool_installations(
 
     let mut seen: std::collections::HashSet<std::path::PathBuf> = std::collections::HashSet::new();
     let mut installs: Vec<LocatedInstall> = Vec::new();
-    #[cfg(target_os = "windows")]
-    let pathext = std::env::var("PATHEXT").ok();
 
     for dir in &search_paths {
         for tool_path in tool_executable_candidates(tool, dir) {
             // 与 scan_cli_version 一致，只认文件，同名目录不算一处安装
             if !tool_path.is_file() {
-                continue;
-            }
-            // Hermes 发布启动器时换成 .exe 不会删掉旧的 .cmd，两者同在它自己的 bin 目录，
-            // 只算命令行实际命中的那个（#8839）。其他工具同目录并存可能是两处真实安装
-            // （如 npm prefix 与原生安装同目录），保持分开列出。
-            #[cfg(target_os = "windows")]
-            if tool == "hermes" && shadowed_by_pathext_sibling(&tool_path, pathext.as_deref()) {
                 continue;
             }
             // canonicalize 解析软链后去重：/opt/homebrew/bin/x → Cellar/...、nvm shim 等

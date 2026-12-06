@@ -171,7 +171,7 @@ describe("CI backend scope", () => {
     "src-tauri/src/lib.rs",
     "src-tauri/src/claude_desktop_config.rs",
     "src-tauri/src/services/dsh_account.rs",
-    "src-tauri/tests/integration/profile_roundtrip.rs",
+    "src-tauri/tests/integration/provider_service.rs",
     "src-tauri/.config/nextest.toml",
     "src-tauri/Cargo.toml",
     "src-tauri/Cargo.lock",

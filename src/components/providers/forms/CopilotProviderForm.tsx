@@ -51,7 +51,6 @@ import {
   type CopilotModel,
   type CopilotProviderNode,
 } from "@/config/copilotProviderPresets";
-import { piPresetModelSources } from "@/config/presetModelMetadata";
 import {
   findRequestHeaderValue,
   normalizeRequestHeaders,
@@ -484,10 +483,10 @@ export function CopilotProviderForm({
       });
   }, [baseUrl, credential, headersKey, providerType, t]);
 
-  // 选中的模型按 Pi 预设和 models.dev 补上下文 / 输出上限（只补没填的）
+  // 选中的模型按 models.dev 补上下文 / 输出上限（只补没填的）
   const fillModelMetadata = useModelMetadataFill({
     baseUrl,
-    presets: piPresetModelSources,
+    presets: () => [],
     prefetch: fetchedModels.length > 0,
   });
   const fillModelMetadataFor = (modelId: string, silent?: boolean) =>
@@ -718,7 +717,7 @@ export function CopilotProviderForm({
             onApply={handleApplyFetchedModels}
             onFetch={handleFetchModels}
             isFetching={isFetchingModels}
-            metadataSource={{ baseUrl, presets: piPresetModelSources }}
+            metadataSource={{ baseUrl }}
           />
           <Button
             type="button"

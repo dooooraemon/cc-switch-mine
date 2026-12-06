@@ -29,24 +29,11 @@ afterEach(() => {
 });
 
 describe("useSettingsForm Hook", () => {
-  it("ignores an unsupported cached language sharing the Chinese prefix", () => {
+  it("always defaults persisted language to zh", () => {
     useSettingsQueryMock.mockReturnValue({ data: null, isLoading: false });
-    window.localStorage.setItem("language", "zha");
-    (i18n as any).language = "en";
+    window.localStorage.setItem("language", "en");
     const { result } = renderHook(() => useSettingsForm());
-    expect(result.current.readPersistedLanguage()).toBe("en");
-  });
-
-  it.each([
-    ["zh-TW-u-nu-hanidec", "zh-TW"],
-    ["zh-Hant-TW", "zh-TW"],
-    ["zh-hantx", "zh"],
-    ["zh-hkx", "zh"],
-  ])("normalizes the Chinese tag %s to %s", (language, expected) => {
-    useSettingsQueryMock.mockReturnValue({ data: null, isLoading: false });
-    window.localStorage.setItem("language", language);
-    const { result } = renderHook(() => useSettingsForm());
-    expect(result.current.readPersistedLanguage()).toBe(expected);
+    expect(result.current.readPersistedLanguage()).toBe("zh");
   });
 
   it("renders normalized cached settings on the first commit", () => {
@@ -78,11 +65,10 @@ describe("useSettingsForm Hook", () => {
         enableClaudePluginIntegration: false,
         claudeConfigDir: "/Users/demo",
         codexConfigDir: undefined,
-        language: "en",
+        language: "zh",
       }),
-      "en",
+      "zh",
     );
-    expect(changeLanguageSpy).toHaveBeenCalledWith("en");
   });
 
   it("waits for the query when the settings cache is empty", () => {
@@ -92,94 +78,28 @@ describe("useSettingsForm Hook", () => {
     expect(result.current.settings).toBeNull();
 
     useSettingsQueryMock.mockReturnValue({
-      data: { showInTray: false, language: "en" },
+      data: { showInTray: false, language: "zh" },
       isLoading: false,
     });
     rerender();
     expect(result.current.isLoading).toBe(false);
     expect(result.current.settings).toMatchObject({
       showInTray: false,
-      language: "en",
+      language: "zh",
     });
   });
 
-  it.each(["tr", "ko", "ru", "de"])(
-    "preserves %s from server settings",
-    async (language) => {
-      useSettingsQueryMock.mockReturnValue({
-        data: { language },
-        isLoading: false,
-      });
-      const { result } = renderHook(() => useSettingsForm());
-      await waitFor(() =>
-        expect(result.current.settings?.language).toBe(language),
-      );
-      expect(result.current.initialLanguage).toBe(language);
-      expect(changeLanguageSpy).toHaveBeenCalledWith(language);
-    },
-  );
-
-  it("should support japanese language preference from server data", async () => {
+  it("normalizes non-zh server language settings to zh", async () => {
     useSettingsQueryMock.mockReturnValue({
-      data: {
-        showInTray: true,
-        minimizeToTrayOnClose: true,
-        enableClaudePluginIntegration: false,
-        claudeConfigDir: "/Users/demo",
-        codexConfigDir: null,
-        language: "ja",
-      },
+      data: { language: "ja" },
       isLoading: false,
     });
-
     const { result } = renderHook(() => useSettingsForm());
-
-    await waitFor(() => {
-      expect(result.current.settings?.language).toBe("ja");
-    });
-
-    expect(result.current.initialLanguage).toBe("ja");
-    expect(changeLanguageSpy).toHaveBeenCalledWith("ja");
+    await waitFor(() => expect(result.current.settings?.language).toBe("zh"));
+    expect(result.current.initialLanguage).toBe("zh");
   });
 
-  it("should support traditional chinese language preference aliases", async () => {
-    useSettingsQueryMock.mockReturnValue({
-      data: {
-        showInTray: true,
-        minimizeToTrayOnClose: true,
-        enableClaudePluginIntegration: false,
-        claudeConfigDir: "/Users/demo",
-        codexConfigDir: null,
-        language: "zh-Hant",
-      },
-      isLoading: false,
-    });
-
-    const { result } = renderHook(() => useSettingsForm());
-
-    await waitFor(() => {
-      expect(result.current.settings?.language).toBe("zh-TW");
-    });
-
-    expect(result.current.initialLanguage).toBe("zh-TW");
-    expect(changeLanguageSpy).toHaveBeenCalledWith("zh-TW");
-  });
-
-  it("should prioritize reading language from local storage in readPersistedLanguage", () => {
-    useSettingsQueryMock.mockReturnValue({
-      data: null,
-      isLoading: false,
-    });
-    window.localStorage.setItem("language", "en");
-
-    const { result } = renderHook(() => useSettingsForm());
-
-    const lang = result.current.readPersistedLanguage();
-    expect(lang).toBe("en");
-    expect(changeLanguageSpy).not.toHaveBeenCalled();
-  });
-
-  it("should update fields and sync language when language changes in updateSettings", () => {
+  it("updates fields in updateSettings", () => {
     useSettingsQueryMock.mockReturnValue({
       data: null,
       isLoading: false,
@@ -193,16 +113,14 @@ describe("useSettingsForm Hook", () => {
 
     expect(result.current.settings?.showInTray).toBe(false);
 
-    changeLanguageSpy.mockClear();
     act(() => {
-      result.current.updateSettings({ language: "en" });
+      result.current.updateSettings({ language: "zh" });
     });
 
-    expect(result.current.settings?.language).toBe("en");
-    expect(changeLanguageSpy).toHaveBeenCalledWith("en");
+    expect(result.current.settings?.language).toBe("zh");
   });
 
-  it("should reset with server data and restore initial language in resetSettings", async () => {
+  it("should reset with server data and keep zh in resetSettings", async () => {
     useSettingsQueryMock.mockReturnValue({
       data: {
         showInTray: true,
@@ -210,7 +128,7 @@ describe("useSettingsForm Hook", () => {
         enableClaudePluginIntegration: false,
         claudeConfigDir: "/origin",
         codexConfigDir: null,
-        language: "en",
+        language: "zh",
       },
       isLoading: false,
     });
@@ -222,7 +140,6 @@ describe("useSettingsForm Hook", () => {
     });
 
     changeLanguageSpy.mockClear();
-    (i18n as any).language = "zh";
 
     act(() => {
       result.current.resetSettings({
@@ -231,7 +148,7 @@ describe("useSettingsForm Hook", () => {
         enableClaudePluginIntegration: true,
         claudeConfigDir: "  /reset  ",
         codexConfigDir: "   ",
-        piConfigDir: "  /pi-reset  ",
+        agyConfigDir: "  /agy-reset  ",
         language: "zh",
       });
     });
@@ -242,10 +159,9 @@ describe("useSettingsForm Hook", () => {
     expect(settings.enableClaudePluginIntegration).toBe(true);
     expect(settings.claudeConfigDir).toBe("/reset");
     expect(settings.codexConfigDir).toBeUndefined();
-    expect(settings.piConfigDir).toBe("/pi-reset");
+    expect(settings.agyConfigDir).toBe("/agy-reset");
     expect(settings.language).toBe("zh");
-    expect(result.current.initialLanguage).toBe("en");
-    expect(changeLanguageSpy).toHaveBeenCalledWith("en");
+    expect(result.current.initialLanguage).toBe("zh");
   });
 
   it("should not call changeLanguage repeatedly when language is consistent in syncLanguage", async () => {

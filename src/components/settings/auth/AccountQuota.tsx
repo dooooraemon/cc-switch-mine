@@ -21,7 +21,6 @@ import {
   countdownStr,
   formatRelativeTime,
   lineHint,
-  toneForLeft,
   type QuotaDisplay,
   type QuotaLine,
 } from "@/components/quota/quotaRules";
@@ -30,25 +29,14 @@ import {
   quotaRows,
 } from "@/components/SubscriptionQuotaFooter";
 import type { SubscriptionQuota } from "@/types/subscription";
-import type { CodebuddyQuota } from "@/lib/api/auth";
 import { useCopilotQuota } from "@/lib/query/copilot";
 import { copilotQuotaRows } from "@/components/CopilotQuotaFooter";
 import {
   useAgyAccountLastQuota,
   useAgyAccountQuota,
-  useCodebuddyAccountQuota,
   useClaudeAccountQuota,
-  useKimiAccountQuota,
-  useXaiOauthQuotaByAccountId,
 } from "@/lib/query/subscription";
 import { extractErrorMessage } from "@/utils/errorUtils";
-import type { WorkBuddyQuota } from "@/lib/api/auth";
-import {
-  useWorkBuddyAccountQuota,
-  creditExpiryLine,
-  workbuddyCreditsLine,
-  workbuddyExpiryLine,
-} from "@/components/providers/workbuddyQuota";
 
 export interface AccountQuotaRow {
   label: string;
@@ -446,51 +434,6 @@ function subscriptionAccountQuota(
   };
 }
 
-/** xAI 账号的订阅额度（get_xai_oauth_quota(accountId)） */
-export const XaiAccountQuota = subscriptionAccountQuota(
-  useXaiOauthQuotaByAccountId,
-);
-
-/** Kimi 官方账号的剩余额度（kimi_oauth_quota(accountId)，不用先切号） */
-export function KimiAccountQuota({
-  accountId,
-  login,
-}: {
-  accountId: string;
-  login: string;
-}) {
-  const { t, i18n } = useTranslation();
-  const display = useQuotaDisplay();
-  const {
-    data: quota,
-    isFetching: loading,
-    refetch,
-    manualIdle,
-  } = useKimiAccountQuota(accountId, { enabled: true, autoQuery: false });
-  const state = subscriptionQuotaState(
-    t,
-    quota,
-    loading,
-    i18n.language,
-    display,
-  );
-  return (
-    <AccountQuotaColumn
-      login={login}
-      // 没订阅 Kimi Code 的号，额度接口返回空对象：查成功但一档都没有
-      state={
-        !state && quota?.success
-          ? { kind: "note", text: t("kimi.oauth.noSubscription") }
-          : state
-      }
-      queriedAt={quota?.queriedAt ?? null}
-      loading={loading}
-      onRefresh={() => void refetch()}
-      idle={manualIdle}
-    />
-  );
-}
-
 /**
  * Antigravity 账号的剩余额度：只有 agy 当前登着的号能经 `/usage` 实时刷新；
  * 其他号纯本地只读切走前保存的 `last_quota` 快照（不读钥匙串、不起 agy），
@@ -595,282 +538,7 @@ function NonCurrentAgyAccountQuota({
   );
 }
 
-/** 积分数：一万以上用紧凑写法（「12.3万」「12.3K」），放得下数值那一格 */
-function formatCredits(value: number, locale: string): string {
-  try {
-    return new Intl.NumberFormat(
-      locale,
-      value >= 10_000
-        ? { notation: "compact", maximumFractionDigits: 1 }
-        : { maximumFractionDigits: value < 100 ? 2 : 0 },
-    ).format(value);
-  } catch {
-    return String(Math.round(value));
-  }
-}
-
-/** CodebuddyQuota → 额度列状态：一行「套餐名  额度条  剩余积分」，悬停写全总量 / 剩余 / 已用 */
-/** CodeBuddy 额度查询的语言：后端按它给套餐名，只分中文 / 英文 */
-export function codebuddyQuotaLang(language: string | undefined): "zh" | "en" {
-  return language?.toLowerCase().startsWith("zh") ? "zh" : "en";
-}
-
-/**
- * `planInLabel`：额度行标签用套餐名（供应商卡片）。授权中心的账号行第二行已显示套餐，
- * 这里传 false，标签只写「积分 / 企业版」。
- */
-export function codebuddyQuotaState(
-  t: TFunction,
-  quota: CodebuddyQuota | undefined,
-  loading: boolean,
-  locale: string,
-  display: QuotaDisplay = "left",
-  { planInLabel = true }: { planInLabel?: boolean } = {},
-): AccountQuotaState {
-  if (!quota) return loading ? { kind: "loading" } : null;
-  if (
-    quota.credentialStatus === "not_found" ||
-    quota.credentialStatus === "parse_error"
-  ) {
-    return null;
-  }
-  if (!quota.success) {
-    const reason =
-      quota.credentialStatus === "expired"
-        ? t("quota.reason.loginExpired")
-        : quota.credentialStatus === "refresh_pending"
-          ? t("authCenter.codebuddy.quota.refreshPending", {
-              defaultValue: "令牌待 CodeBuddy 续期，切到这个号用一次后再查",
-            })
-          : quota.error || t("subscription.queryFailed");
-    return { kind: "failed", reason };
-  }
-
-  const label =
-    (planInLabel ? quota.planName : null) ||
-    (quota.enterprise
-      ? t("authCenter.codebuddy.quota.enterprise", { defaultValue: "企业版" })
-      : t("authCenter.codebuddy.quota.credits", { defaultValue: "积分" }));
-  const remaining = formatCredits(quota.remaining, locale);
-  const used = formatCredits(quota.used, locale);
-  const total = formatCredits(quota.total, locale);
-
-  if (quota.unlimited) {
-    const caption = t("authCenter.codebuddy.quota.unlimited", {
-      defaultValue: "不限量",
-    });
-    return {
-      kind: "rows",
-      rows: [
-        {
-          label,
-          line: {
-            key: "codebuddy_credits",
-            left: Infinity,
-            tone: "normal",
-            text: caption,
-            caption,
-            value: used,
-            detail: t("authCenter.codebuddy.quota.usedDetail", {
-              defaultValue: "本周期已用 {{used}} 积分",
-              used,
-            }),
-          },
-        },
-      ],
-    };
-  }
-
-  const leftPct =
-    quota.total > 0
-      ? Math.max(0, Math.min(100, (quota.remaining / quota.total) * 100))
-      : 0;
-  const showUsed = display === "used";
-  const value =
-    quota.remaining <= 0 ? t("quota.usedUp") : showUsed ? used : remaining;
-  // 和 WorkBuddy 一样：最早到期的积分另起一行（同一套计费后端）
-  const expiry = creditExpiryLine(
-    t,
-    quota.expiries,
-    locale,
-    "codebuddy_expiry",
-  );
-  return {
-    kind: "rows",
-    rows: [
-      {
-        label,
-        line: {
-          key: "codebuddy_credits",
-          left: leftPct,
-          bar: showUsed ? 100 - leftPct : leftPct,
-          tone: toneForLeft(quota.remaining <= 0 ? 0 : leftPct),
-          text: value,
-          value,
-          detail: t("authCenter.codebuddy.quota.detail", {
-            defaultValue:
-              "积分剩余 {{remaining}} / 共 {{total}}，已用 {{used}}",
-            remaining,
-            total,
-            used,
-          }),
-        },
-      },
-      ...(expiry ? [{ label: t("workbuddy.quota.expiry"), line: expiry }] : []),
-    ],
-  };
-}
-
-/** CodeBuddy 账号的套餐与积分（codebuddy_account_quota(accountId)，不用先切号） */
-export function CodebuddyAccountQuota({
-  accountId,
-  login,
-}: {
-  accountId: string;
-  login: string;
-}) {
-  const { t, i18n } = useTranslation();
-  const display = useQuotaDisplay();
-  const lang = codebuddyQuotaLang(i18n.language);
-  const {
-    data: quota,
-    isFetching: loading,
-    isError,
-    error,
-    refresh,
-    manualIdle,
-  } = useCodebuddyAccountQuota(accountId, lang);
-  const state: AccountQuotaState =
-    !quota && isError
-      ? {
-          kind: "failed",
-          reason: extractErrorMessage(error) || t("subscription.queryFailed"),
-        }
-      : codebuddyQuotaState(t, quota, loading, i18n.language, display, {
-          planInLabel: false,
-        });
-  return (
-    <AccountQuotaColumn
-      login={login}
-      state={state}
-      queriedAt={quota?.queriedAt ?? null}
-      loading={loading}
-      onRefresh={() => void refresh()}
-      idle={manualIdle}
-    />
-  );
-}
-
 /** Claude 官方账号的订阅额度（get_claude_account_quota(accountId)，不用先切号） */
 export const ClaudeAccountQuota = subscriptionAccountQuota(
   useClaudeAccountQuota,
 );
-
-/**
- * WorkBuddyQuota → 额度列状态：一行「套餐名  额度条  剩余积分」，悬停写全剩余 / 总量 / 已用；
- * 显示的是上次结果时悬停说明原因。还没有结果时：当前号且 WorkBuddy 没运行给一句提示，
- * 查询失败写「额度没查到」，其余不显示。
- */
-export function workbuddyQuotaState(
-  t: TFunction,
-  quota: WorkBuddyQuota | undefined,
-  loading: boolean,
-  locale: string,
-  display: QuotaDisplay = "left",
-  planInLabel = true,
-): AccountQuotaState {
-  if (!quota) return loading ? { kind: "loading" } : null;
-  const credits = workbuddyCreditsLine(t, quota, locale, display);
-  if (credits) {
-    const expiry = workbuddyExpiryLine(t, quota, locale);
-    return {
-      kind: "rows",
-      rows: [
-        {
-          label:
-            (planInLabel ? credits.planName : undefined) ??
-            t("workbuddy.quota.credits"),
-          line: credits.line,
-        },
-        ...(expiry
-          ? [{ label: t("workbuddy.quota.expiry"), line: expiry }]
-          : []),
-      ],
-    };
-  }
-  if (quota.unavailable === "not_running" && quota.current) {
-    const caption = t("workbuddy.quota.openToQuery");
-    return {
-      kind: "rows",
-      rows: [
-        {
-          label: t("workbuddy.quota.credits"),
-          line: {
-            key: "workbuddy_not_running",
-            left: Infinity,
-            tone: "muted",
-            text: caption,
-            caption,
-            value: "",
-            detail: t("workbuddy.quota.onlyWhileRunning"),
-          },
-        },
-      ],
-    };
-  }
-  if (quota.unavailable === "failed") {
-    return {
-      kind: "failed",
-      reason: quota.error || t("workbuddy.quota.unavailable"),
-    };
-  }
-  return null;
-}
-
-/** WorkBuddy 账号的套餐与积分（workbuddy_account_quota(accountId)）：只有当前号能经运行中的 WorkBuddy 刷新 */
-export function WorkBuddyAccountQuota({
-  accountId,
-  login,
-  planInLabel = true,
-}: {
-  accountId: string;
-  login: string;
-  /** 额度行标签用套餐名；授权中心把套餐放在账号第二行，这里就只写「积分」 */
-  planInLabel?: boolean;
-}) {
-  const { t, i18n } = useTranslation();
-  const display = useQuotaDisplay();
-  const {
-    data: quota,
-    isFetching: loading,
-    isError,
-    error,
-    refresh,
-    manualIdle,
-  } = useWorkBuddyAccountQuota(accountId);
-  const state: AccountQuotaState =
-    !quota && isError
-      ? {
-          kind: "failed",
-          reason:
-            extractErrorMessage(error) || t("workbuddy.quota.unavailable"),
-        }
-      : workbuddyQuotaState(
-          t,
-          quota,
-          loading,
-          i18n.language,
-          display,
-          planInLabel,
-        );
-  return (
-    <AccountQuotaColumn
-      login={login}
-      state={state}
-      queriedAt={quota?.snapshot?.queriedAt ?? null}
-      loading={loading}
-      onRefresh={() => void refresh()}
-      idle={manualIdle}
-    />
-  );
-}

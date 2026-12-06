@@ -15,10 +15,6 @@ import {
 
 const mocks = vi.hoisted(() => ({
   getToolVersions: vi.fn(),
-  getConfigStatus: vi.fn(async () => ({
-    exists: true,
-    path: "/home/me/.workbuddy",
-  })),
   getAgyDesktopStatus: vi.fn(async () => ({
     supported: true,
     installed: false,
@@ -111,7 +107,7 @@ describe("AppsPage manual install and uninstall commands", () => {
     expect(
       codex().getByText("npm uninstall -g @openai/codex"),
     ).toBeInTheDocument();
-    expect(dialog.queryByText("Hermes")).not.toBeInTheDocument();
+    expect(dialog.queryByText("Antigravity CLI")).not.toBeInTheDocument();
     await user.click(codex().getByRole("button"));
     expect(mocks.copyText).toHaveBeenLastCalledWith(
       "npm uninstall -g @openai/codex",
@@ -160,47 +156,6 @@ describe("AppsPage manual install and uninstall commands", () => {
     ).toBeInTheDocument();
   });
 
-  it.each([["Windows NT 10.0"], ["X11; Linux x86_64"]])(
-    "shows the official Hermes uninstall command for %s",
-    async (userAgent) => {
-      const platform = vi
-        .spyOn(navigator, "userAgent", "get")
-        .mockReturnValue(userAgent);
-      try {
-        const user = userEvent.setup();
-        await renderApps();
-        await user.click(
-          screen.getByRole("button", { name: "appsPage.moreActions" }),
-        );
-        await user.click(
-          await screen.findByRole("menuitem", {
-            name: "settings.manualUninstallCommands",
-          }),
-        );
-        const dialog = within(screen.getByRole("dialog"));
-        await user.click(
-          dialog.getByRole("combobox", {
-            name: "settings.manualUninstallMethod",
-          }),
-        );
-        await user.click(await screen.findByRole("option", { name: "Hermes" }));
-        expect(
-          within(dialog.getByRole("list")).getByText("Hermes"),
-        ).toBeInTheDocument();
-        expect(dialog.queryByText("Codex")).not.toBeInTheDocument();
-        await user.click(
-          dialog.getByRole("button", {
-            name: "settings.copyToolUninstallCommand",
-          }),
-        );
-        expect(mocks.copyText).toHaveBeenCalledWith("hermes uninstall --yes");
-        expect(mocks.runToolLifecycleAction).not.toHaveBeenCalled();
-      } finally {
-        platform.mockRestore();
-      }
-    },
-  );
-
   it("keeps manual commands visible when copying fails", async () => {
     mocks.copyText.mockRejectedValueOnce(new Error("clipboard unavailable"));
     const user = userEvent.setup();
@@ -226,7 +181,7 @@ describe("AppsPage manual install and uninstall commands", () => {
     expect(mocks.runToolLifecycleAction).not.toHaveBeenCalled();
   });
 
-  it("automatically detects Windows and only shows documented pnpm and Bun clients", async () => {
+  it("automatically detects Windows and hides macOS-only Homebrew methods", async () => {
     const platform = vi
       .spyOn(navigator, "userAgent", "get")
       .mockReturnValue("Windows NT 10.0");
@@ -244,58 +199,10 @@ describe("AppsPage manual install and uninstall commands", () => {
       const dialog = within(screen.getByRole("dialog"));
       expect(dialog.getByText("Windows")).toBeInTheDocument();
       expect(dialog.getAllByRole("combobox")).toHaveLength(2);
-      const chooseMethod = async (name: string) => {
-        await user.click(
-          dialog.getByRole("combobox", {
-            name: "settings.manualUninstallMethod",
-          }),
-        );
-        expect(
-          screen.queryByRole("option", { name: "Volta" }),
-        ).not.toBeInTheDocument();
-        await user.click(await screen.findByRole("option", { name }));
-      };
-      await user.click(
-        dialog.getByRole("combobox", {
-          name: "settings.manualUninstallMethod",
-        }),
-      );
-      expect(
-        screen.queryByRole("option", { name: "Homebrew (cask)" }),
-      ).not.toBeInTheDocument();
-      expect(
-        screen.queryByRole("option", { name: "Homebrew (formula)" }),
-      ).not.toBeInTheDocument();
-      await user.click(await screen.findByRole("option", { name: "pnpm" }));
       expect(dialog.getAllByRole("listitem")).toHaveLength(3);
       expect(
-        dialog.getByText("pnpm remove -g opencode-ai"),
+        dialog.getByText("npm uninstall -g @github/copilot"),
       ).toBeInTheDocument();
-      // OpenCode 2 is a separate package.
-      expect(
-        dialog.getByText("pnpm remove -g @opencode/cli"),
-      ).toBeInTheDocument();
-      expect(dialog.getByText("pnpm remove -g openclaw")).toBeInTheDocument();
-      expect(dialog.queryByText("Codex")).not.toBeInTheDocument();
-      await chooseMethod("bun");
-      expect(dialog.getAllByRole("listitem")).toHaveLength(2);
-      expect(dialog.getByText("bun remove -g openclaw")).toBeInTheDocument();
-      expect(
-        dialog.getByText("bun remove -g @oh-my-pi/pi-coding-agent"),
-      ).toBeInTheDocument();
-      expect(
-        dialog.queryByText("bun remove -g opencode-ai"),
-      ).not.toBeInTheDocument();
-      expect(
-        dialog.queryByText("bun remove -g @opencode/cli"),
-      ).not.toBeInTheDocument();
-      expect(
-        dialog.getByText("settings.manualUninstallOpenClawHint"),
-      ).toBeInTheDocument();
-      expect(
-        dialog.getByText("settings.manualUninstallBunLauncherHint"),
-      ).toBeInTheDocument();
-
       expect(mocks.runToolLifecycleAction).not.toHaveBeenCalled();
     } finally {
       platform.mockRestore();
@@ -312,9 +219,9 @@ describe("AppsPage manual install and uninstall commands", () => {
     try {
       const pending = deferred<ToolVersions>();
       const getVersions = mocks.getToolVersions.getMockImplementation()!;
-      const opencode = (await getVersions(["opencode"])) as ToolVersions;
+      const copilot = (await getVersions(["copilot"])) as ToolVersions;
       mocks.getToolVersions.mockImplementation((tools: string[]) =>
-        tools.includes("opencode") ? pending.promise : getVersions(tools),
+        tools.includes("copilot") ? pending.promise : getVersions(tools),
       );
       const user = userEvent.setup();
       const { AppsPage } = await import("@/components/apps/AppsPage");
@@ -332,15 +239,6 @@ describe("AppsPage manual install and uninstall commands", () => {
         name: "settings.manualUninstallEnvironment",
       });
       expect(environmentSelect).toHaveTextContent("Windows");
-      await user.click(
-        dialog.getByRole("combobox", {
-          name: "settings.manualUninstallMethod",
-        }),
-      );
-      await user.click(await screen.findByRole("option", { name: "bun" }));
-      expect(
-        dialog.queryByText("bun remove -g opencode-ai"),
-      ).not.toBeInTheDocument();
 
       const chooseEnvironment = async (name: string) => {
         await user.click(environmentSelect);
@@ -356,7 +254,7 @@ describe("AppsPage manual install and uninstall commands", () => {
       if (manualOverride) await chooseEnvironment("Windows");
       await act(async () =>
         pending.resolve(
-          opencode.map((tool) => ({
+          copilot.map((tool) => ({
             ...tool,
             env_type: "wsl",
             wsl_distro: "Ubuntu",
@@ -365,41 +263,18 @@ describe("AppsPage manual install and uninstall commands", () => {
       );
       if (manualOverride) {
         expect(environmentSelect).toHaveTextContent(/^Windows$/);
-        expect(
-          dialog.queryByText("bun remove -g opencode-ai"),
-        ).not.toBeInTheDocument();
+        expect(dialog.queryByText("WSL · Ubuntu")).not.toBeInTheDocument();
       } else {
         expect(environmentSelect).toHaveTextContent("Windows / WSL · Ubuntu");
-        const opencodeRow = within(
-          dialog.getByText("bun remove -g opencode-ai").closest("li")!,
+        const copilotRow = within(
+          dialog.getByText("npm uninstall -g @github/copilot").closest("li")!,
         );
-        expect(opencodeRow.getByText("WSL · Ubuntu")).toBeInTheDocument();
-        const openclawRow = within(
-          dialog.getByText("bun remove -g openclaw").closest("li")!,
+        expect(copilotRow.getByText("WSL · Ubuntu")).toBeInTheDocument();
+        const codexRow = within(
+          dialog.getByText("npm uninstall -g @openai/codex").closest("li")!,
         );
-        expect(openclawRow.getByText("Windows")).toBeInTheDocument();
+        expect(codexRow.getByText("Windows")).toBeInTheDocument();
         expect(dialog.getAllByRole("combobox")).toHaveLength(2);
-
-        await user.click(
-          dialog.getByRole("combobox", {
-            name: "settings.manualUninstallMethod",
-          }),
-        );
-        expect(
-          screen.queryByRole("option", { name: "Homebrew (cask)" }),
-        ).not.toBeInTheDocument();
-        await user.click(
-          await screen.findByRole("option", { name: "Homebrew (formula)" }),
-        );
-        expect(
-          dialog.getByText("brew uninstall --formula opencode"),
-        ).toBeInTheDocument();
-        expect(
-          dialog.getByText("brew uninstall --formula anomalyco/tap/opencode"),
-        ).toBeInTheDocument();
-        expect(
-          dialog.queryByText("brew uninstall --formula gemini-cli"),
-        ).not.toBeInTheDocument();
       }
 
       await chooseEnvironment("macOS");
@@ -414,69 +289,25 @@ describe("AppsPage manual install and uninstall commands", () => {
       expect(
         dialog.getByText("brew uninstall --cask codex"),
       ).toBeInTheDocument();
+      expect(
+        dialog.getByText("brew uninstall --cask antigravity-cli"),
+      ).toBeInTheDocument();
+      expect(
+        dialog.getByText("brew uninstall --cask copilot-cli"),
+      ).toBeInTheDocument();
       expect(dialog.queryByText("WSL · Ubuntu")).not.toBeInTheDocument();
 
       // A manual switch also drops methods unsupported in the new environment.
       await chooseEnvironment("Windows");
       expect(
-        dialog.getByRole("combobox", {
-          name: "settings.manualUninstallMethod",
-        }),
-      ).toHaveTextContent("npm");
+        dialog.getByText("npm uninstall -g @github/copilot"),
+      ).toBeInTheDocument();
       expect(
         dialog.queryByText("brew uninstall --cask codex"),
       ).not.toBeInTheDocument();
-      await chooseEnvironment("Linux / WSL");
-      await user.click(
-        dialog.getByRole("combobox", {
-          name: "settings.manualUninstallMethod",
-        }),
-      );
-      await user.click(await screen.findByRole("option", { name: "bun" }));
-      expect(dialog.getByText("bun remove -g opencode-ai")).toBeInTheDocument();
       expect(mocks.runToolLifecycleAction).not.toHaveBeenCalled();
     } finally {
       platform.mockRestore();
     }
-  });
-
-  it("only offers valid Homebrew formula uninstall commands", async () => {
-    const getVersions = mocks.getToolVersions.getMockImplementation()!;
-    mocks.getToolVersions.mockImplementation(async (tools: string[]) =>
-      ((await getVersions(tools)) as ToolVersions).map((tool) => ({
-        ...tool,
-        env_type: "linux",
-      })),
-    );
-    const user = userEvent.setup();
-    await renderApps();
-    await user.click(
-      screen.getByRole("button", { name: "appsPage.moreActions" }),
-    );
-    await user.click(
-      await screen.findByRole("menuitem", {
-        name: "settings.manualUninstallCommands",
-      }),
-    );
-    const dialog = within(screen.getByRole("dialog"));
-    expect(dialog.getByText("Linux")).toBeInTheDocument();
-    await user.click(
-      dialog.getByRole("combobox", { name: "settings.manualUninstallMethod" }),
-    );
-    await user.click(
-      await screen.findByRole("option", { name: "Homebrew (formula)" }),
-    );
-    expect(
-      dialog.getByText("brew uninstall --formula gemini-cli"),
-    ).toBeInTheDocument();
-    expect(
-      dialog.getByText("brew uninstall --formula opencode"),
-    ).toBeInTheDocument();
-    expect(
-      dialog.getByText("brew uninstall --formula anomalyco/tap/opencode"),
-    ).toBeInTheDocument();
-    expect(dialog.queryByText("Codex")).toBeNull();
-    expect(dialog.queryByText("Claude Code")).toBeNull();
-    expect(dialog.queryByText("Grok Build")).toBeNull();
   });
 });

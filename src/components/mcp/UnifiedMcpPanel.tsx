@@ -53,7 +53,6 @@ import {
   MatrixColumnHighlight,
   MatrixSearch,
   NeutralBadge,
-  ompDiscoveryColumnNote,
   resolveBulkScope,
   showUndoToast,
 } from "./AppMatrix";
@@ -95,46 +94,14 @@ const IMPORT_SOURCE_FILES: Record<
 > = {
   claude: { file: "~/.claude.json", noteKey: "mcpPage.import.claudeNote" },
   codex: { file: "~/.codex/config.toml" },
-  gemini: { file: "~/.gemini/settings.json" },
-  grokbuild: { file: "~/.grok/config.toml" },
-  opencode: { file: "~/.config/opencode/opencode.json" },
-  hermes: { file: "~/.hermes/config.yaml" },
-  pi: { file: "~/.pi/agent/mcp.json" },
   agy: { file: "~/.gemini/config/mcp_config.json" },
-  dsh: {
-    file: "~/.dsh/profiles/<profile>/cordis.patch.yml",
-    noteKey: "mcpPage.import.dshNote",
-  },
-  kimi: { file: "~/.kimi-code/mcp.json" },
   copilot: { file: "~/.copilot/mcp-config.json" },
-  workbuddy: { file: "~/.workbuddy/mcp.json" },
-  codebuddy: {
-    file: "~/.codebuddy/.mcp.json",
-    noteKey: "mcpPage.import.codebuddyNote",
-  },
-  mcode: { file: "~/.minimax/mcp.json" },
-  omp: { file: "~/.omp/agent/mcp.json" },
-  zcode: { file: "~/.zcode/cli/config.json" },
-  // 读设置里选的那个版本：国内版在 ~/.qoder-cn
-  qoder: {
-    file: "~/.qoder/settings.json",
-    noteKey: "mcpPage.import.qoderNote",
-  },
 };
 
 /** 先写配置文件、成功后才入库的应用：写失败时开关没变，重试要逐行重写 */
 const WRITE_THEN_SAVE_APPS: ReadonlySet<AppIdWith<"mcp">> = new Set([
-  "mcode",
-  "kimi",
-  "codebuddy",
-  "dsh",
-  "workbuddy",
-  "pi",
   "agy",
-  "omp",
   "copilot",
-  "zcode",
-  "qoder",
 ]);
 
 /** 写入失败：记下想要的状态，「重试」按这个值再写一次 */
@@ -868,7 +835,6 @@ const UnifiedMcpPanel: React.FC<UnifiedMcpPanelProps> = ({
                             scopeKind={scope.kind}
                             noun={noun}
                             disabled={controlsDisabled}
-                            {...ompDiscoveryColumnNote(app, t)}
                             onEnableRest={() => void handleBulk(app, true)}
                             onDisableAll={() => void handleBulk(app, false)}
                           />

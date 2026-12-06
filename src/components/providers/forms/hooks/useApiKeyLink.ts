@@ -4,8 +4,6 @@ import type { ProviderCategory } from "@/types";
 import type { ProviderPreset } from "@/config/claudeProviderPresets";
 import type { CodexProviderPreset } from "@/config/codexProviderPresets";
 import type { GeminiProviderPreset } from "@/config/geminiProviderPresets";
-import type { OpenCodeProviderPreset } from "@/config/opencodeProviderPresets";
-import type { ZCodeProviderPreset } from "@/config/zcodeProviderPresets";
 import type { ClaudeDesktopProviderPreset } from "@/config/claudeDesktopProviderPresets";
 import { extractBaseUrlForUsageDetection } from "@/config/codingPlanProviders";
 import { extractCodexBaseUrl } from "@/utils/codexConfigUtils";
@@ -16,8 +14,6 @@ type PresetEntry = {
     | ProviderPreset
     | CodexProviderPreset
     | GeminiProviderPreset
-    | OpenCodeProviderPreset
-    | ZCodeProviderPreset
     | ClaudeDesktopProviderPreset;
 };
 
@@ -65,7 +61,7 @@ function presetBaseUrl(appId: AppId, preset: PresetEntry["preset"]): string {
       ? (extractCodexBaseUrl(p.config) ?? "")
       : "";
   }
-  if (appId === "gemini" && typeof p.baseURL === "string") {
+  if (appId === "agy" && typeof p.baseURL === "string") {
     return p.baseURL;
   }
   return extractBaseUrlForUsageDetection(appId, p.settingsConfig) ?? "";
@@ -138,12 +134,7 @@ export function useApiKeyLink({
       appId === "claude" ||
       appId === "claude-desktop" ||
       appId === "codex" ||
-      appId === "gemini" ||
-      appId === "agy" ||
-      appId === "opencode" ||
-      appId === "openclaw" ||
-      appId === "hermes" ||
-      appId === "zcode"
+      appId === "agy"
         ? shouldShowApiKeyLink
         : false,
     websiteUrl: getWebsiteUrl,

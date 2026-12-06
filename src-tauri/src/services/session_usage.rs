@@ -88,6 +88,7 @@ pub(crate) struct SyncCursor {
     /// Parser context or generation at the byte offset (DSH's unfinished steps, Kimi's
     /// usage-parser generation). Committed with the cursor.
     pub parser_state: Option<String>,
+    #[allow(dead_code)]
     pub last_synced_at: i64,
 }
 
@@ -153,63 +154,12 @@ pub fn sync_all_unlocked(db: &Database) -> SessionSyncResult {
                 crate::services::session_usage_codex::sync_codex_usage_with_cursors,
             ),
             (
-                "Gemini",
-                crate::services::session_usage_gemini::sync_gemini_usage,
-            ),
-            (
-                "OpenCode",
-                crate::services::session_usage_opencode::sync_opencode_usage,
-            ),
-            (
-                "Grok Build",
-                crate::services::session_usage_grokbuild::sync_grokbuild_usage,
-            ),
-            (
-                "Pi",
-                crate::services::session_usage_pi::sync_pi_usage_with_cursors,
-            ),
-            (
-                "Oh My Pi",
-                crate::services::session_usage_omp::sync_omp_usage,
-            ),
-            ("MCode", |db, _cursors| {
-                crate::services::session_usage_mcode::sync_mcode_usage(db)
-            }),
-            (
                 "Antigravity",
                 crate::services::session_usage_agy::sync_agy_usage_with_cursors,
             ),
             (
-                "Kimi Code",
-                crate::services::session_usage_kimi::sync_kimi_usage,
-            ),
-            (
-                "ZCode",
-                crate::services::session_usage_zcode::sync_zcode_usage_with_cursors,
-            ),
-            (
-                "Qoder CLI",
-                crate::services::session_usage_qoder::sync_qoder_usage,
-            ),
-            (
                 "GitHub Copilot CLI",
                 crate::services::session_usage_copilot::sync_copilot_usage,
-            ),
-            (
-                "WorkBuddy",
-                crate::services::session_usage_workbuddy::sync_workbuddy_usage,
-            ),
-            (
-                "CodeBuddy",
-                crate::services::session_usage_codebuddy::sync_codebuddy_usage,
-            ),
-            (
-                "CodeBuddy IDE",
-                crate::services::session_usage_codebuddy_ide::sync_codebuddy_ide_usage,
-            ),
-            (
-                "DeepSeek Harness",
-                crate::services::session_usage_dsh::sync_dsh_usage,
             ),
         ],
     );
@@ -1196,38 +1146,6 @@ pub(crate) fn update_sync_state_on_conn(
          VALUES (?1, ?2, ?3, ?4)",
     )
     .and_then(|mut stmt| stmt.execute(rusqlite::params![file_path, last_modified, last_offset, now]))
-    .map_err(|e| AppError::Database(format!("更新同步状态失败: {e}")))?;
-    Ok(())
-}
-
-/// 写入字节游标（Grok 等按行流式扫描）。`last_line_offset` 置 0，表示
-/// 行号/事件计数游标已退役；存量 Grok 行的事件计数只在 `last_byte_offset`
-/// 仍为 NULL 时用一次，转换成字节位置后不再读取。
-pub(crate) fn update_byte_sync_state(
-    db: &Database,
-    file_path: &str,
-    last_modified: i64,
-    byte_offset: i64,
-) -> Result<(), AppError> {
-    let conn = lock_conn!(db.conn);
-    let now = SystemTime::now()
-        .duration_since(SystemTime::UNIX_EPOCH)
-        .map(|d| d.as_secs() as i64)
-        .unwrap_or(0);
-
-    conn.prepare_cached(
-        "INSERT OR REPLACE INTO session_log_sync
-         (file_path, last_modified, last_line_offset, last_synced_at, last_byte_offset)
-         VALUES (?1, ?2, 0, ?3, ?4)",
-    )
-    .and_then(|mut stmt| {
-        stmt.execute(rusqlite::params![
-            file_path,
-            last_modified,
-            now,
-            byte_offset
-        ])
-    })
     .map_err(|e| AppError::Database(format!("更新同步状态失败: {e}")))?;
     Ok(())
 }

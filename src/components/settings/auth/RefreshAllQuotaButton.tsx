@@ -10,17 +10,8 @@ import { Button } from "@/components/ui/button";
 import { cn } from "@/lib/utils";
 import type { ManagedAuthStatus } from "@/lib/api/auth";
 import {
-  DSH_ACCOUNT_STATUS_KEY,
-  markDshForceRefresh,
-} from "@/components/providers/DshAccount";
-import {
-  WORKBUDDY_QUOTA_KEY,
-  markWorkBuddyQuotaForceRefresh,
-} from "@/components/providers/workbuddyQuota";
-import {
   agyAuthStatusQuery,
   markAgyQuotaForceRefresh,
-  markCodebuddyQuotaForceRefresh,
 } from "@/lib/query/subscription";
 
 /** 授权中心各组账号行的额度缓存：`[服务, "quota", 账号]` */
@@ -28,10 +19,7 @@ const QUOTA_SERVICES = new Set([
   "claude_official",
   "copilot",
   "codex_oauth",
-  "xai_oauth",
-  "kimi_oauth",
   "agy_oauth",
-  "codebuddy_oauth",
 ]);
 
 /**
@@ -65,8 +53,6 @@ function isNonCurrentAgyQuotaQuery(
 
 function isAccountQuotaQuery({ queryKey }: Query): boolean {
   const [service, kind] = queryKey;
-  if (service === DSH_ACCOUNT_STATUS_KEY[0]) return true;
-  if (service === WORKBUDDY_QUOTA_KEY[0]) return true;
   return (
     typeof service === "string" &&
     QUOTA_SERVICES.has(service) &&
@@ -75,7 +61,7 @@ function isAccountQuotaQuery({ queryKey }: Query): boolean {
 }
 
 /**
- * 授权中心页头的「全部刷新」：重查当前页面上所有账号行的额度（DeepSeek 是余额），
+ * 授权中心页头的「全部刷新」：重查当前页面上所有账号行的额度，
  * 跟每行自己的 ↻ 走同一份缓存，所以各行也会一起转圈。
  */
 export function RefreshAllQuotaButton() {
@@ -91,9 +77,6 @@ export function RefreshAllQuotaButton() {
       disabled={fetching}
       onClick={() => {
         markAgyQuotaForceRefresh();
-        markCodebuddyQuotaForceRefresh();
-        markDshForceRefresh();
-        markWorkBuddyQuotaForceRefresh();
         void Promise.all(
           queryClient
             .getQueryCache()

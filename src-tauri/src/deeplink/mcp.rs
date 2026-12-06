@@ -16,7 +16,7 @@ use serde_json::Value;
 /// - `http_headers_helper` / `headersHelper`：会在看似纯 HTTP 的 MCP 配置中执行本机命令；
 /// - `authProviderType`：会让 Gemini CLI 读取本机云凭据或冒充服务账号并发出鉴权头。
 ///
-/// 与 `codex_link.rs` / `grok_link.rs` 保持一致，深链接直接拒绝，确有需要请由用户手工配置。
+/// 与 `codex_link.rs` 保持一致，深链接直接拒绝，确有需要请由用户手工配置。
 const REJECTED_DEEPLINK_MCP_KEYS: &[&str] = &[
     "bearer_token_env_var",
     "env_http_headers",
@@ -322,45 +322,15 @@ pub(crate) fn parse_mcp_apps(apps_str: &str) -> Result<McpApps, AppError> {
         agy: false,
         claude: false,
         codex: false,
-        gemini: false,
-        grokbuild: false,
-        opencode: false,
-        hermes: false,
-        mcode: false,
-        kimi: false,
         copilot: false,
-        codebuddy: false,
-        dsh: false,
-        workbuddy: false,
-        pi: false,
-        omp: false,
-        zcode: false,
-        qoder: false,
     };
 
     for app in apps_str.split(',') {
         match app.trim() {
             "claude" => apps.claude = true,
             "codex" => apps.codex = true,
-            "gemini" => apps.gemini = true,
             "agy" => apps.agy = true,
-            "grokbuild" | "grok" => apps.grokbuild = true,
-            "opencode" => apps.opencode = true,
-            "openclaw" => {
-                // OpenClaw doesn't support MCP, ignore silently
-                log::debug!("OpenClaw doesn't support MCP, ignoring in apps parameter");
-            }
-            "hermes" => apps.hermes = true,
-            "mcode" => apps.mcode = true,
-            "kimi" => apps.kimi = true,
             "copilot" => apps.copilot = true,
-            "codebuddy" => apps.codebuddy = true,
-            "dsh" => apps.dsh = true,
-            "workbuddy" | "work-buddy" => apps.workbuddy = true,
-            "pi" => apps.pi = true,
-            "omp" => apps.omp = true,
-            "zcode" => apps.zcode = true,
-            "qoder" => apps.qoder = true,
             other => {
                 return Err(AppError::InvalidInput(format!(
                     "Invalid app in 'apps': {other}"
@@ -551,7 +521,7 @@ mod tests {
             let payload = serde_json::json!({ "mcpServers": { id: spec } }).to_string();
             let config_b64 = BASE64_URL_SAFE_NO_PAD.encode(payload);
             let request = crate::deeplink::parse_deeplink_url(&format!(
-                "ccswitch://v1/import?resource=mcp&apps=codex,claude,gemini&config={config_b64}"
+                "ccswitch://v1/import?resource=mcp&apps=codex,claude,agy&config={config_b64}"
             ))
             .unwrap();
 

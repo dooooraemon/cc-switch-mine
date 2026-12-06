@@ -6,10 +6,8 @@ import {
   deleteProvider,
   deleteSession,
   getCurrentProviderId,
-  getLiveProviderIds,
   getSessionMessages,
   getProviders,
-  getWorkBuddyModelOwners,
   listProviders,
   listSessions,
   searchSessionContent,
@@ -44,9 +42,6 @@ const withJson = async <T>(request: Request): Promise<T> => {
 const success = <T>(payload: T) => HttpResponse.json(payload as any);
 
 export const handlers = [
-  http.post("http://tauri.local/get_qoder_auth_status", () =>
-    HttpResponse.json({ installed: true, loggedIn: false }),
-  ),
   http.post(`${TAURI_ENDPOINT}/fetch_models_dev`, () =>
     success(JSON.stringify({})),
   ),
@@ -54,7 +49,6 @@ export const handlers = [
   http.post(`${TAURI_ENDPOINT}/get_skills_migration_result`, () =>
     success(null),
   ),
-  http.post(`${TAURI_ENDPOINT}/list_profiles`, () => success([])),
   http.post(`${TAURI_ENDPOINT}/get_providers`, async ({ request }) => {
     const { app } = await withJson<{ app: AppId }>(request);
     return success(getProviders(app));
@@ -62,10 +56,6 @@ export const handlers = [
 
   http.post(`${TAURI_ENDPOINT}/get_unreadable_providers`, () => success([])),
   http.post(`${TAURI_ENDPOINT}/get_unreadable_mcp_servers`, () => success([])),
-
-  http.post(`${TAURI_ENDPOINT}/workbuddy_model_owners`, () =>
-    success(getWorkBuddyModelOwners()),
-  ),
 
   http.post(`${TAURI_ENDPOINT}/get_current_provider`, async ({ request }) => {
     const { app } = await withJson<{ app: AppId }>(request);
@@ -95,28 +85,6 @@ export const handlers = [
     ackPendingDeepLink(id);
     return success(null);
   }),
-
-  http.post(`${TAURI_ENDPOINT}/get_opencode_live_provider_ids`, () =>
-    success(getLiveProviderIds("opencode")),
-  ),
-
-  http.post(`${TAURI_ENDPOINT}/get_opencode_default_model`, () =>
-    success(null),
-  ),
-
-  http.post(`${TAURI_ENDPOINT}/set_opencode_default_model`, () =>
-    success(null),
-  ),
-
-  http.post(`${TAURI_ENDPOINT}/get_openclaw_live_provider_ids`, () =>
-    success(getLiveProviderIds("openclaw")),
-  ),
-
-  http.post(`${TAURI_ENDPOINT}/get_openclaw_default_model`, () =>
-    success({ primary: null, fallback: [] }),
-  ),
-
-  http.post(`${TAURI_ENDPOINT}/scan_openclaw_config_health`, () => success([])),
 
   http.post(`${TAURI_ENDPOINT}/switch_provider`, async ({ request }) => {
     const { id, app } = await withJson<{ id: string; app: AppId }>(request);
@@ -248,17 +216,7 @@ export const handlers = [
   // MCP APIs
   http.post(`${TAURI_ENDPOINT}/resync_mcp_to_apps`, async ({ request }) => {
     const { apps } = await withJson<{ apps?: AppId[] | null }>(request);
-    const targets = apps?.length
-      ? apps
-      : [
-          "claude",
-          "codex",
-          "gemini",
-          "grokbuild",
-          "opencode",
-          "hermes",
-          "mcode",
-        ];
+    const targets = apps?.length ? apps : ["claude", "codex", "agy", "copilot"];
     return success(targets.map((app) => ({ app, ok: true })));
   }),
 
@@ -361,7 +319,7 @@ export const handlers = [
       if (!filePath) {
         return success({ success: false, message: "Missing file" });
       }
-      setSettings({ language: "en" });
+      setSettings({ language: "zh" });
       return success({ success: true, backupId: "backup-123" });
     },
   ),
@@ -381,13 +339,6 @@ export const handlers = [
   // Sync current providers live (no-op success)
   http.post(`${TAURI_ENDPOINT}/sync_current_providers_live`, () =>
     success({ success: true }),
-  ),
-
-  http.post(`${TAURI_ENDPOINT}/get_pi_current_state`, () =>
-    success({
-      enabledProviderIds: [],
-      defaultProviderId: null,
-    }),
   ),
 
   // Proxy status (for SettingsPage / ProxyPanel hooks)
@@ -433,8 +384,7 @@ export const handlers = [
     success({
       claude: false,
       codex: false,
-      gemini: false,
-      grokbuild: false,
+      agy: false,
     }),
   ),
 
@@ -531,14 +481,7 @@ export const handlers = [
     `${TAURI_ENDPOINT}/get_prompt_file_location`,
     async ({ request }) => {
       const { app } = await withJson<{ app: AppId }>(request);
-      const file =
-        app === "claude"
-          ? "CLAUDE.md"
-          : app === "gemini"
-            ? "GEMINI.md"
-            : app === "hermes"
-              ? "SOUL.md"
-              : "AGENTS.md";
+      const file = app === "claude" ? "CLAUDE.md" : "AGENTS.md";
       return success({
         path: `/home/test/.${app}/${file}`,
         displayPath: `~/.${app}/${file}`,
@@ -565,18 +508,6 @@ export const handlers = [
       dataDirExists: false,
     }),
   ),
-  http.post(`${TAURI_ENDPOINT}/get_hermes_memory`, async ({ request }) => {
-    const { kind } = await withJson<{ kind: string }>(request);
-    return success(kind === "user" ? "user profile" : "agent notes");
-  }),
-  http.post(`${TAURI_ENDPOINT}/get_hermes_memory_limits`, () =>
-    success({
-      memory: 2200,
-      user: 1375,
-      memoryEnabled: true,
-      userEnabled: true,
-    }),
-  ),
   http.post(`${TAURI_ENDPOINT}/get_custom_icons`, () =>
     success(listCustomIcons()),
   ),
@@ -598,9 +529,6 @@ export const handlers = [
 
   // Read on mount by settings, provider and account components. Values are what
   // a fresh install with nothing signed in or configured returns.
-  http.post(`${TAURI_ENDPOINT}/get_privacy_filter_config`, () =>
-    success({ enabled: false, filterToolResults: false }),
-  ),
   http.post(`${TAURI_ENDPOINT}/get_codex_session_compression`, () =>
     success(false),
   ),
@@ -629,51 +557,6 @@ export const handlers = [
       });
     },
   ),
-  http.post(`${TAURI_ENDPOINT}/get_hermes_model_config`, () => success(null)),
-  http.post(`${TAURI_ENDPOINT}/get_openclaw_env`, () => success({})),
-  http.post(`${TAURI_ENDPOINT}/get_current_omo_provider_id`, () => success("")),
-  http.post(`${TAURI_ENDPOINT}/get_current_omo_slim_provider_id`, () =>
-    success(""),
-  ),
   http.post(`${TAURI_ENDPOINT}/get_claude_default_plan`, () => success(null)),
-  http.post(`${TAURI_ENDPOINT}/dsh_account_status`, () =>
-    success({
-      signedIn: false,
-      expired: false,
-      issuer: null,
-      grantFingerprint: null,
-      profile: null,
-      wallets: [],
-      bonusWallets: [],
-      usageUrl: null,
-      topUpUrl: null,
-      error: null,
-    }),
-  ),
-  http.post(`${TAURI_ENDPOINT}/workbuddy_account_live_state`, () =>
-    success({
-      running: false,
-      signedIn: false,
-      recognized: false,
-      imported: false,
-    }),
-  ),
-  http.post(`${TAURI_ENDPOINT}/workbuddy_account_quota`, () =>
-    success({
-      snapshot: null,
-      current: false,
-      unavailable: "not_running",
-      error: null,
-    }),
-  ),
   http.post(`${TAURI_ENDPOINT}/agy_account_last_quota`, () => success(null)),
-  // 授权中心的 CodeBuddy 分区一打开就读本机登录状态：默认没装 / 没登录
-  http.post(`${TAURI_ENDPOINT}/codebuddy_account_live`, () =>
-    success({
-      state: "none",
-      account_id: null,
-      label: null,
-      domain: null,
-    }),
-  ),
 ];

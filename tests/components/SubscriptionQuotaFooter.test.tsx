@@ -18,9 +18,6 @@ import { createTestQueryClient } from "../utils/testQueryClient";
 import type { QuotaTier, SubscriptionQuota } from "@/types/subscription";
 import type { QuotaDisplay } from "@/components/quota/quotaRules";
 import zh from "@/i18n/locales/zh.json";
-import zhTW from "@/i18n/locales/zh-TW.json";
-import en from "@/i18n/locales/en.json";
-import ja from "@/i18n/locales/ja.json";
 
 const i18n = createInstance();
 const now = Date.parse("2026-09-09T12:00:00Z");
@@ -30,9 +27,6 @@ beforeAll(async () => {
     lng: "zh",
     resources: {
       zh: { translation: zh },
-      "zh-TW": { translation: zhTW },
-      en: { translation: en },
-      ja: { translation: ja },
     },
     interpolation: { escapeValue: false },
   });
@@ -40,7 +34,6 @@ beforeAll(async () => {
 
 beforeEach(async () => {
   vi.spyOn(Date, "now").mockReturnValue(now);
-  await i18n.changeLanguage("zh");
 });
 
 afterEach(() => vi.restoreAllMocks());
@@ -117,23 +110,6 @@ describe("Claude Fable subscription quota", () => {
     );
   });
 
-  it.each([
-    ["en", "5-hour 88% left", "Wk 75% · Fable 5%"],
-    ["ja", "5時間 残り 88%", "週 75% · Fable 5%"],
-  ])(
-    "uses short tier names on the merged line in %s",
-    async (language, first, merged) => {
-      await i18n.changeLanguage(language);
-      renderQuota([
-        ...baseTiers,
-        { name: "seven_day_fable", utilization: 95, resetsAt: null },
-      ]);
-      const lines = screen.getByRole("button").children;
-      expect(lines[0]).toHaveTextContent(first);
-      expect(lines[1]).toHaveTextContent(merged);
-    },
-  );
-
   it("shows every tier as a bar when expanded", () => {
     renderQuota(
       [
@@ -187,14 +163,9 @@ describe("Claude Fable subscription quota", () => {
     expect(screen.queryByText(/Fable/)).not.toBeInTheDocument();
   });
 
-  it.each([
-    ["zh-TW", "Fable 剩餘 63%"],
-    ["en", "Fable 63% left"],
-    ["ja", "Fable 残り 63%"],
-  ])("localizes the Fable line in %s", async (language, text) => {
-    await i18n.changeLanguage(language);
+  it("renders the Fable line in zh", () => {
     renderQuota([{ name: "seven_day_fable", utilization: 37, resetsAt: null }]);
-    expect(screen.getByText(sentence(text))).toBeInTheDocument();
+    expect(screen.getByText(sentence("Fable 剩余 63%"))).toBeInTheDocument();
   });
 });
 
@@ -239,16 +210,6 @@ describe("Kimi monthly quota", () => {
     ).toEqual(["5 小时剩余 77%", "月总额度剩余 60%", "月编程额度剩余 65%"]);
   });
 
-  it("uses a single Monthly line in English", async () => {
-    await i18n.changeLanguage("en");
-    renderQuota(tiers, true, { tool: "coding_plan" });
-    const lines = screen.getByRole("button", {
-      name: "Show all limits",
-    }).children;
-    expect(lines).toHaveLength(2);
-    expect(lines[1]).toHaveTextContent("Monthly 60% left");
-  });
-
   it("also collapses monthly pools on the API-key provider card", () => {
     const providerId = "kimi-monthly-test";
     const queryClient = createTestQueryClient();
@@ -290,21 +251,12 @@ describe("Kimi monthly quota", () => {
     expect(lines[1]).toHaveTextContent("每月剩余 60%");
   });
 
-  it.each([
-    ["zh", "月总额度", "月编程额度"],
-    ["zh-TW", "月總額度", "月程式設計額度"],
-    ["en", "Monthly total", "Monthly coding"],
-    ["ja", "月間合計", "月間コーディング"],
-  ])(
-    "shows separate localized monthly bars in %s",
-    async (language, total, coding) => {
-      await i18n.changeLanguage(language);
-      renderQuota(tiers, false, { tool: "coding_plan" });
-      expect(screen.getByText(total)).toBeInTheDocument();
-      expect(screen.getByText(coding)).toBeInTheDocument();
-      expect(screen.getAllByRole("meter")).toHaveLength(3);
-    },
-  );
+  it("shows separate monthly bars", () => {
+    renderQuota(tiers, false, { tool: "coding_plan" });
+    expect(screen.getByText("月总额度")).toBeInTheDocument();
+    expect(screen.getByText("月编程额度")).toBeInTheDocument();
+    expect(screen.getAllByRole("meter")).toHaveLength(3);
+  });
 });
 
 describe("Antigravity quota groups", () => {

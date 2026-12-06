@@ -3,30 +3,21 @@ use tauri::State;
 use crate::app_config::AppType;
 use crate::commands::agy_account::{AgyAccountState, LoginSurface};
 use crate::commands::claude_account::ClaudeAccountState;
-use crate::commands::codebuddy_account::CodebuddyAccountState;
 use crate::commands::codex_oauth::CodexOAuthState;
 use crate::commands::copilot::CopilotAuthState;
-use crate::commands::workbuddy_account::{run_workbuddy, WorkBuddyAccountState};
-use crate::commands::xai_oauth::XaiOAuthState;
 use crate::error::AppError;
 use crate::proxy::providers::codex_oauth_auth::CodexOAuthError;
 use crate::proxy::providers::copilot_auth::{
     CopilotAuthError, GitHubAccount, GitHubDeviceCodeResponse,
 };
-use crate::proxy::providers::xai_oauth_auth::{XaiOAuthAccount, XaiOAuthError};
 use crate::services::agy_account::AgyAccount;
 use crate::services::claude_account::ClaudeAccount;
-use crate::services::codebuddy_account::CodebuddyAccount;
 use crate::services::provider::agy_direct;
-use crate::services::workbuddy_account::WorkBuddyAccount;
 use crate::store::AppState;
 
 const AUTH_PROVIDER_GITHUB_COPILOT: &str = "github_copilot";
 const AUTH_PROVIDER_CODEX_OAUTH: &str = "codex_oauth";
-const AUTH_PROVIDER_XAI_OAUTH: &str = "xai_oauth";
 const AUTH_PROVIDER_AGY_OAUTH: &str = "agy_oauth";
-const AUTH_PROVIDER_WORKBUDDY_ACCOUNT: &str = "workbuddy_account";
-const AUTH_PROVIDER_CODEBUDDY_OAUTH: &str = "codebuddy_oauth";
 const AUTH_PROVIDER_CLAUDE_OFFICIAL: &str = "claude_official";
 
 #[derive(Debug, Clone, serde::Serialize)]
@@ -40,11 +31,8 @@ pub struct ManagedAuthAccount {
     pub github_domain: String,
     /// Codex 专用：旧账号缺少写入原生 Codex auth.json 所需的 id_token。
     pub reauth_required: bool,
-    /// xAI 专用：refresh token 已失效，账号不可再用于请求。
+    /// agy / claude_official 专用：refresh token 或授权已失效，账号不可再用于请求。
     pub requires_reauth: bool,
-    /// WorkBuddy 专用：版型 / 套餐（明文画像的 `editionType`），没有时退回账号类型（`account.type`）
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub account_kind: Option<String>,
     /// Claude 官方专用：不在 Claude Code 默认登录里的账号，登录约什么时候过期（毫秒）
     #[serde(skip_serializing_if = "Option::is_none")]
     pub login_expires_at: Option<i64>,
@@ -90,10 +78,7 @@ fn ensure_auth_provider(auth_provider: &str) -> Result<&'static str, String> {
     match auth_provider {
         AUTH_PROVIDER_GITHUB_COPILOT => Ok(AUTH_PROVIDER_GITHUB_COPILOT),
         AUTH_PROVIDER_CODEX_OAUTH => Ok(AUTH_PROVIDER_CODEX_OAUTH),
-        AUTH_PROVIDER_XAI_OAUTH => Ok(AUTH_PROVIDER_XAI_OAUTH),
         AUTH_PROVIDER_AGY_OAUTH => Ok(AUTH_PROVIDER_AGY_OAUTH),
-        AUTH_PROVIDER_WORKBUDDY_ACCOUNT => Ok(AUTH_PROVIDER_WORKBUDDY_ACCOUNT),
-        AUTH_PROVIDER_CODEBUDDY_OAUTH => Ok(AUTH_PROVIDER_CODEBUDDY_OAUTH),
         AUTH_PROVIDER_CLAUDE_OFFICIAL => Ok(AUTH_PROVIDER_CLAUDE_OFFICIAL),
         _ => Err(format!("Unsupported auth provider: {auth_provider}")),
     }
@@ -117,28 +102,6 @@ fn map_account(
         avatar_url: account.avatar_url,
         authenticated_at: account.authenticated_at,
         github_domain: account.github_domain,
-        account_kind: None,
-    }
-}
-
-fn map_xai_account(
-    account: XaiOAuthAccount,
-    default_account_id: Option<&str>,
-) -> ManagedAuthAccount {
-    ManagedAuthAccount {
-        is_default: default_account_id == Some(account.id.as_str()),
-        id: account.id,
-        provider: AUTH_PROVIDER_XAI_OAUTH.to_string(),
-        login: account.login,
-        avatar_url: account.avatar_url,
-        authenticated_at: account.authenticated_at,
-        github_domain: account.github_domain,
-        reauth_required: false,
-        requires_reauth: account.requires_reauth,
-        account_kind: None,
-        login_expires_at: None,
-        plan: None,
-        rate_limit_tier: None,
     }
 }
 
@@ -159,54 +122,6 @@ pub(crate) fn map_agy_account(
         rate_limit_tier: None,
         provider: AUTH_PROVIDER_AGY_OAUTH.to_string(),
         id: account.id,
-        account_kind: None,
-    }
-}
-
-/// WorkBuddy 的「默认」是桌面端现在登着的那个号；明文刷新期限已过的标成需要重新登录。
-pub(crate) fn map_workbuddy_account(
-    account: WorkBuddyAccount,
-    current_account_id: Option<&str>,
-) -> ManagedAuthAccount {
-    ManagedAuthAccount {
-        is_default: current_account_id == Some(account.id.as_str()),
-        login: account.label(),
-        avatar_url: None,
-        authenticated_at: account.added_at,
-        github_domain: "workbuddy".to_string(),
-        reauth_required: false,
-        requires_reauth: account.expired,
-        provider: AUTH_PROVIDER_WORKBUDDY_ACCOUNT.to_string(),
-        // 优先显示版型 / 套餐（editionType，如 free / pro），没有时退回账号类型（personal 等）。
-        // 两者都是 WorkBuddy 明文字段，前端按已知 code 本地化、未知 code 原样显示。
-        account_kind: account.plan.or(account.kind),
-        login_expires_at: None,
-        plan: None,
-        rate_limit_tier: None,
-        id: account.id,
-    }
-}
-
-/// CodeBuddy 账号：`github_domain` 放 `auth.domain`（国内版 / 国际版），`requires_reauth` 表示
-/// refresh token 已过期。
-pub(crate) fn map_codebuddy_account(
-    account: CodebuddyAccount,
-    current_account_id: Option<&str>,
-) -> ManagedAuthAccount {
-    ManagedAuthAccount {
-        is_default: current_account_id == Some(account.id.as_str()),
-        login: account.label(),
-        avatar_url: None,
-        authenticated_at: account.authenticated_at,
-        github_domain: account.domain.clone().unwrap_or_default(),
-        reauth_required: false,
-        requires_reauth: account.expired,
-        login_expires_at: None,
-        plan: None,
-        rate_limit_tier: None,
-        account_kind: None,
-        provider: AUTH_PROVIDER_CODEBUDDY_OAUTH.to_string(),
-        id: account.id,
     }
 }
 
@@ -224,13 +139,8 @@ fn map_claude_account(account: ClaudeAccount) -> ManagedAuthAccount {
         plan: account.plan.clone(),
         rate_limit_tier: account.rate_limit_tier.clone(),
         provider: AUTH_PROVIDER_CLAUDE_OFFICIAL.to_string(),
-        account_kind: None,
         id: account.id,
     }
-}
-
-fn workbuddy_login_unsupported() -> String {
-    "WorkBuddy accounts are added from the desktop app's current sign-in".to_string()
 }
 
 fn map_device_code_response(
@@ -258,9 +168,7 @@ pub async fn auth_start_login(
     login_method: Option<String>,
     copilot_state: State<'_, CopilotAuthState>,
     codex_state: State<'_, CodexOAuthState>,
-    xai_state: State<'_, XaiOAuthState>,
     agy_state: State<'_, AgyAccountState>,
-    codebuddy_state: State<'_, CodebuddyAccountState>,
     claude_state: State<'_, ClaudeAccountState>,
 ) -> Result<ManagedAuthDeviceCodeResponse, String> {
     let auth_provider = ensure_auth_provider(&auth_provider)?;
@@ -296,17 +204,6 @@ pub async fn auth_start_login(
                     .await
             }
             .map_err(|e| e.to_string())?;
-            Ok(map_device_code_response(auth_provider, response))
-        }
-        AUTH_PROVIDER_XAI_OAUTH => {
-            if target_account_id.is_some() {
-                return Err("Targeted re-authentication is only supported for Codex OAuth".into());
-            }
-            let auth_manager = xai_state.0.read().await;
-            let response = auth_manager
-                .start_device_flow()
-                .await
-                .map_err(|e| e.to_string())?;
             Ok(map_device_code_response(auth_provider, response))
         }
         // 在 agy 里登录：找到支持 ACP 的新版 agy 时走 `agy acp --login`（返回 Google OAuth 链接，
@@ -402,38 +299,6 @@ pub async fn auth_start_login(
                 login_surface: None,
             })
         }
-        AUTH_PROVIDER_WORKBUDDY_ACCOUNT => Err(workbuddy_login_unsupported()),
-        // 终端登录：打开终端跑 `codebuddy`，凭据文件变了就收录。已经登着号时先写登出标记，
-        // CLI 才会直接进登录界面（见 `CodebuddyAccountManager::start_login`）。
-        // 既没有用户码也没有授权页，device_code 放这次登录的 id。
-        AUTH_PROVIDER_CODEBUDDY_OAUTH => {
-            // 重新登录就是普通的终端登录：收录时按 uid + 站点覆盖旧副本，
-            // 所以 target_account_id 不需要单独处理。
-            let start = codebuddy_state
-                .0
-                .start_login()
-                .await
-                .map_err(|e| e.to_string())?;
-            if let Err(error) =
-                crate::commands::codebuddy_account::open_codebuddy_login_terminal().await
-            {
-                // 终端没打开：把刚写的登出标记收回去，原来的登录不受影响
-                if let Err(restore) = codebuddy_state.0.cancel_login(&start.flow_id).await {
-                    log::warn!("[CodebuddyAccount] 终端打开失败后恢复原登录失败: {restore}");
-                }
-                return Err(error);
-            }
-            Ok(ManagedAuthDeviceCodeResponse {
-                provider: auth_provider.to_string(),
-                device_code: start.flow_id,
-                user_code: String::new(),
-                verification_uri: String::new(),
-                expires_in: start.expires_in,
-                interval: 2,
-                browser_opened: false,
-                login_surface: None,
-            })
-        }
         _ => unreachable!(),
     }
 }
@@ -448,9 +313,7 @@ pub async fn auth_poll_for_account(
     app_state: State<'_, AppState>,
     copilot_state: State<'_, CopilotAuthState>,
     codex_state: State<'_, CodexOAuthState>,
-    xai_state: State<'_, XaiOAuthState>,
     agy_state: State<'_, AgyAccountState>,
-    codebuddy_state: State<'_, CodebuddyAccountState>,
     claude_state: State<'_, ClaudeAccountState>,
 ) -> Result<Option<ManagedAuthAccount>, String> {
     let auth_provider = ensure_auth_provider(&auth_provider)?;
@@ -492,18 +355,6 @@ pub async fn auth_poll_for_account(
                 Err(e) => Err(e.to_string()),
             }
         }
-        AUTH_PROVIDER_XAI_OAUTH => {
-            let auth_manager = xai_state.0.write().await;
-            match auth_manager.poll_for_token(&device_code).await {
-                Ok(account) => {
-                    let default_account_id = auth_manager.get_status().await.default_account_id;
-                    Ok(account
-                        .map(|account| map_xai_account(account, default_account_id.as_deref())))
-                }
-                Err(XaiOAuthError::AuthorizationPending) => Ok(None),
-                Err(e) => Err(e.to_string()),
-            }
-        }
         AUTH_PROVIDER_AGY_OAUTH => {
             let Some(account) = agy_state.0.poll_login(&device_code).await? else {
                 return Ok(None);
@@ -515,24 +366,6 @@ pub async fn auth_poll_for_account(
                 .ok()
                 .and_then(|status| status.current_account_id);
             Ok(Some(map_agy_account(account, current.as_deref())))
-        }
-        AUTH_PROVIDER_WORKBUDDY_ACCOUNT => Err(workbuddy_login_unsupported()),
-        AUTH_PROVIDER_CODEBUDDY_OAUTH => {
-            let Some(account) = codebuddy_state
-                .0
-                .poll_login(&device_code)
-                .await
-                .map_err(|e| e.to_string())?
-            else {
-                return Ok(None);
-            };
-            let current = codebuddy_state
-                .0
-                .status()
-                .await
-                .ok()
-                .and_then(|status| status.current_account_id);
-            Ok(Some(map_codebuddy_account(account, current.as_deref())))
         }
         AUTH_PROVIDER_CLAUDE_OFFICIAL => {
             let account = claude_state.0.poll_login(&device_code).await?;
@@ -560,19 +393,12 @@ pub async fn auth_cancel_login(
     device_code: String,
     codex_state: State<'_, CodexOAuthState>,
     agy_state: State<'_, AgyAccountState>,
-    codebuddy_state: State<'_, CodebuddyAccountState>,
     claude_state: State<'_, ClaudeAccountState>,
 ) -> Result<bool, String> {
     let auth_provider = ensure_auth_provider(&auth_provider)?;
     match auth_provider {
         AUTH_PROVIDER_CODEX_OAUTH => Ok(codex_state.0.cancel_device_flow(&device_code).await),
         AUTH_PROVIDER_AGY_OAUTH => Ok(agy_state.0.cancel_login(&device_code).await),
-        // 放弃登录：开始时为了让 CLI 进登录界面写的登出标记也删掉，原来的登录回来
-        AUTH_PROVIDER_CODEBUDDY_OAUTH => codebuddy_state
-            .0
-            .cancel_login(&device_code)
-            .await
-            .map_err(|e| e.to_string()),
         AUTH_PROVIDER_CLAUDE_OFFICIAL => Ok(claude_state.0.cancel_login(&device_code).await),
         _ => Err("Login cancellation is only supported for Codex OAuth".to_string()),
     }
@@ -584,10 +410,7 @@ pub async fn auth_get_status(
     auth_provider: String,
     copilot_state: State<'_, CopilotAuthState>,
     codex_state: State<'_, CodexOAuthState>,
-    xai_state: State<'_, XaiOAuthState>,
     agy_state: State<'_, AgyAccountState>,
-    workbuddy_state: State<'_, WorkBuddyAccountState>,
-    codebuddy_state: State<'_, CodebuddyAccountState>,
     claude_state: State<'_, ClaudeAccountState>,
 ) -> Result<ManagedAuthStatus, String> {
     let auth_provider = ensure_auth_provider(&auth_provider)?;
@@ -630,23 +453,6 @@ pub async fn auth_get_status(
                     .collect(),
             })
         }
-        AUTH_PROVIDER_XAI_OAUTH => {
-            let auth_manager = xai_state.0.read().await;
-            let status = auth_manager.get_status().await;
-            let default_account_id = status.default_account_id.clone();
-            Ok(ManagedAuthStatus {
-                provider: auth_provider.to_string(),
-                authenticated: status.authenticated,
-                default_account_id: default_account_id.clone(),
-                migration_error: None,
-                accounts: status
-                    .accounts
-                    .into_iter()
-                    .map(|account| map_xai_account(account, default_account_id.as_deref()))
-                    .collect(),
-                uncollected_login: None,
-            })
-        }
         // 「默认账号」在这里是 agy 当前登录的那个号
         AUTH_PROVIDER_AGY_OAUTH => {
             let status = agy_state.0.status().await?;
@@ -662,44 +468,6 @@ pub async fn auth_get_status(
                     .into_iter()
                     .map(|account| map_agy_account(account, current.as_deref()))
                     .collect(),
-            })
-        }
-        // 「默认账号」是 WorkBuddy 桌面端当前登录的那个号
-        AUTH_PROVIDER_WORKBUDDY_ACCOUNT => {
-            let status = run_workbuddy(&workbuddy_state.0, |manager| manager.status()).await?;
-            let current = status.current_account_id;
-            Ok(ManagedAuthStatus {
-                provider: auth_provider.to_string(),
-                authenticated: !status.accounts.is_empty(),
-                default_account_id: current.clone(),
-                migration_error: None,
-                accounts: status
-                    .accounts
-                    .into_iter()
-                    .map(|account| map_workbuddy_account(account, current.as_deref()))
-                    .collect(),
-                uncollected_login: None,
-            })
-        }
-        // 「默认账号」在这里是 CodeBuddy 当前登录的那个号
-        AUTH_PROVIDER_CODEBUDDY_OAUTH => {
-            let status = codebuddy_state
-                .0
-                .status()
-                .await
-                .map_err(|e| e.to_string())?;
-            let current = status.current_account_id;
-            Ok(ManagedAuthStatus {
-                provider: auth_provider.to_string(),
-                authenticated: !status.accounts.is_empty(),
-                default_account_id: current.clone(),
-                migration_error: None,
-                accounts: status
-                    .accounts
-                    .into_iter()
-                    .map(|account| map_codebuddy_account(account, current.as_deref()))
-                    .collect(),
-                uncollected_login: None,
             })
         }
         AUTH_PROVIDER_CLAUDE_OFFICIAL => {
@@ -725,10 +493,7 @@ pub async fn auth_remove_account(
     account_id: String,
     app_state: State<'_, AppState>,
     copilot_state: State<'_, CopilotAuthState>,
-    xai_state: State<'_, XaiOAuthState>,
     agy_state: State<'_, AgyAccountState>,
-    workbuddy_state: State<'_, WorkBuddyAccountState>,
-    codebuddy_state: State<'_, CodebuddyAccountState>,
     claude_state: State<'_, ClaudeAccountState>,
 ) -> Result<(), String> {
     let auth_provider = ensure_auth_provider(&auth_provider)?;
@@ -743,30 +508,8 @@ pub async fn auth_remove_account(
         AUTH_PROVIDER_CODEX_OAUTH => {
             remove_codex_oauth_account_with_switch_lock(app_state.inner(), &account_id).await
         }
-        AUTH_PROVIDER_XAI_OAUTH => {
-            // 方法只要 `&self`（内部有 mutation_lock 等细粒度锁）：拿读锁，让出 Grok CLI 登录时
-            // 的联网刷新不挡住代理和额度查询
-            let auth_manager = xai_state.0.read().await;
-            auth_manager
-                .remove_account(&account_id)
-                .await
-                .map_err(|e| e.to_string())
-        }
         // 只删 CC Switch 里的副本，不替 agy 登出
         AUTH_PROVIDER_AGY_OAUTH => agy_state
-            .0
-            .remove(&account_id)
-            .await
-            .map_err(|e| e.to_string()),
-        // 只删 CC Switch 里的副本，不替 WorkBuddy 登出
-        AUTH_PROVIDER_WORKBUDDY_ACCOUNT => {
-            run_workbuddy(&workbuddy_state.0, move |manager| {
-                manager.remove(&account_id)
-            })
-            .await
-        }
-        // 只删 CC Switch 里的副本，不替 CodeBuddy 登出
-        AUTH_PROVIDER_CODEBUDDY_OAUTH => codebuddy_state
             .0
             .remove(&account_id)
             .await
@@ -821,10 +564,7 @@ pub async fn auth_set_default_account(
     app_state: State<'_, AppState>,
     copilot_state: State<'_, CopilotAuthState>,
     codex_state: State<'_, CodexOAuthState>,
-    xai_state: State<'_, XaiOAuthState>,
     agy_state: State<'_, AgyAccountState>,
-    workbuddy_state: State<'_, WorkBuddyAccountState>,
-    codebuddy_state: State<'_, CodebuddyAccountState>,
     _claude_state: State<'_, ClaudeAccountState>,
 ) -> Result<(), String> {
     let auth_provider = ensure_auth_provider(&auth_provider)?;
@@ -838,13 +578,6 @@ pub async fn auth_set_default_account(
         }
         AUTH_PROVIDER_CODEX_OAUTH => {
             let auth_manager = &codex_state.0;
-            auth_manager
-                .set_default_account(&account_id)
-                .await
-                .map_err(|e| e.to_string())
-        }
-        AUTH_PROVIDER_XAI_OAUTH => {
-            let auth_manager = xai_state.0.write().await;
             auth_manager
                 .set_default_account(&account_id)
                 .await
@@ -865,19 +598,6 @@ pub async fn auth_set_default_account(
             .await
             .map_err(|e| e.to_string())?
         }
-        // 还原这个账号的那组凭据文件（要求 WorkBuddy 已退出）
-        AUTH_PROVIDER_WORKBUDDY_ACCOUNT => {
-            run_workbuddy(&workbuddy_state.0, move |manager| {
-                manager.switch_to(&account_id)
-            })
-            .await
-        }
-        // 切 CodeBuddy 的全局登录（写凭据文件，运行中的 CLI 会自己换号）
-        AUTH_PROVIDER_CODEBUDDY_OAUTH => codebuddy_state
-            .0
-            .switch_to(&account_id)
-            .await
-            .map_err(|e| e.to_string()),
         AUTH_PROVIDER_CLAUDE_OFFICIAL => {
             let _ = account_id;
             Err("Claude accounts are used through the official provider card bound to them".into())
@@ -894,7 +614,6 @@ pub async fn auth_logout(
     auth_provider: String,
     app_state: State<'_, AppState>,
     copilot_state: State<'_, CopilotAuthState>,
-    xai_state: State<'_, XaiOAuthState>,
     agy_state: State<'_, AgyAccountState>,
     claude_state: State<'_, ClaudeAccountState>,
 ) -> Result<(), String> {
@@ -905,21 +624,12 @@ pub async fn auth_logout(
             auth_manager.clear_auth().await.map_err(|e| e.to_string())
         }
         AUTH_PROVIDER_CODEX_OAUTH => logout_codex_oauth_with_switch_lock(app_state.inner()).await,
-        AUTH_PROVIDER_XAI_OAUTH => {
-            // 同 auth_remove_account：只要读锁，联网刷新时不挡住代理和额度查询
-            let auth_manager = xai_state.0.read().await;
-            auth_manager.clear_auth().await.map_err(|e| e.to_string())
-        }
         AUTH_PROVIDER_AGY_OAUTH => agy_state
             .0
             .remove_all()
             .await
             .map(|_| ())
             .map_err(|e| e.to_string()),
-        // WorkBuddy 账号只能逐个删除，没有「删除全部」
-        AUTH_PROVIDER_WORKBUDDY_ACCOUNT => Err("WorkBuddy 账号请逐个删除".to_string()),
-        // CodeBuddy 账号只能逐个删除，没有「删除全部」
-        AUTH_PROVIDER_CODEBUDDY_OAUTH => Err("CodeBuddy 账号请逐个删除".to_string()),
         AUTH_PROVIDER_CLAUDE_OFFICIAL => {
             claude_state.0.remove_all().await?;
             crate::services::provider::claude_official::refresh_live_after_account_change(

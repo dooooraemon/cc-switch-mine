@@ -35,8 +35,8 @@ describe("parseTrayNavigation", () => {
         providerId: "copilot",
       }),
     ).toEqual({ app: "claude", intent: "needsRoute", providerId: "copilot" });
-    expect(parseTrayNavigation({ app: "grokbuild", intent: "add" })).toEqual({
-      app: "grokbuild",
+    expect(parseTrayNavigation({ app: "agy", intent: "add" })).toEqual({
+      app: "agy",
       intent: "add",
       providerId: undefined,
     });

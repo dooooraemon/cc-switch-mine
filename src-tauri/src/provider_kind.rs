@@ -1,6 +1,6 @@
 //! The only place that decides which managed-account upstream a provider is.
 //!
-//! GitHub Copilot, Codex OAuth and xAI OAuth providers declare themselves in
+//! GitHub Copilot and Codex OAuth providers declare themselves in
 //! `meta.providerType`. Copilot providers saved before that field existed carry
 //! only their URL, so the URL fallback for that old data lives here and nowhere
 //! else. `tests::identity_checks_stay_in_provider_kind` fails the build when a
@@ -14,7 +14,6 @@ const COPILOT_URL_MARKER: &str = "githubcopilot.com";
 pub enum ProviderKind {
     GitHubCopilot,
     CodexOAuth,
-    XaiOAuth,
 }
 
 impl ProviderKind {
@@ -23,7 +22,6 @@ impl ProviderKind {
         match provider.meta.as_ref()?.provider_type.as_deref()? {
             "github_copilot" => Some(Self::GitHubCopilot),
             "codex_oauth" => Some(Self::CodexOAuth),
-            "xai_oauth" => Some(Self::XaiOAuth),
             _ => None,
         }
     }
@@ -78,7 +76,6 @@ mod tests {
         let cases = [
             (Some("github_copilot"), Some(ProviderKind::GitHubCopilot)),
             (Some("codex_oauth"), Some(ProviderKind::CodexOAuth)),
-            (Some("xai_oauth"), Some(ProviderKind::XaiOAuth)),
             (Some("newapi"), None),
             (None, None),
         ];
@@ -139,7 +136,6 @@ mod tests {
         "contains(\"githubcopilot.com\")",
         "Some(\"github_copilot\")",
         "Some(\"codex_oauth\")",
-        "Some(\"xai_oauth\")",
         "\"github_copilot\" | ",
     ];
 

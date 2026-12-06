@@ -117,49 +117,6 @@ describe("extractBaseUrlForUsageDetection", () => {
     ).toBe("https://opencode.ai/zen/go/v1");
   });
 
-  it("reads options.baseURL for opencode and baseUrl for pi", () => {
-    expect(
-      extractBaseUrlForUsageDetection("opencode", {
-        options: { baseURL: "https://opencode.ai/zen/go/v1" },
-      }),
-    ).toBe("https://opencode.ai/zen/go/v1");
-    expect(
-      extractBaseUrlForUsageDetection("pi", {
-        baseUrl: "https://opencode.ai/zen/go/v1",
-      }),
-    ).toBe("https://opencode.ai/zen/go/v1");
-    // Oh My Pi reads the same camelCase field shape as Pi; without this case
-    // the dialog cannot auto-pick a template from an omp provider's base URL.
-    expect(
-      extractBaseUrlForUsageDetection("omp", {
-        baseUrl: "https://opencode.ai/zen/go/v1",
-      }),
-    ).toBe("https://opencode.ai/zen/go/v1");
-  });
-
-  it("reads the remaining apps' native base URL fields", () => {
-    const kimi = "https://api.kimi.com/coding/v1";
-    expect(
-      extractBaseUrlForUsageDetection("gemini", {
-        env: { GOOGLE_GEMINI_BASE_URL: kimi },
-      }),
-    ).toBe(kimi);
-    expect(
-      extractBaseUrlForUsageDetection("grokbuild", {
-        config: `[models]\ndefault = "k"\n\n[model.k]\nmodel = "kimi-for-coding"\nbase_url = "${kimi}"\n`,
-      }),
-    ).toBe(kimi);
-    expect(extractBaseUrlForUsageDetection("hermes", { base_url: kimi })).toBe(
-      kimi,
-    );
-    expect(extractBaseUrlForUsageDetection("openclaw", { baseUrl: kimi })).toBe(
-      kimi,
-    );
-    expect(
-      extractBaseUrlForUsageDetection("mcode", { options: { baseURL: kimi } }),
-    ).toBe(kimi);
-  });
-
   it("returns null for unknown apps", () => {
     expect(
       extractBaseUrlForUsageDetection("unknown", { baseUrl: "https://x" }),
@@ -171,30 +128,6 @@ type TestProvider = {
   settingsConfig?: Record<string, any>;
   meta?: Record<string, any>;
 };
-
-describe("options.baseURL apps", () => {
-  it("reads DeepSeek Harness and ZCode cards like OpenCode", () => {
-    for (const appId of ["dsh", "zcode"]) {
-      expect(
-        extractBaseUrlForUsageDetection(appId, {
-          options: { baseURL: "https://open.bigmodel.cn/api/anthropic" },
-        }),
-      ).toBe("https://open.bigmodel.cn/api/anthropic");
-    }
-    // ZCode 是智谱的客户端：GLM Coding Plan 卡新建时就要自动开额度
-    const zcode = injectCodingPlanUsageScript("zcode", {
-      settingsConfig: {
-        kind: "anthropic",
-        options: { baseURL: "https://open.bigmodel.cn/api/anthropic" },
-      },
-    }) as TestProvider;
-    expect(zcode.meta?.usage_script).toMatchObject({
-      enabled: true,
-      templateType: "token_plan",
-      codingPlanProvider: "zhipu",
-    });
-  });
-});
 
 describe("injectCodingPlanUsageScript", () => {
   const inject = (appId: string, provider: TestProvider) =>
@@ -227,18 +160,6 @@ describe("injectCodingPlanUsageScript", () => {
         settingsConfig: { config: OPENCODE_GO_CODEX_TOML },
       }),
     );
-    expectInjected(
-      inject("opencode", {
-        settingsConfig: {
-          options: { baseURL: "https://opencode.ai/zen/go/v1" },
-        },
-      }),
-    );
-    expectInjected(
-      inject("pi", {
-        settingsConfig: { baseUrl: "https://opencode.ai/zen/go/v1" },
-      }),
-    );
   });
 
   it("keeps the existing claude behavior for other coding plans", () => {
@@ -264,13 +185,6 @@ describe("injectCodingPlanUsageScript", () => {
         }).meta?.usage_script,
       ).toMatchObject({ enabled: true, codingPlanProvider: "kimi" });
     }
-    expect(
-      inject("kimi", {
-        settingsConfig: {
-          provider: { type: "kimi", base_url: "https://api.kimi.ai/coding/v1" },
-        },
-      }).meta?.usage_script,
-    ).toMatchObject({ enabled: true, codingPlanProvider: "kimi" });
     // 近似 host 不注入
     expect(
       inject("claude", {
@@ -285,31 +199,38 @@ describe("injectCodingPlanUsageScript", () => {
 
   it("injects every coding plan for non-claude apps", () => {
     expect(
-      inject("opencode", {
+      inject("claude-desktop", {
         settingsConfig: {
-          options: { baseURL: "https://open.bigmodel.cn/api/anthropic" },
+          env: { ANTHROPIC_BASE_URL: "https://open.bigmodel.cn/api/anthropic" },
         },
       }).meta?.usage_script,
     ).toMatchObject({ enabled: true, codingPlanProvider: "zhipu" });
     expect(
-      inject("hermes", {
-        settingsConfig: { base_url: "https://api.kimi.com/coding/v1" },
+      inject("codex", {
+        settingsConfig: {
+          config:
+            'model_provider = "kimi"\n\n[model_providers.kimi]\nbase_url = "https://api.kimi.com/coding/v1"\n',
+        },
       }).meta?.usage_script,
     ).toMatchObject({ enabled: true, codingPlanProvider: "kimi" });
   });
 
   it("keeps ZenMux claude-only", () => {
-    const settingsConfig = { options: { baseURL: "https://zenmux.ai/api/v1" } };
+    const settingsConfig = {
+      config:
+        'model_provider = "zenmux"\n\n[model_providers.zenmux]\nbase_url = "https://zenmux.ai/api/v1"\n',
+    };
     expect(
-      inject("opencode", { settingsConfig }).meta?.usage_script,
+      inject("codex", { settingsConfig }).meta?.usage_script,
     ).toBeUndefined();
   });
 
   it("preselects Volcengine without enabling it (needs AccessKey first)", () => {
     expect(
-      inject("opencode", {
+      inject("codex", {
         settingsConfig: {
-          options: { baseURL: "https://ark.cn-beijing.volces.com/api/plan/v3" },
+          config:
+            'model_provider = "volc"\n\n[model_providers.volc]\nbase_url = "https://ark.cn-beijing.volces.com/api/plan/v3"\n',
         },
       }).meta?.usage_script,
     ).toMatchObject({

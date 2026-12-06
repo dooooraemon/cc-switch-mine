@@ -105,10 +105,6 @@ impl Provider {
         ProviderKind::declared(self) == Some(ProviderKind::CodexOAuth)
     }
 
-    pub fn is_xai_oauth(&self) -> bool {
-        ProviderKind::declared(self) == Some(ProviderKind::XaiOAuth)
-    }
-
     pub fn is_github_copilot(&self) -> bool {
         ProviderKind::of(self) == Some(ProviderKind::GitHubCopilot)
     }
@@ -116,18 +112,17 @@ impl Provider {
     pub fn uses_managed_account_auth(&self) -> bool {
         self.is_github_copilot()
             || self.is_codex_oauth()
-            || self.is_xai_oauth()
             || self.claude_base_url_contains("chatgpt.com/backend-api/codex")
     }
 
-    /// Third-party managed OAuth (xai_oauth, github_copilot, …): the real
+    /// Third-party managed OAuth (github_copilot, …): the real
     /// credential is injected per-request by the local proxy, so the card is
     /// keyless by design and its stored config is only an upstream snapshot.
     /// `codex_oauth` is deliberately excluded — the official ChatGPT login
     /// in auth.json IS its credential, so the `requires_openai_auth = true`
     /// fallback is its correct shape, never a legacy leftover.
     pub fn uses_proxy_injected_oauth(&self) -> bool {
-        self.is_xai_oauth() || self.is_github_copilot()
+        self.is_github_copilot()
     }
 
     /// Whether the provider form's "auth field" was explicitly set to
@@ -139,11 +134,6 @@ impl Provider {
             .and_then(|m| m.api_key_field.as_deref())
             .map(|field| field.eq_ignore_ascii_case("ANTHROPIC_API_KEY"))
             .unwrap_or(false)
-    }
-
-    /// The stored OpenCode source format; only native declarations record one.
-    pub fn opencode_config_format(&self) -> Option<OpenCodeConfigFormat> {
-        self.meta.as_ref().and_then(|m| m.opencode_config_format)
     }
 
     fn claude_base_url_contains(&self, needle: &str) -> bool {
@@ -205,11 +195,6 @@ impl Provider {
         }
 
         let (base_url, api_key) = match app_type {
-            AppType::Qoder => {
-                let key = str_at(settings.get("apiKey"));
-                let key = crate::qoder_config::resolve_credential(&key);
-                (str_at(settings.get("baseUrl")), key)
-            }
             // Codex keeps its key in `auth.OPENAI_API_KEY` and its base URL
             // inside a TOML `config` string, not in an `env` map.
             AppType::Codex => {
@@ -222,31 +207,13 @@ impl Provider {
                     .unwrap_or_default();
                 (base_url, api_key)
             }
-            // Gemini uses Google-specific env keys (with a legacy GOOGLE_API_KEY fallback).
-            AppType::Gemini | AppType::Agy => {
+            // Agy uses Google-specific env keys (with a legacy GOOGLE_API_KEY fallback).
+            AppType::Agy => {
                 let env = settings.get("env");
                 let base_url = str_at(env.and_then(|e| e.get("GOOGLE_GEMINI_BASE_URL")));
                 let api_key = first_non_empty(env, &["GEMINI_API_KEY", "GOOGLE_API_KEY"]);
                 (base_url, api_key)
             }
-            // GrokBuild 的 base_url 与 api_key 必须各自解析：extract_credentials 在
-            // 凭据缺失时整个 Option 变 None，一并 unwrap_or_default 会把明明写在
-            // 配置里的 base_url 也清成空串。凭据缺失是常态（env_key 指向的变量在
-            // GUI 进程里读不到），端点不该被连坐——否则用量脚本的 {{baseUrl}} 变成
-            // 相对路径、余额查询只报「API key is empty」掩盖真因。
-            // 与上面 Codex 分支的写法保持一致。
-            AppType::GrokBuild => {
-                let config_text = settings.get("config").and_then(Value::as_str);
-                let base_url = config_text
-                    .and_then(crate::grok_config::extract_base_url)
-                    .unwrap_or_default();
-                let api_key = config_text
-                    .and_then(crate::grok_config::extract_credentials)
-                    .map(|(_, api_key)| api_key)
-                    .unwrap_or_default();
-                (base_url, api_key)
-            }
-            // Hermes (config.yaml) flattens credentials at the top level, snake_case.
             // Copilot CLI 自带模型卡：provider 节点（旧版环境变量形状兜底）。
             AppType::Copilot => {
                 let converted = crate::copilot_config::convert_legacy_settings(settings);
@@ -254,78 +221,6 @@ impl Provider {
                 (
                     str_at(provider.and_then(|p| p.get("baseUrl"))),
                     first_non_empty(provider, &["apiKey", "bearerToken"]),
-                )
-            }
-            AppType::Dsh => (
-                str_at(settings.pointer("/options/baseURL")),
-                str_at(settings.pointer("/options/apiKey")),
-            ),
-            AppType::Kimi => (
-                str_at(settings.pointer("/provider/base_url")),
-                str_at(settings.pointer("/provider/api_key")),
-            ),
-            AppType::Hermes => (
-                str_at(settings.get("base_url")),
-                str_at(settings.get("api_key")),
-            ),
-            // OpenClaw (openclaw.json) flattens credentials at the top level, camelCase.
-            AppType::OpenClaw => (
-                str_at(settings.get("baseUrl")),
-                str_at(settings.get("apiKey")),
-            ),
-            // CodeBuddy models.json entries keep the full chat/completions endpoint in
-            // `url`; usage scripts expect the API base, same trim as WorkBuddy.
-            AppType::Codebuddy => {
-                let url = str_at(settings.get("url"));
-                let base_url = url
-                    .trim_end_matches('/')
-                    .strip_suffix("/chat/completions")
-                    .map(str::to_string)
-                    .unwrap_or(url);
-                (base_url, str_at(settings.get("apiKey")))
-            }
-            // Pi custom providers use the native models.json field names. Pi expands
-            // `$NAME` references in `apiKey`, so resolve them before sending (#8822).
-            AppType::Pi => (
-                crate::pi_config::provider_base_url(settings).unwrap_or_default(),
-                crate::pi_config::resolve_usage_api_key(&str_at(settings.get("apiKey"))),
-            ),
-            // WorkBuddy models.json: shared `url` / `apiKey`, or per-model overrides.
-            AppType::WorkBuddy => {
-                let first_model = settings
-                    .get("models")
-                    .and_then(Value::as_array)
-                    .and_then(|models| models.first());
-                let pick = |field: &str| {
-                    let shared = str_at(settings.get(field));
-                    if shared.is_empty() {
-                        str_at(first_model.and_then(|model| model.get(field)))
-                    } else {
-                        shared
-                    }
-                };
-                let url = pick("url");
-                let base_url = url
-                    .trim_end_matches('/')
-                    .strip_suffix("/chat/completions")
-                    .map(str::to_string)
-                    .unwrap_or(url);
-                (base_url, pick("apiKey"))
-            }
-            // OpenCode (OMO) nests credentials under `options` (the SDK options object).
-            AppType::OpenCode | AppType::Mcode => {
-                let options = settings.get("options");
-                (
-                    str_at(options.and_then(|o| o.get("baseURL"))),
-                    str_at(options.and_then(|o| o.get("apiKey"))),
-                )
-            }
-            // ZCode nests credentials under `options` (baseURL/apiKey), same as OpenCode.
-            AppType::ZCode => {
-                let options = settings.get("options");
-                (
-                    str_at(options.and_then(|o| o.get("baseURL"))),
-                    str_at(options.and_then(|o| o.get("apiKey"))),
                 )
             }
             // Claude and Claude Desktop both use the Anthropic-style env map, keeping
@@ -345,12 +240,6 @@ impl Provider {
                 );
                 (base_url, api_key)
             }
-            // Oh My Pi custom providers use the models.yml field names. omp reads `apiKey` as
-            // an environment variable name first, so resolve it before sending.
-            AppType::Omp => (
-                crate::omp_config::provider_base_url(settings).unwrap_or_default(),
-                crate::omp_config::resolve_usage_api_key(&str_at(settings.get("apiKey"))),
-            ),
         };
 
         // Normalize like the JS-script path (extract_base_url_from_provider) so a
@@ -700,13 +589,6 @@ pub struct ProviderMeta {
     /// `None` 表示旧数据/未知状态，`Some(false)` 表示明确仅存在于数据库中。
     #[serde(rename = "liveConfigManaged", skip_serializing_if = "Option::is_none")]
     pub live_config_managed: Option<bool>,
-    /// Source format for OpenCode entries whose fields alone are ambiguous
-    /// (for example, a native V2 built-in provider containing only models).
-    #[serde(
-        rename = "opencodeConfigFormat",
-        skip_serializing_if = "Option::is_none"
-    )]
-    pub opencode_config_format: Option<OpenCodeConfigFormat>,
     /// 供应商类型标识（用于特殊供应商检测）
     /// - "github_copilot": GitHub Copilot 供应商
     #[serde(rename = "providerType", skip_serializing_if = "Option::is_none")]
@@ -813,8 +695,6 @@ pub struct UniversalProviderApps {
     pub claude: bool,
     #[serde(default)]
     pub codex: bool,
-    #[serde(default)]
-    pub gemini: bool,
 }
 
 /// Claude 模型配置
@@ -849,14 +729,6 @@ pub struct CodexModelConfig {
     pub reasoning_effort: Option<String>,
 }
 
-/// Gemini 模型配置
-#[derive(Debug, Clone, Serialize, Deserialize, Default)]
-pub struct GeminiModelConfig {
-    /// 模型名称
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub model: Option<String>,
-}
-
 /// 各应用的模型配置
 #[derive(Debug, Clone, Serialize, Deserialize, Default)]
 pub struct UniversalProviderModels {
@@ -864,8 +736,6 @@ pub struct UniversalProviderModels {
     pub claude: Option<ClaudeModelConfig>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub codex: Option<CodexModelConfig>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub gemini: Option<GeminiModelConfig>,
 }
 
 /// 统一供应商（跨应用共享配置）
@@ -875,7 +745,7 @@ pub struct UniversalProvider {
     pub id: String,
     /// 供应商名称
     pub name: String,
-    /// 供应商类型（如 "newapi", "custom"）
+    /// 供应商类型（如 "custom_gateway", "custom"）
     #[serde(rename = "providerType")]
     pub provider_type: String,
     /// 应用启用状态
@@ -1025,7 +895,7 @@ model = "{model}"
 model_reasoning_effort = "{reasoning_effort}"
 
 [model_providers.custom]
-name = "NewAPI"
+name = "custom"
 base_url = "{codex_base_url}"
 wire_api = "responses"
 requires_openai_auth = true"#
@@ -1053,256 +923,13 @@ requires_openai_auth = true"#
             in_failover_queue: false,
         })
     }
-
-    /// 生成 Gemini 供应商配置
-    pub fn to_gemini_provider(&self) -> Option<Provider> {
-        if !self.apps.gemini {
-            return None;
-        }
-
-        let models = self.models.gemini.as_ref();
-        let model = models
-            .and_then(|m| m.model.clone())
-            .unwrap_or_else(|| "gemini-2.5-pro".to_string());
-
-        let settings_config = serde_json::json!({
-            "env": {
-                "GOOGLE_GEMINI_BASE_URL": self.base_url,
-                "GEMINI_API_KEY": self.api_key,
-                "GEMINI_MODEL": model,
-            }
-        });
-
-        Some(Provider {
-            id: format!("universal-gemini-{}", self.id),
-            name: self.name.clone(),
-            settings_config,
-            website_url: self.website_url.clone(),
-            category: Some("aggregator".to_string()),
-            created_at: self.created_at,
-            sort_index: self.sort_index,
-            notes: self.notes.clone(),
-            meta: self.meta.clone(),
-            icon: self.icon.clone(),
-            icon_color: self.icon_color.clone(),
-            in_failover_queue: false,
-        })
-    }
-}
-
-// ============================================================================
-// OpenCode 供应商配置结构
-// ============================================================================
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "lowercase")]
-pub enum OpenCodeConfigFormat {
-    V1,
-    V2,
-}
-
-/// OpenCode 供应商的 settings_config 结构
-///
-/// OpenCode 使用 AI SDK 包名来指定供应商类型，与其他应用的配置格式不同。
-/// 配置示例：
-/// ```json
-/// {
-///   "npm": "@ai-sdk/openai-compatible",
-///   "options": { "baseURL": "https://api.example.com/v1", "apiKey": "sk-xxx" },
-///   "models": { "gpt-4o": { "name": "GPT-4o" } }
-/// }
-/// ```
-#[derive(Debug, Clone, Serialize, Deserialize)]
-pub struct OpenCodeProviderConfig {
-    /// AI SDK 包名，如 "@ai-sdk/openai-compatible", "@ai-sdk/anthropic"
-    /// 内置供应商可以省略，沿用 OpenCode 的包和模型定义。
-    #[serde(default, skip_serializing_if = "String::is_empty")]
-    pub npm: String,
-
-    /// 供应商名称（可选，用于显示）
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub name: Option<String>,
-
-    /// 供应商选项（API 密钥、基础 URL 等）
-    #[serde(default)]
-    pub options: OpenCodeProviderOptions,
-
-    /// 模型定义映射
-    #[serde(default)]
-    pub models: HashMap<String, OpenCodeModel>,
-}
-
-impl Default for OpenCodeProviderConfig {
-    fn default() -> Self {
-        Self {
-            npm: "@ai-sdk/openai-compatible".to_string(),
-            name: None,
-            options: OpenCodeProviderOptions::default(),
-            models: HashMap::new(),
-        }
-    }
-}
-
-/// OpenCode 供应商选项
-#[derive(Debug, Clone, Serialize, Deserialize, Default)]
-pub struct OpenCodeProviderOptions {
-    /// API 基础 URL
-    #[serde(rename = "baseURL", skip_serializing_if = "Option::is_none")]
-    pub base_url: Option<String>,
-
-    /// API 密钥（支持环境变量引用，如 "{env:API_KEY}"）
-    #[serde(rename = "apiKey", skip_serializing_if = "Option::is_none")]
-    pub api_key: Option<String>,
-
-    /// 自定义请求头
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub headers: Option<HashMap<String, String>>,
-
-    /// 额外选项（timeout, setCacheKey 等）
-    /// 使用 flatten 捕获所有未明确定义的字段
-    #[serde(flatten, default, skip_serializing_if = "HashMap::is_empty")]
-    pub extra: HashMap<String, Value>,
-}
-
-/// OpenCode 模型定义
-#[derive(Debug, Clone, Serialize, Deserialize)]
-pub struct OpenCodeModel {
-    /// 模型显示名称
-    #[serde(default, skip_serializing_if = "String::is_empty")]
-    pub name: String,
-
-    /// 模型限制（上下文和输出 token 数）
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub limit: Option<OpenCodeModelLimit>,
-
-    /// 模型额外选项（provider 路由等）
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub options: Option<HashMap<String, Value>>,
-
-    /// 额外字段（cost、modalities、thinking、variants 等）
-    /// 使用 flatten 捕获所有未明确定义的字段
-    #[serde(flatten, default, skip_serializing_if = "HashMap::is_empty")]
-    pub extra: HashMap<String, Value>,
-}
-
-/// OpenCode 模型限制
-#[derive(Debug, Clone, Serialize, Deserialize, Default)]
-pub struct OpenCodeModelLimit {
-    /// 上下文 token 限制
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub context: Option<u64>,
-
-    /// 输出 token 限制
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub output: Option<u64>,
-}
-
-// ============================================================================
-// ZCode 供应商配置结构
-// ============================================================================
-
-/// ZCode 供应商的 settings_config 结构
-///
-/// ZCode (zcode.z.ai) 的个人供应商规则位于 `~/.zcode/v2/provider_config.json`，
-/// 通过 `kind` 字段指定供应商类型（anthropic / openai-compatible / openai），
-/// 凭据嵌套在 `options`（baseURL / apiKey），与 OpenCode 结构类似。
-#[derive(Debug, Clone, Serialize, Deserialize, Default)]
-pub struct ZCodeProviderConfig {
-    /// 供应商显示名称
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub name: Option<String>,
-
-    /// 供应商类型："anthropic" | "openai-compatible" | "openai"
-    #[serde(default)]
-    pub kind: String,
-
-    /// 供应商选项（API 密钥、基础 URL 等）
-    #[serde(default)]
-    pub options: ZCodeProviderOptions,
-
-    /// 是否启用（可为 true/false/null）
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub enabled: Option<bool>,
-
-    /// 来源标记（如 "custom"）
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub source: Option<String>,
-
-    /// 模型定义映射（IndexMap 保持用户配置的模型顺序，写入 modelOrder 时不变）
-    #[serde(default)]
-    pub models: IndexMap<String, ZCodeModel>,
-
-    /// 捕获所有未明确定义的顶层字段，确保 import/live-sync 不会丢失
-    /// ZCode 配置中的额外属性。
-    #[serde(flatten, default, skip_serializing_if = "HashMap::is_empty")]
-    pub extra: HashMap<String, Value>,
-}
-
-/// ZCode 供应商选项
-#[derive(Debug, Clone, Serialize, Deserialize, Default)]
-pub struct ZCodeProviderOptions {
-    /// API 基础 URL
-    #[serde(rename = "baseURL", skip_serializing_if = "Option::is_none")]
-    pub base_url: Option<String>,
-
-    /// API 密钥
-    #[serde(rename = "apiKey", skip_serializing_if = "Option::is_none")]
-    pub api_key: Option<String>,
-
-    /// 额外选项（headers 等）
-    #[serde(flatten, default, skip_serializing_if = "HashMap::is_empty")]
-    pub extra: HashMap<String, Value>,
-}
-
-/// ZCode 模型定义
-#[derive(Debug, Clone, Serialize, Deserialize, Default)]
-pub struct ZCodeModel {
-    /// 模型限制（上下文和输出 token 数）
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub limit: Option<ZCodeModelLimit>,
-
-    /// 模型输入/输出模态
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub modalities: Option<ZCodeModelModalities>,
-
-    /// reasoning 能力描述
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub reasoning: Option<Value>,
-
-    /// 额外字段
-    #[serde(flatten, default, skip_serializing_if = "HashMap::is_empty")]
-    pub extra: HashMap<String, Value>,
-}
-
-/// ZCode 模型限制
-#[derive(Debug, Clone, Serialize, Deserialize, Default)]
-pub struct ZCodeModelLimit {
-    /// 上下文 token 限制
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub context: Option<u64>,
-
-    /// 输出 token 限制
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub output: Option<u64>,
-}
-
-/// ZCode 模型输入/输出模态
-#[derive(Debug, Clone, Serialize, Deserialize, Default)]
-pub struct ZCodeModelModalities {
-    /// 输入模态（如 ["text"]）
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub input: Vec<String>,
-
-    /// 输出模态（如 ["text"]）
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub output: Vec<String>,
 }
 
 #[cfg(test)]
 mod tests {
     use super::{
-        ClaudeModelConfig, CodexCopilotApiFormat, CodexModelConfig, GeminiModelConfig,
-        LocalProxyRequestOverrides, OpenCodeProviderConfig, Provider, ProviderManager,
+        ClaudeModelConfig, CodexCopilotApiFormat, CodexModelConfig,
+        LocalProxyRequestOverrides, Provider, ProviderManager,
         ProviderMeta, UniversalProvider,
     };
     use serde_json::json;
@@ -1314,7 +941,6 @@ mod tests {
         assert!(!provider.uses_proxy_injected_oauth());
 
         for (provider_type, expected) in [
-            ("xai_oauth", true),
             ("github_copilot", true),
             // the official ChatGPT login IS this card's credential — its
             // auth.json fallback shape must never be neutralized
@@ -1688,65 +1314,6 @@ mod tests {
     }
 
     #[test]
-    fn universal_provider_to_gemini_provider_defaults_model() {
-        let mut universal = UniversalProvider::new(
-            "u1".to_string(),
-            "Universal".to_string(),
-            "newapi".to_string(),
-            "https://api.example.com".to_string(),
-            "api-key".to_string(),
-        );
-        universal.apps.gemini = true;
-
-        let provider = universal.to_gemini_provider().expect("gemini provider");
-
-        assert_eq!(
-            provider
-                .settings_config
-                .pointer("/env/GEMINI_MODEL")
-                .and_then(|item| item.as_str()),
-            Some("gemini-2.5-pro")
-        );
-    }
-
-    #[test]
-    fn universal_provider_to_gemini_provider_uses_model() {
-        let mut universal = UniversalProvider::new(
-            "u1".to_string(),
-            "Universal".to_string(),
-            "newapi".to_string(),
-            "https://api.example.com".to_string(),
-            "api-key".to_string(),
-        );
-        universal.apps.gemini = true;
-        universal.models.gemini = Some(GeminiModelConfig {
-            model: Some("gemini-custom".to_string()),
-        });
-
-        let provider = universal.to_gemini_provider().expect("gemini provider");
-
-        assert_eq!(
-            provider
-                .settings_config
-                .pointer("/env/GEMINI_MODEL")
-                .and_then(|item| item.as_str()),
-            Some("gemini-custom")
-        );
-    }
-
-    #[test]
-    fn opencode_provider_config_defaults() {
-        let config = OpenCodeProviderConfig::default();
-        assert_eq!(config.npm, "@ai-sdk/openai-compatible");
-        assert!(config.name.is_none());
-        assert!(config.models.is_empty());
-        assert!(config.options.base_url.is_none());
-        assert!(config.options.api_key.is_none());
-        assert!(config.options.headers.is_none());
-        assert!(config.options.extra.is_empty());
-    }
-
-    #[test]
     fn universal_codex_provider_origin_base_url_adds_v1() {
         let mut p = UniversalProvider::new(
             "id".to_string(),
@@ -1847,14 +1414,14 @@ mod tests {
     }
 
     #[test]
-    fn resolve_credentials_gemini_env_with_google_fallback() {
+    fn resolve_credentials_agy_env_with_google_fallback() {
         let p = provider_with(json!({
             "env": {
                 "GOOGLE_GEMINI_BASE_URL": "https://generativelanguage.googleapis.com",
                 "GOOGLE_API_KEY": "g-legacy",
             }
         }));
-        let (base_url, api_key) = p.resolve_usage_credentials(&AppType::Gemini);
+        let (base_url, api_key) = p.resolve_usage_credentials(&AppType::Agy);
         assert_eq!(base_url, "https://generativelanguage.googleapis.com");
         assert_eq!(api_key, "g-legacy");
     }
@@ -1877,7 +1444,7 @@ mod tests {
     }
 
     #[test]
-    fn resolve_credentials_gemini_skips_empty_primary_key() {
+    fn resolve_credentials_agy_skips_empty_primary_key() {
         let p = provider_with(json!({
             "env": {
                 "GOOGLE_GEMINI_BASE_URL": "https://generativelanguage.googleapis.com",
@@ -1885,105 +1452,8 @@ mod tests {
                 "GOOGLE_API_KEY": "g-real",
             }
         }));
-        let (_, api_key) = p.resolve_usage_credentials(&AppType::Gemini);
+        let (_, api_key) = p.resolve_usage_credentials(&AppType::Agy);
         assert_eq!(api_key, "g-real");
-    }
-
-    #[test]
-    fn resolve_credentials_hermes_snake_case() {
-        let p = provider_with(json!({
-            "base_url": "https://api.deepseek.com",
-            "api_key": "sk-hermes",
-        }));
-        assert_eq!(
-            p.resolve_usage_credentials(&AppType::Hermes),
-            (
-                "https://api.deepseek.com".to_string(),
-                "sk-hermes".to_string()
-            )
-        );
-    }
-
-    #[test]
-    fn resolve_credentials_codebuddy_trims_chat_completions() {
-        let p = provider_with(json!({
-            "id": "deepseek-chat",
-            "url": "https://api.deepseek.com/v1/chat/completions/",
-            "apiKey": "sk-codebuddy",
-        }));
-        assert_eq!(
-            p.resolve_usage_credentials(&AppType::Codebuddy),
-            (
-                "https://api.deepseek.com/v1".to_string(),
-                "sk-codebuddy".to_string()
-            )
-        );
-    }
-
-    #[test]
-    fn resolve_credentials_openclaw_camel_case() {
-        let p = provider_with(json!({
-            "baseUrl": "https://api.deepseek.com",
-            "apiKey": "sk-openclaw",
-        }));
-        assert_eq!(
-            p.resolve_usage_credentials(&AppType::OpenClaw),
-            (
-                "https://api.deepseek.com".to_string(),
-                "sk-openclaw".to_string()
-            )
-        );
-    }
-
-    #[test]
-    fn resolve_credentials_pi_uses_native_model_level_base_url() {
-        let p = provider_with(json!({
-            "apiKey": "sk-pi",
-            "models": [{
-                "id": "model-a",
-                "api": "openai-completions",
-                "baseUrl": "https://api.example.com/v1/"
-            }]
-        }));
-        assert_eq!(
-            p.resolve_usage_credentials(&AppType::Pi),
-            (
-                "https://api.example.com/v1".to_string(),
-                "sk-pi".to_string()
-            )
-        );
-    }
-
-    #[test]
-    fn resolve_credentials_pi_never_sends_key_references_literally() {
-        for reference in ["$CC_SWITCH_TEST_UNSET_8822", "!echo sk-from-command"] {
-            let p = provider_with(json!({
-                "baseUrl": "https://api.example.com/v1",
-                "apiKey": reference,
-            }));
-            assert_eq!(p.resolve_usage_credentials(&AppType::Pi).1, "");
-        }
-    }
-
-    #[test]
-    fn resolve_credentials_opencode_options() {
-        // OpenCode (OMO) nests creds under options.{baseURL,apiKey}; useOpencodeFormState
-        // writes config.options.apiKey, so the stored provider keeps them there.
-        let p = provider_with(json!({
-            "npm": "@ai-sdk/openai-compatible",
-            "options": {
-                "baseURL": "https://api.deepseek.com/v1",
-                "apiKey": "sk-opencode",
-                "setCacheKey": true,
-            }
-        }));
-        assert_eq!(
-            p.resolve_usage_credentials(&AppType::OpenCode),
-            (
-                "https://api.deepseek.com/v1".to_string(),
-                "sk-opencode".to_string()
-            )
-        );
     }
 
     #[test]

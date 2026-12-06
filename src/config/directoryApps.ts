@@ -1,5 +1,4 @@
 import type { AppId } from "@/lib/api";
-import { qoderEdition } from "@/config/qoder";
 import type { Settings } from "@/types";
 
 /**
@@ -30,69 +29,6 @@ export const DIRECTORY_APPS = [
     syncsLive: true,
   },
   {
-    app: "gemini",
-    field: "geminiConfigDir",
-    defaultFolder: ".gemini",
-    placeholderKey: "settings.browsePlaceholderGemini",
-    syncsLive: true,
-  },
-  {
-    app: "grokbuild",
-    field: "grokConfigDir",
-    defaultFolder: ".grok",
-    placeholderKey: "settings.browsePlaceholderGrok",
-    syncsLive: true,
-  },
-  {
-    app: "opencode",
-    field: "opencodeConfigDir",
-    defaultFolder: ".config/opencode",
-    placeholderKey: "settings.browsePlaceholderOpencode",
-    syncsLive: true,
-  },
-  {
-    app: "openclaw",
-    field: "openclawConfigDir",
-    defaultFolder: ".openclaw",
-    placeholderKey: "settings.browsePlaceholderOpenclaw",
-    syncsLive: true,
-  },
-  {
-    app: "hermes",
-    field: "hermesConfigDir",
-    defaultFolder: ".hermes",
-    placeholderKey: "settings.browsePlaceholderHermes",
-    syncsLive: true,
-  },
-  {
-    app: "pi",
-    field: "piConfigDir",
-    defaultFolder: ".pi/agent",
-    placeholderKey: "settings.browsePlaceholderPi",
-    syncsLive: false,
-  },
-  {
-    app: "mcode",
-    field: "mcodeConfigDir",
-    defaultFolder: ".minimax",
-    placeholderKey: "settings.browsePlaceholderMcode",
-    syncsLive: false,
-  },
-  {
-    app: "kimi",
-    field: "kimiConfigDir",
-    defaultFolder: ".kimi-code",
-    placeholderKey: "settings.browsePlaceholderKimi",
-    syncsLive: false,
-  },
-  {
-    app: "dsh",
-    field: "dshConfigDir",
-    defaultFolder: ".dsh",
-    placeholderKey: "settings.browsePlaceholderDsh",
-    syncsLive: false,
-  },
-  {
     app: "agy",
     field: "agyConfigDir",
     defaultFolder: ".gemini",
@@ -100,45 +36,10 @@ export const DIRECTORY_APPS = [
     syncsLive: true,
   },
   {
-    app: "omp",
-    field: "ompConfigDir",
-    defaultFolder: ".omp/agent",
-    placeholderKey: "settings.browsePlaceholderOmp",
-    syncsLive: false,
-  },
-  {
     app: "copilot",
     field: "copilotConfigDir",
     defaultFolder: ".copilot",
     placeholderKey: "settings.browsePlaceholderCopilot",
-    syncsLive: false,
-  },
-  {
-    app: "workbuddy",
-    field: "workbuddyConfigDir",
-    defaultFolder: ".workbuddy",
-    placeholderKey: "settings.browsePlaceholderWorkbuddy",
-    syncsLive: true,
-  },
-  {
-    app: "codebuddy",
-    field: "codebuddyConfigDir",
-    defaultFolder: ".codebuddy",
-    placeholderKey: "settings.browsePlaceholderCodebuddy",
-    syncsLive: false,
-  },
-  {
-    app: "zcode",
-    field: "zcodeConfigDir",
-    defaultFolder: ".zcode",
-    placeholderKey: "settings.browsePlaceholderZcode",
-    syncsLive: true,
-  },
-  {
-    app: "qoder",
-    field: "qoderConfigDir",
-    defaultFolder: ".qoder",
-    placeholderKey: "settings.browsePlaceholderQoder",
     syncsLive: false,
   },
 ] as const satisfies readonly {
@@ -151,24 +52,16 @@ export const DIRECTORY_APPS = [
 
 type DirectoryApp = (typeof DIRECTORY_APPS)[number];
 export type DirectoryAppId = DirectoryApp["app"];
-export type DirectoryField = DirectoryApp["field"] | "qoderCnConfigDir";
+export type DirectoryField = DirectoryApp["field"];
 export type DirectoryFields = Pick<Settings, DirectoryField>;
 
-/** 含按版本拆分的全部目录覆盖字段（Qoder 额外带国内版 `qoderCnConfigDir`）。 */
-export const ALL_DIRECTORY_FIELDS: readonly DirectoryField[] = [
-  ...DIRECTORY_APPS.map(({ field }) => field),
-  "qoderCnConfigDir",
-];
+/** 全部目录覆盖字段。 */
+export const ALL_DIRECTORY_FIELDS: readonly DirectoryField[] =
+  DIRECTORY_APPS.map(({ field }) => field);
 
-/** 按当前激活版本解析应用在设置中对应的目录覆盖字段。 */
-export const directoryFieldForApp = (
-  app: DirectoryAppId,
-  settings?: Pick<Settings, "qoderEdition" | "language"> | null,
-  language?: string,
-): DirectoryField =>
-  app === "qoder" && qoderEdition(settings, language) === "cn"
-    ? "qoderCnConfigDir"
-    : DIRECTORY_APP[app].field;
+/** 解析应用在设置中对应的目录覆盖字段。 */
+export const directoryFieldForApp = (app: DirectoryAppId): DirectoryField =>
+  DIRECTORY_APP[app].field;
 
 // 编译期保证每个 AppId 都在 DIRECTORY_APPS 中有对应条目。
 type _AssertAllAppsCovered =

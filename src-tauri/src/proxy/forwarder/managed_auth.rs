@@ -1,4 +1,4 @@
-//! Live tokens for managed-account providers (GitHub Copilot, Codex OAuth, xAI OAuth).
+//! Live tokens for managed-account providers (GitHub Copilot, Codex OAuth).
 
 use super::*;
 
@@ -117,45 +117,6 @@ impl RequestForwarder {
             Err(e) => {
                 log::error!("[CodexOAuth] 获取 access_token 失败: {e}");
                 Err(ProxyError::AuthError(format!("Codex OAuth 认证失败: {e}")))
-            }
-        }
-    }
-
-    /// Live access token for the xAI account bound in `provider.meta` (the
-    /// default account when none is bound). Invalid refresh credentials are
-    /// persisted as requiring re-authentication by the manager.
-    pub(super) async fn xai_oauth_access_token(
-        &self,
-        provider: &Provider,
-    ) -> Result<String, ProxyError> {
-        let Some(app_handle) = &self.app_handle else {
-            return Err(ProxyError::AuthError(
-                "xAI OAuth 认证不可用（无 AppHandle）".to_string(),
-            ));
-        };
-        let xai_state = app_handle.state::<XaiOAuthState>();
-        let xai_auth: tokio::sync::RwLockReadGuard<'_, XaiOAuthManager> = xai_state.0.read().await;
-        let account_id = provider
-            .meta
-            .as_ref()
-            .and_then(|meta| meta.managed_account_id_for("xai_oauth"));
-        let token_result = match &account_id {
-            Some(id) => xai_auth.get_valid_token_for_account(id).await,
-            None => xai_auth.get_valid_token().await,
-        };
-        match token_result {
-            Ok(token) => {
-                log::debug!(
-                    "[XaiOAuth] 成功获取 access_token (account={})",
-                    account_id.as_deref().unwrap_or("default")
-                );
-                Ok(token)
-            }
-            Err(error) => {
-                log::error!("[XaiOAuth] 获取 access_token 失败: {error}");
-                Err(ProxyError::AuthError(format!(
-                    "xAI OAuth 认证失败: {error}"
-                )))
             }
         }
     }

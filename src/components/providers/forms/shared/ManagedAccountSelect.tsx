@@ -2,10 +2,7 @@ import React from "react";
 import { useTranslation } from "react-i18next";
 import { useQuery } from "@tanstack/react-query";
 import { AlertTriangle, Plus } from "lucide-react";
-import {
-  managedAuthStatusQuery,
-  xaiAuthStatusQuery,
-} from "@/lib/query/managedAuth";
+import { managedAuthStatusQuery } from "@/lib/query/managedAuth";
 import type { ManagedAuthAccount, ManagedAuthProvider } from "@/lib/api/auth";
 import { Label } from "@/components/ui/label";
 import {
@@ -214,11 +211,7 @@ export function ManagedBoundAccountLine({
   hint,
 }: ManagedBoundAccountLineProps) {
   const { t } = useTranslation();
-  const { data, isSuccess } = useQuery(
-    authProvider === "xai_oauth"
-      ? xaiAuthStatusQuery
-      : managedAuthStatusQuery(authProvider),
-  );
+  const { data, isSuccess } = useQuery(managedAuthStatusQuery(authProvider));
   if (!isSuccess) return null;
   const account = data?.accounts.find((a) => a.id === accountId);
   if (!account) {

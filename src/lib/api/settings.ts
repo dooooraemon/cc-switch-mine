@@ -1,13 +1,7 @@
 import { invoke } from "@tauri-apps/api/core";
-import type {
-  Settings,
-  WebDavSyncSettings,
-  S3SyncSettings,
-  RemoteSnapshotInfo,
-} from "@/types";
+import type { Settings } from "@/types";
 import type { AppId } from "./types";
 import type { AutoUpdateStatus, ReadyUpdate } from "@/lib/updater";
-import type { QoderEdition } from "@/config/qoder";
 
 export interface ConfigTransferResult {
   success: boolean;
@@ -17,20 +11,11 @@ export interface ConfigTransferResult {
   warning?: string;
 }
 
-export interface WebDavTestResult {
-  success: boolean;
-  message?: string;
-}
-
 export interface CodexUnifyHistoryRestoreResult {
   restoredJsonlFiles: number;
   restoredStateRows: number;
   /** 还原被跳过的原因（如当前目录没有账本）；存在时不应报成功 */
   skippedReason?: string;
-}
-
-export interface WebDavSyncResult {
-  status: string;
 }
 
 export interface AgyDesktopStatus {
@@ -109,20 +94,10 @@ export const settingsApi = {
     return await invoke("is_portable_mode");
   },
 
-  async getConfigDir(
-    appId: AppId,
-    qoderEdition?: QoderEdition,
-  ): Promise<string> {
+  async getConfigDir(appId: AppId): Promise<string> {
     return await invoke("get_config_dir", {
       app: appId,
-      ...(qoderEdition === undefined ? {} : { qoderEdition }),
     });
-  },
-
-  async getConfigStatus(
-    appId: AppId,
-  ): Promise<{ exists: boolean; path: string }> {
-    return await invoke("get_config_status", { app: appId });
   },
 
   async getAgyDesktopStatus(): Promise<AgyDesktopStatus> {
@@ -186,88 +161,6 @@ export const settingsApi = {
 
   async importConfigFromFile(filePath: string): Promise<ConfigTransferResult> {
     return await invoke("import_config_from_file", { filePath });
-  },
-
-  // ─── WebDAV sync ──────────────────────────────────────────
-
-  async webdavTestConnection(
-    settings: WebDavSyncSettings,
-    preserveEmptyPassword = true,
-  ): Promise<WebDavTestResult> {
-    return await invoke("webdav_test_connection", {
-      settings,
-      preserveEmptyPassword,
-    });
-  },
-
-  async webdavSyncUpload(
-    allowPlaintextOverwrite = false,
-  ): Promise<WebDavSyncResult> {
-    return await invoke("webdav_sync_upload", { allowPlaintextOverwrite });
-  },
-
-  async webdavSyncDownload(): Promise<WebDavSyncResult> {
-    return await invoke("webdav_sync_download");
-  },
-
-  async webdavSyncSaveSettings(
-    settings: WebDavSyncSettings,
-    passwordTouched = false,
-  ): Promise<{ success: boolean }> {
-    return await invoke("webdav_sync_save_settings", {
-      settings,
-      passwordTouched,
-    });
-  },
-
-  async webdavSyncClearSettings(): Promise<{ success: boolean }> {
-    return await invoke("webdav_sync_clear_settings");
-  },
-
-  async webdavSyncFetchRemoteInfo(): Promise<
-    RemoteSnapshotInfo | { empty: true }
-  > {
-    return await invoke("webdav_sync_fetch_remote_info");
-  },
-
-  // ===== S3 Sync API =====
-
-  async s3TestConnection(
-    settings: S3SyncSettings,
-    preserveEmptyPassword = true,
-  ): Promise<WebDavTestResult> {
-    return await invoke("s3_test_connection", {
-      settings,
-      preserveEmptyPassword,
-    });
-  },
-
-  async s3SyncUpload(
-    allowPlaintextOverwrite = false,
-  ): Promise<WebDavSyncResult> {
-    return await invoke("s3_sync_upload", { allowPlaintextOverwrite });
-  },
-
-  async s3SyncDownload(): Promise<WebDavSyncResult> {
-    return await invoke("s3_sync_download");
-  },
-
-  async s3SyncSaveSettings(
-    settings: S3SyncSettings,
-    passwordTouched: boolean,
-  ): Promise<{ success: boolean }> {
-    return await invoke("s3_sync_save_settings", {
-      settings,
-      passwordTouched,
-    });
-  },
-
-  async s3SyncClearSettings(): Promise<{ success: boolean }> {
-    return await invoke("s3_sync_clear_settings");
-  },
-
-  async s3SyncFetchRemoteInfo(): Promise<RemoteSnapshotInfo | { empty: true }> {
-    return await invoke("s3_sync_fetch_remote_info");
   },
 
   async syncCurrentProvidersLive(): Promise<void> {
@@ -378,14 +271,6 @@ export const settingsApi = {
     return await invoke("set_optimizer_config", { config });
   },
 
-  async getPrivacyFilterConfig(): Promise<PrivacyFilterConfig> {
-    return await invoke("get_privacy_filter_config");
-  },
-
-  async setPrivacyFilterConfig(config: PrivacyFilterConfig): Promise<boolean> {
-    return await invoke("set_privacy_filter_config", { config });
-  },
-
   async getLogConfig(): Promise<LogConfig> {
     return await invoke("get_log_config");
   },
@@ -467,11 +352,6 @@ export interface OptimizerConfig {
   enabled: boolean;
   thinkingOptimizer: boolean;
   cacheInjection: boolean;
-}
-
-export interface PrivacyFilterConfig {
-  enabled: boolean;
-  filterToolResults: boolean;
 }
 
 export interface LogConfig {

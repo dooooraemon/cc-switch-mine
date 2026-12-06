@@ -1,5 +1,4 @@
 import { describe, expect, it } from "vitest";
-import { APP_PROFILE_SCOPE } from "@/components/profiles/scope";
 import { WARN_BELOW_PERCENT } from "@/components/quota/quotaRules";
 import { TIER_I18N_KEYS } from "@/components/SubscriptionQuotaFooter";
 import { DISPLAY_CURRENCIES } from "@/components/usage/format";
@@ -16,11 +15,6 @@ import { providerNeedsRouting } from "@/utils/providerCapabilities";
 import { detectBalanceProvider } from "@/config/balanceProviders";
 import { detectCodingPlanProvider } from "@/config/codingPlanProviders";
 import { COPILOT_REASONING_EFFORTS } from "@/config/copilotConfig";
-import {
-  HERMES_PROVIDER_SOURCE_CUSTOM_LIST,
-  HERMES_PROVIDER_SOURCE_DICT,
-  HERMES_PROVIDER_SOURCE_FIELD,
-} from "@/config/hermesProviderMeta";
 import {
   CODEX_ANTHROPIC_WIRE_API_VALUES,
   CODEX_CHAT_WIRE_API_VALUES,
@@ -61,14 +55,6 @@ describe("frontend copies of backend constants", () => {
     }
   });
 
-  it("reads the Hermes provider source marker the backend writes", () => {
-    expect({
-      field: HERMES_PROVIDER_SOURCE_FIELD,
-      customList: HERMES_PROVIDER_SOURCE_CUSTOM_LIST,
-      dict: HERMES_PROVIDER_SOURCE_DICT,
-    }).toEqual(backend.hermesProviderSource);
-  });
-
   it.each(Object.entries(backend.codingPlanProviderByUrl))(
     "detects the same coding plan for %s",
     (url, id) => {
@@ -107,12 +93,6 @@ describe("frontend copies of backend constants", () => {
     expect(CUSTOM_ICON_PREFIX).toBe(backend.customIcon.prefix);
     expect(MAX_CUSTOM_ICON_LENGTH).toBe(backend.customIcon.maxLength);
     expect(OUTPUT_SIZE).toBeLessThanOrEqual(backend.customIcon.maxDimension);
-  });
-
-  it("groups the same apps into profile scopes", () => {
-    for (const [app, scope] of Object.entries(backend.profileScopeByApp)) {
-      expect(APP_PROFILE_SCOPE[app as AppId] ?? null, app).toBe(scope);
-    }
   });
 
   it.each(Object.entries(backend.userAgentValid))(

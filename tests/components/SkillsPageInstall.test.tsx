@@ -146,7 +146,7 @@ function renderPage(
   render(
     <SkillsPage
       source={m.repos.length > 0 ? "repos" : "skillssh"}
-      visibleAppIds={["claude", "codex", "pi"]}
+      visibleAppIds={["claude", "codex", "agy"]}
       installTargets={["codex", "claude"]}
       onInstallTargetsChange={vi.fn()}
       installTo={installTo as never}
@@ -330,11 +330,8 @@ describe("SkillsPage (Discover)", () => {
         apps: {
           claude: true,
           codex: true,
-          gemini: false,
-          opencode: false,
-          openclaw: false,
-          hermes: false,
-          pi: false,
+          agy: false,
+          copilot: false,
         },
         installedAt: 1,
         updatedAt: 1,
@@ -375,11 +372,8 @@ describe("SkillsPage (Discover)", () => {
         apps: {
           claude: true,
           codex: true,
-          gemini: false,
-          opencode: false,
-          openclaw: false,
-          hermes: false,
-          pi: false,
+          agy: false,
+          copilot: false,
         },
         installedAt: 1,
         updatedAt: 1,
@@ -548,7 +542,7 @@ describe("SkillsPage (Discover)", () => {
     );
     const props: React.ComponentProps<typeof SkillsPage> = {
       source: "skillssh",
-      visibleAppIds: ["claude", "codex", "pi"],
+      visibleAppIds: ["claude", "codex", "agy"],
       installTargets: ["codex", "claude"],
       onInstallTargetsChange: vi.fn(),
       installTo: installTo as never,

@@ -140,8 +140,8 @@ export function SessionItem({
     .join("\n");
 
   const deleteReason = !deletable
-    ? t(nativeDeleteHintKey(session) ?? "sessionManager.mcodeDeleteHint", {
-        defaultValue: "请在 MiniMax Code 中删除",
+    ? t(nativeDeleteHintKey(session) ?? "sessionManager.copilotDeleteHint", {
+        defaultValue: "请在原应用中删除",
       })
     : null;
 

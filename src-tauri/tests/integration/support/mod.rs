@@ -68,14 +68,7 @@ pub fn reset_test_fs() {
         ".codex",
         ".cc-switch",
         ".gemini",
-        ".grok",
-        ".hermes",
         ".config",
-        ".minimax",
-        ".omp",
-        ".openclaw",
-        ".pi",
-        ".workbuddy",
         "profiles",
     ] {
         let path = home.join(sub);

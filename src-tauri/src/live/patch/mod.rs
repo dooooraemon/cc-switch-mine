@@ -4,7 +4,6 @@
 //! `None`），输出写后的字节。解析不了就报错，绝不退回空文档（C0 事故、v3.11.0
 //! 都是解析失败后从空文档开始写，等于清空了用户的配置）。
 
-pub mod dotenv;
 pub mod json;
 pub mod toml;
 

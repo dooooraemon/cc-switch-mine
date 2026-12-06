@@ -1582,103 +1582,8 @@ fn write_skill(dir: &Path, name: &str) {
 
 #[test]
 #[serial_test::serial]
-fn pi_skill_state_follows_native_directory_presence() {
-    let temp = tempdir().expect("tempdir");
-    let _home = TestHomeGuard::set(temp.path());
-    let _pi_dir = crate::pi_config::test_support::TestAgentDir::new();
-
-    let db = std::sync::Arc::new(Database::memory().expect("memory db"));
-    let mut skill = poisoned_skill("owner/repo:skill", "test-skill");
-    skill.apps.pi = true;
-    db.save_skill(&skill).expect("save skill");
-
-    let installed = SkillService::get_all_installed(&db).expect("read skills");
-    assert!(!installed[0].apps.pi, "a DB flag must not activate Pi");
-
-    write_skill(
-        &SkillService::get_ssot_dir().unwrap().join("test-skill"),
-        "test",
-    );
-    SkillService::toggle_app(&db, &skill.id, &AppType::Pi, true).expect("enable Pi skill");
-    assert!(SkillService::get_all_installed(&db).unwrap()[0].apps.pi);
-
-    SkillService::toggle_app(&db, &skill.id, &AppType::Pi, false).expect("disable Pi skill");
-    assert!(!SkillService::get_all_installed(&db).unwrap()[0].apps.pi);
-}
-
-#[test]
-#[serial_test::serial]
-fn pi_skill_toggle_preserves_a_same_name_external_directory() {
-    let temp = tempdir().expect("tempdir");
-    let _home = TestHomeGuard::set(temp.path());
-    let _pi_dir = crate::pi_config::test_support::TestAgentDir::new();
-
-    let db = std::sync::Arc::new(Database::memory().expect("memory db"));
-    let skill = poisoned_skill("owner/repo:skill", "test-skill");
-    db.save_skill(&skill).expect("save skill");
-    write_skill(
-        &SkillService::get_ssot_dir().unwrap().join("test-skill"),
-        "managed",
-    );
-    let pi_skill = SkillService::get_app_skills_dir(&AppType::Pi)
-        .unwrap()
-        .join("test-skill");
-    write_skill(&pi_skill, "external");
-
-    let enable = SkillService::toggle_app(&db, &skill.id, &AppType::Pi, true);
-    assert!(
-        enable.is_err(),
-        "enable must not overwrite external content"
-    );
-    assert!(fs::read_to_string(pi_skill.join("SKILL.md"))
-        .unwrap()
-        .contains("external"));
-
-    let disable = SkillService::toggle_app(&db, &skill.id, &AppType::Pi, false);
-    assert!(disable.is_err(), "disable must not delete external content");
-    assert!(pi_skill.join("SKILL.md").exists());
-}
-
-#[test]
-#[serial_test::serial]
-fn pi_install_conflict_is_rejected_before_persisting() {
-    let temp = tempdir().expect("tempdir");
-    let _home = TestHomeGuard::set(temp.path());
-    let _pi_dir = crate::pi_config::test_support::TestAgentDir::new();
-
-    let db = std::sync::Arc::new(Database::memory().expect("memory db"));
-    let skill = poisoned_skill("owner/repo:skill", "test-skill");
-    write_skill(
-        &SkillService::get_ssot_dir().unwrap().join("test-skill"),
-        "managed",
-    );
-    let pi_skill = SkillService::get_app_skills_dir(&AppType::Pi)
-        .unwrap()
-        .join("test-skill");
-    write_skill(&pi_skill, "external");
-
-    let result = SkillService::persist_and_sync_new_skill(&db, &skill, &AppType::Pi);
-
-    assert!(result.is_err());
-    assert!(db
-        .get_installed_skill(&skill.id)
-        .expect("read skill")
-        .is_none());
-    assert!(fs::read_to_string(pi_skill.join("SKILL.md"))
-        .expect("read external skill")
-        .contains("external"));
-}
-
-#[test]
-#[serial_test::serial]
-fn agy_and_kimi_skill_toggle_rolls_back_on_database_failure() {
-    for app in [
-        AppType::Agy,
-        AppType::Kimi,
-        AppType::Dsh,
-        AppType::WorkBuddy,
-        AppType::Codebuddy,
-    ] {
+fn agy_and_copilot_skill_toggle_rolls_back_on_database_failure() {
+    for app in [AppType::Agy, AppType::Copilot] {
         let temp = tempdir().unwrap();
         let _home = TestHomeGuard::set(temp.path());
         let _location = StorageLocationGuard::set(&_home, SkillStorageLocation::CcSwitch);
@@ -1724,7 +1629,6 @@ fn agy_unmanaged_copy_survives_sync_migration_and_uninstall() {
     let temp = tempdir().unwrap();
     let _home = TestHomeGuard::set(temp.path());
     let _location = StorageLocationGuard::set(&_home, SkillStorageLocation::CcSwitch);
-    let _pi_dir = crate::pi_config::test_support::TestAgentDir::new();
     let db = Arc::new(Database::memory().unwrap());
     let mut skill = poisoned_skill("owner/repo:skill", "test-skill");
     skill.apps.claude = true;
@@ -1745,118 +1649,12 @@ fn agy_unmanaged_copy_survives_sync_migration_and_uninstall() {
 }
 
 #[test]
-#[serial_test::serial]
-fn mcode_unmanaged_copy_survives_sync_migration_and_uninstall() {
-    let temp = tempdir().unwrap();
-    let _home = TestHomeGuard::set(temp.path());
-    let _location = StorageLocationGuard::set(&_home, SkillStorageLocation::CcSwitch);
-    let _pi_dir = crate::pi_config::test_support::TestAgentDir::new();
-    let db = Arc::new(Database::memory().unwrap());
-    let mut skill = poisoned_skill("owner/repo:skill", "test-skill");
-    skill.apps.claude = true;
-    db.save_skill(&skill).unwrap();
-    let source = SkillService::get_ssot_dir().unwrap().join(&skill.directory);
-    let native = SkillService::get_app_skills_dir(&AppType::Mcode)
-        .unwrap()
-        .join(&skill.directory);
-    write_skill(&source, "same-content");
-    SkillService::copy_dir_recursive(&source, &native).unwrap();
-    let original = fs::read(native.join("SKILL.md")).unwrap();
-    SkillService::sync_to_app(&db, &AppType::Mcode).unwrap();
-    assert_eq!(fs::read(native.join("SKILL.md")).unwrap(), original);
-    SkillService::migrate_storage(&db, SkillStorageLocation::Unified).unwrap();
-    assert_eq!(fs::read(native.join("SKILL.md")).unwrap(), original);
-    SkillService::uninstall(&db, &skill.id).unwrap();
-    assert_eq!(fs::read(native.join("SKILL.md")).unwrap(), original);
-}
-
-#[test]
-#[serial_test::serial]
-fn kimi_workbuddy_and_codebuddy_unmanaged_copy_survives_resync_migration_and_uninstall() {
-    for (app, native_content) in [
-        (AppType::Kimi, "same-content"),
-        (AppType::Kimi, "external"),
-        (AppType::WorkBuddy, "same-content"),
-        (AppType::WorkBuddy, "external"),
-        (AppType::Codebuddy, "same-content"),
-        (AppType::Codebuddy, "external"),
-    ] {
-        let temp = tempdir().unwrap();
-        let _home = TestHomeGuard::set(temp.path());
-        let _location = StorageLocationGuard::set(&_home, SkillStorageLocation::CcSwitch);
-        let _pi_dir = crate::pi_config::test_support::TestAgentDir::new();
-        let db = Arc::new(Database::memory().unwrap());
-        let mut skill = poisoned_skill("owner/repo:skill", "test-skill");
-        skill.apps.claude = true;
-        db.save_skill(&skill).unwrap();
-        let source = SkillService::get_ssot_dir().unwrap().join(&skill.directory);
-        let native = SkillService::get_app_skills_dir(&app)
-            .unwrap()
-            .join(&skill.directory);
-        write_skill(&source, "same-content");
-        write_skill(&native, native_content);
-        let original = fs::read(native.join("SKILL.md")).unwrap();
-        let outcomes = SkillService::resync_all_apps(&db);
-        assert!(
-            outcomes
-                .iter()
-                .find(|result| result.app == app.as_str())
-                .unwrap()
-                .ok
-        );
-        assert_eq!(fs::read(native.join("SKILL.md")).unwrap(), original);
-        SkillService::toggle_app(&db, &skill.id, &app, false).unwrap();
-        assert_eq!(fs::read(native.join("SKILL.md")).unwrap(), original);
-        SkillService::migrate_storage(&db, SkillStorageLocation::Unified).unwrap();
-        assert_eq!(fs::read(native.join("SKILL.md")).unwrap(), original);
-        SkillService::uninstall(&db, &skill.id).unwrap();
-        assert_eq!(fs::read(native.join("SKILL.md")).unwrap(), original);
-        assert!(db.get_installed_skill(&skill.id).unwrap().is_none());
-    }
-}
-
-#[test]
-#[serial_test::serial]
-fn kimi_workbuddy_and_codebuddy_skill_enable_rejects_external_directory_without_changing_files_or_flags(
-) {
-    for app in [AppType::Kimi, AppType::WorkBuddy, AppType::Codebuddy] {
-        let temp = tempdir().unwrap();
-        let _home = TestHomeGuard::set(temp.path());
-        let _location = StorageLocationGuard::set(&_home, SkillStorageLocation::CcSwitch);
-        let db = Arc::new(Database::memory().unwrap());
-        let mut skill = poisoned_skill("local:test-skill", "test-skill");
-        let source = SkillService::get_ssot_dir().unwrap().join(&skill.directory);
-        let native = SkillService::get_app_skills_dir(&app)
-            .unwrap()
-            .join(&skill.directory);
-        write_skill(&source, "managed");
-        write_skill(&native, "external");
-        let original = fs::read(native.join("SKILL.md")).unwrap();
-        skill.apps.set_enabled_for(&app, true);
-        assert!(SkillService::persist_and_sync_new_skill(&db, &skill, &app).is_err());
-        assert!(db.get_installed_skill(&skill.id).unwrap().is_none());
-        skill.apps.set_enabled_for(&app, false);
-        db.save_skill(&skill).unwrap();
-        assert!(SkillService::toggle_app(&db, &skill.id, &app, true).is_err());
-        assert!(!db
-            .get_installed_skill(&skill.id)
-            .unwrap()
-            .unwrap()
-            .apps
-            .is_enabled_for(&app));
-        assert!(SkillService::remove_from_app(&skill.directory, &app).is_err());
-        assert_eq!(fs::read(native.join("SKILL.md")).unwrap(), original);
-    }
-}
-
-#[test]
 #[cfg(unix)]
 #[serial_test::serial]
 fn agy_imported_external_symlink_can_toggle_without_changing_its_source() {
     let temp = tempdir().unwrap();
     let _home = TestHomeGuard::set(temp.path());
     let _location = StorageLocationGuard::set(&_home, SkillStorageLocation::CcSwitch);
-    let _pi_dir = crate::pi_config::test_support::TestAgentDir::new();
     let db = Arc::new(Database::memory().unwrap());
     let external = temp.path().join("external-skill");
     write_skill(&external, "external");
@@ -1911,178 +1709,18 @@ fn agy_imported_external_symlink_can_toggle_without_changing_its_source() {
 }
 
 #[test]
-#[cfg(unix)]
-#[serial_test::serial]
-fn mcode_imported_external_symlink_can_toggle_without_changing_its_source() {
-    let temp = tempdir().unwrap();
-    let _home = TestHomeGuard::set(temp.path());
-    let _location = StorageLocationGuard::set(&_home, SkillStorageLocation::CcSwitch);
-    let _pi_dir = crate::pi_config::test_support::TestAgentDir::new();
-    let db = Arc::new(Database::memory().unwrap());
-    let external = temp.path().join("external-skill");
-    write_skill(&external, "external");
-    let original = fs::read(external.join("SKILL.md")).unwrap();
-    let native = SkillService::get_app_skills_dir(&AppType::Mcode)
-        .unwrap()
-        .join("test-skill");
-    fs::create_dir_all(native.parent().unwrap()).unwrap();
-    SkillService::create_symlink(&external, &native).unwrap();
-    let imported = SkillService::import_from_apps(
-        &db,
-        vec![ImportSkillSelection {
-            directory: "test-skill".into(),
-            apps: SkillApps {
-                mcode: true,
-                kimi: false,
-                dsh: false,
-                ..Default::default()
-            },
-        }],
-    )
-    .unwrap();
-    assert!(SkillService::paths_alias(
-        &native,
-        &SkillService::get_ssot_dir().unwrap().join("test-skill")
-    ));
-    SkillService::toggle_app(&db, &imported[0].id, &AppType::Mcode, false).unwrap();
-    assert!(!native.exists());
-    assert_eq!(fs::read(external.join("SKILL.md")).unwrap(), original);
-    SkillService::toggle_app(&db, &imported[0].id, &AppType::Mcode, true).unwrap();
-    assert_eq!(fs::read(native.join("SKILL.md")).unwrap(), original);
-
-    SkillService::remove_path(&native).unwrap();
-    SkillService::create_symlink(&external, &native).unwrap();
-    write_skill(
-        &SkillService::get_ssot_dir().unwrap().join("test-skill"),
-        "different",
-    );
-    let empty_db = Arc::new(Database::memory().unwrap());
-    assert!(SkillService::import_from_apps(
-        &empty_db,
-        vec![ImportSkillSelection {
-            directory: "test-skill".into(),
-            apps: SkillApps {
-                mcode: true,
-                kimi: false,
-                dsh: false,
-                ..Default::default()
-            },
-        }],
-    )
-    .is_err());
-    assert!(empty_db.get_all_installed_skills().unwrap().is_empty());
-    assert!(SkillService::paths_alias(&native, &external));
-    assert_eq!(fs::read(external.join("SKILL.md")).unwrap(), original);
-}
-
-#[test]
-#[serial_test::serial]
-fn mcode_import_checks_native_copies_and_deploys_selected_skills() {
-    for native_content in [None, Some("shared"), Some("different")] {
-        let temp = tempdir().unwrap();
-        let _home = TestHomeGuard::set(temp.path());
-        let _location = StorageLocationGuard::set(&_home, SkillStorageLocation::CcSwitch);
-        let _pi_dir = crate::pi_config::test_support::TestAgentDir::new();
-        let db = Arc::new(Database::memory().unwrap());
-        let claude = SkillService::get_app_skills_dir(&AppType::Claude)
-            .unwrap()
-            .join("test-skill");
-        let native = SkillService::get_app_skills_dir(&AppType::Mcode)
-            .unwrap()
-            .join("test-skill");
-        write_skill(&claude, "shared");
-        if let Some(content) = native_content {
-            write_skill(&native, content);
-        }
-        let imported = SkillService::import_from_apps(
-            &db,
-            vec![ImportSkillSelection {
-                directory: "test-skill".into(),
-                apps: SkillApps {
-                    mcode: true,
-                    kimi: false,
-                    dsh: false,
-                    ..Default::default()
-                },
-            }],
-        );
-        if native_content == Some("different") {
-            assert!(imported.is_err());
-            assert!(db.get_all_installed_skills().unwrap().is_empty());
-            assert!(fs::read_to_string(native.join("SKILL.md"))
-                .unwrap()
-                .contains("different"));
-        } else {
-            let imported = imported.unwrap();
-            assert!(imported[0].apps.mcode);
-            assert_eq!(
-                fs::read(native.join("SKILL.md")).unwrap(),
-                fs::read(claude.join("SKILL.md")).unwrap()
-            );
-            SkillService::toggle_app(&db, &imported[0].id, &AppType::Mcode, false).unwrap();
-            assert!(!native.exists());
-        }
-        assert!(fs::read_to_string(claude.join("SKILL.md"))
-            .unwrap()
-            .contains("shared"));
-    }
-}
-
-#[test]
-#[serial_test::serial]
-fn mcode_skill_import_continues_after_a_conflicting_copy() {
-    let temp = tempdir().unwrap();
-    let _home = TestHomeGuard::set(temp.path());
-    let _location = StorageLocationGuard::set(&_home, SkillStorageLocation::CcSwitch);
-    let _pi_dir = crate::pi_config::test_support::TestAgentDir::new();
-    let db = Arc::new(Database::memory().unwrap());
-    let native = SkillService::get_app_skills_dir(&AppType::Mcode).unwrap();
-    write_skill(
-        &SkillService::get_ssot_dir().unwrap().join("conflict"),
-        "managed",
-    );
-    write_skill(&native.join("conflict"), "external");
-    write_skill(&native.join("valid"), "valid");
-    let selections = ["conflict", "valid"]
-        .into_iter()
-        .map(|directory| ImportSkillSelection {
-            directory: directory.into(),
-            apps: SkillApps {
-                mcode: true,
-                kimi: false,
-                dsh: false,
-                ..Default::default()
-            },
-        })
-        .collect();
-    let error = SkillService::import_from_apps(&db, selections)
-        .unwrap_err()
-        .to_string();
-    assert!(error.contains("Imported 1 Skills"));
-    assert!(error.contains("conflict"));
-    let installed = db.get_all_installed_skills().unwrap();
-    assert_eq!(installed.len(), 1);
-    assert_eq!(installed[0].directory, "valid");
-    assert!(installed[0].apps.mcode);
-    assert!(fs::read_to_string(native.join("conflict/SKILL.md"))
-        .unwrap()
-        .contains("external"));
-}
-
-#[test]
 #[serial_test::serial]
 fn import_deploys_the_skill_to_selected_apps_that_do_not_have_it() {
     let temp = tempdir().unwrap();
     let _home = TestHomeGuard::set(temp.path());
     let _location = StorageLocationGuard::set(&_home, SkillStorageLocation::CcSwitch);
-    let _pi_dir = crate::pi_config::test_support::TestAgentDir::new();
     let db = Arc::new(Database::memory().unwrap());
     let app_copy = |app: AppType| {
         SkillService::get_app_skills_dir(&app)
             .unwrap()
             .join("test-skill")
     };
-    // 只在 Claude 里发现，导入时另外勾了 Codex 和 Gemini。
+    // 只在 Claude 里发现，导入时另外勾了 Codex 和 Agy。
     write_skill(&app_copy(AppType::Claude), "found-in-claude");
 
     let imported = SkillService::import_from_apps(
@@ -2092,15 +1730,15 @@ fn import_deploys_the_skill_to_selected_apps_that_do_not_have_it() {
             apps: SkillApps {
                 claude: true,
                 codex: true,
-                gemini: true,
+                agy: true,
                 ..Default::default()
             },
         }],
     )
     .unwrap();
 
-    assert!(imported[0].apps.codex && imported[0].apps.gemini);
-    for app in [AppType::Codex, AppType::Gemini] {
+    assert!(imported[0].apps.codex && imported[0].apps.agy);
+    for app in [AppType::Codex, AppType::Agy] {
         assert!(
             fs::read_to_string(app_copy(app.clone()).join("SKILL.md"))
                 .unwrap()
@@ -2109,7 +1747,7 @@ fn import_deploys_the_skill_to_selected_apps_that_do_not_have_it() {
         );
     }
     // 没勾的应用不写；发现它的地方保持原样（仍是真实目录，不换成链接）。
-    assert!(!app_copy(AppType::OpenCode).exists());
+    assert!(!app_copy(AppType::Copilot).exists());
     assert!(!SkillService::is_symlink(&app_copy(AppType::Claude)));
 }
 
@@ -2119,7 +1757,6 @@ fn import_does_not_record_an_app_the_skill_could_not_be_deployed_to() {
     let temp = tempdir().unwrap();
     let _home = TestHomeGuard::set(temp.path());
     let _location = StorageLocationGuard::set(&_home, SkillStorageLocation::CcSwitch);
-    let _pi_dir = crate::pi_config::test_support::TestAgentDir::new();
     let db = Arc::new(Database::memory().unwrap());
     write_skill(
         &SkillService::get_app_skills_dir(&AppType::Claude)
@@ -2154,198 +1791,11 @@ fn import_does_not_record_an_app_the_skill_could_not_be_deployed_to() {
     assert!(!installed[0].apps.codex);
 }
 
-#[tokio::test]
-#[ignore = "downloads a real upstream Skill to verify the complete update workflow"]
-#[serial_test::serial]
-async fn mcode_copy_updates_and_disables_without_losing_external_changes() {
-    let temp = tempdir().unwrap();
-    let _home = TestHomeGuard::set(temp.path());
-    let _location = StorageLocationGuard::set(&_home, SkillStorageLocation::CcSwitch);
-    let db = Arc::new(Database::memory().unwrap());
-    let mut skill = poisoned_skill("anthropics/skills:algorithmic-art", "algorithmic-art");
-    skill.repo_owner = Some("anthropics".into());
-    skill.repo_name = Some("skills".into());
-    skill.repo_branch = Some("main".into());
-    skill.apps.mcode = true;
-    db.save_skill(&skill).unwrap();
-    let source = SkillService::get_ssot_dir().unwrap().join(&skill.directory);
-    let destination = SkillService::get_app_skills_dir(&AppType::Mcode)
-        .unwrap()
-        .join(&skill.directory);
-    write_skill(&source, "old");
-    SkillService::copy_dir_recursive(&source, &destination).unwrap();
-    SkillService::new()
-        .update_skill(&db, &skill.id)
-        .await
-        .unwrap();
-    assert_eq!(
-        SkillService::compute_dir_hash(&source).unwrap(),
-        SkillService::compute_dir_hash(&destination).unwrap()
-    );
-    assert!(!fs::read_to_string(destination.join("SKILL.md"))
-        .unwrap()
-        .contains("name: old"));
-    fs::write(destination.join("local.txt"), "user-owned").unwrap();
-    assert!(SkillService::toggle_app(&db, &skill.id, &AppType::Mcode, false).is_err());
-    fs::remove_file(destination.join("local.txt")).unwrap();
-    SkillService::toggle_app(&db, &skill.id, &AppType::Mcode, false).unwrap();
-    assert!(!destination.exists());
-    assert!(
-        !db.get_installed_skill(&skill.id)
-            .unwrap()
-            .unwrap()
-            .apps
-            .mcode
-    );
-}
-
-#[test]
-#[serial_test::serial]
-fn mcode_skill_update_rolls_back_deployments_when_database_is_read_only() {
-    for symlink in [false, true] {
-        let temp = tempdir().unwrap();
-        let _home = TestHomeGuard::set(temp.path());
-        let _location = StorageLocationGuard::set(&_home, SkillStorageLocation::CcSwitch);
-        let _pi_dir = crate::pi_config::test_support::TestAgentDir::new();
-        let db = Arc::new(Database::memory().unwrap());
-        let mut skill = poisoned_skill("test-skill", "test-skill");
-        skill.apps.mcode = true;
-        skill.apps.pi = true;
-        db.save_skill(&skill).unwrap();
-        let ssot = SkillService::get_ssot_dir().unwrap().join(&skill.directory);
-        let source = temp.path().join("download");
-        write_skill(&ssot, "old");
-        write_skill(&source, "new");
-        let mut deployments = Vec::new();
-        for app in [AppType::Pi, AppType::Mcode] {
-            let native = SkillService::get_app_skills_dir(&app)
-                .unwrap()
-                .join(&skill.directory);
-            if symlink {
-                fs::create_dir_all(native.parent().unwrap()).unwrap();
-                let result = SkillService::create_symlink(&ssot, &native);
-                #[cfg(windows)]
-                if result.is_err() {
-                    return; // Windows may not permit directory symlinks.
-                }
-                result.unwrap();
-            } else {
-                SkillService::copy_dir_recursive(&ssot, &native).unwrap();
-            }
-            let deployment =
-                SkillService::inspect_pi_skill_destination(&ssot, &native, &skill.directory, &app)
-                    .unwrap()
-                    .unwrap();
-            deployments.push((native, deployment, app));
-        }
-        let mut updated = skill.clone();
-        updated.name = "new".into();
-        updated.content_hash = Some(SkillService::compute_dir_hash(&source).unwrap());
-        db.conn
-            .lock()
-            .unwrap()
-            .execute_batch("PRAGMA query_only = ON")
-            .unwrap();
-        assert!(SkillService::update_mcode_skill_files(
-            &source,
-            &ssot,
-            &skill.directory,
-            &deployments,
-            || SkillService::persist_updated_skill_metadata(&db, &updated),
-        )
-        .is_err());
-        assert_eq!(
-            db.get_installed_skill(&skill.id).unwrap().unwrap().name,
-            skill.name
-        );
-        assert!(fs::read_to_string(ssot.join("SKILL.md"))
-            .unwrap()
-            .contains("name: old"));
-        for (native, _, app) in &deployments {
-            assert_eq!(SkillService::is_symlink(native), symlink);
-            SkillService::ensure_pi_skill_destination_matches(&ssot, native, &skill.directory, app)
-                .unwrap();
-        }
-        db.conn
-            .lock()
-            .unwrap()
-            .execute_batch("PRAGMA query_only = OFF")
-            .unwrap();
-        SkillService::update_mcode_skill_files(
-            &source,
-            &ssot,
-            &skill.directory,
-            &deployments,
-            || SkillService::persist_updated_skill_metadata(&db, &updated),
-        )
-        .unwrap();
-        assert_eq!(
-            db.get_installed_skill(&skill.id).unwrap().unwrap().name,
-            "new"
-        );
-        for (native, _, app) in &deployments {
-            assert_eq!(SkillService::is_symlink(native), symlink);
-            SkillService::ensure_pi_skill_destination_matches(&ssot, native, &skill.directory, app)
-                .unwrap();
-        }
-        SkillService::uninstall(&db, &skill.id).unwrap();
-        assert!(!ssot.exists());
-        assert!(deployments.iter().all(|(native, _, _)| !native.exists()));
-    }
-}
-
-#[cfg(unix)]
-#[test]
-#[serial_test::serial]
-fn mcode_skill_update_can_retry_after_native_directory_write_failure() {
-    use std::os::unix::fs::PermissionsExt;
-    let temp = tempdir().unwrap();
-    let _home = TestHomeGuard::set(temp.path());
-    let _location = StorageLocationGuard::set(&_home, SkillStorageLocation::CcSwitch);
-    let ssot = SkillService::get_ssot_dir().unwrap().join("test-skill");
-    let source = temp.path().join("download");
-    let native = SkillService::get_app_skills_dir(&AppType::Mcode)
-        .unwrap()
-        .join("test-skill");
-    write_skill(&ssot, "old");
-    write_skill(&source, "new");
-    SkillService::copy_dir_recursive(&ssot, &native).unwrap();
-    let deployment =
-        SkillService::inspect_pi_skill_destination(&ssot, &native, "test-skill", &AppType::Mcode)
-            .unwrap()
-            .unwrap();
-    let deployments = vec![(native.clone(), deployment, AppType::Mcode)];
-    let parent = native.parent().unwrap();
-    let original_permissions = fs::metadata(parent).unwrap().permissions();
-    fs::set_permissions(parent, fs::Permissions::from_mode(0o555)).unwrap();
-    let result: Result<()> =
-        SkillService::update_mcode_skill_files(&source, &ssot, "test-skill", &deployments, || {
-            panic!("failed native staging must not commit metadata")
-        });
-    fs::set_permissions(parent, original_permissions).unwrap();
-    assert!(result.is_err());
-    assert!(fs::read_to_string(ssot.join("SKILL.md"))
-        .unwrap()
-        .contains("name: old"));
-    SkillService::ensure_pi_skill_destination_matches(
-        &ssot,
-        &native,
-        "test-skill",
-        &AppType::Mcode,
-    )
-    .unwrap();
-    SkillService::update_mcode_skill_files(&source, &ssot, "test-skill", &deployments, || Ok(()))
-        .unwrap();
-    assert!(fs::read_to_string(native.join("SKILL.md"))
-        .unwrap()
-        .contains("name: new"));
-}
-
 #[test]
 fn managed_pi_copy_refreshes_from_its_expected_old_content() {
     let temp = tempdir().expect("tempdir");
     let source = temp.path().join("source");
-    let destination = temp.path().join("pi-skill");
+    let destination = temp.path().join("agy-skill");
     write_skill(&source, "old");
     SkillService::copy_dir_recursive(&source, &destination).expect("seed managed copy");
 
@@ -2353,7 +1803,7 @@ fn managed_pi_copy_refreshes_from_its_expected_old_content() {
         &source,
         &destination,
         "test-skill",
-        &AppType::Pi,
+        &AppType::Agy,
     )
     .expect("inspect managed copy")
     .expect("managed deployment");
@@ -2365,7 +1815,7 @@ fn managed_pi_copy_refreshes_from_its_expected_old_content() {
         &destination,
         "test-skill",
         &deployment,
-        &AppType::Pi,
+        &AppType::Agy,
     )
     .expect("refresh managed copy");
 
@@ -2378,14 +1828,14 @@ fn managed_pi_copy_refreshes_from_its_expected_old_content() {
 fn managed_pi_copy_rejects_hidden_native_changes() {
     let temp = tempdir().expect("tempdir");
     let source = temp.path().join("source");
-    let destination = temp.path().join("pi-skill");
+    let destination = temp.path().join("agy-skill");
     write_skill(&source, "old");
     SkillService::copy_dir_recursive(&source, &destination).expect("seed managed copy");
     let deployment = SkillService::inspect_pi_skill_destination(
         &source,
         &destination,
         "test-skill",
-        &AppType::Pi,
+        &AppType::Agy,
     )
     .expect("inspect managed copy")
     .expect("managed deployment");
@@ -2399,7 +1849,7 @@ fn managed_pi_copy_rejects_hidden_native_changes() {
         &destination,
         "test-skill",
         &deployment,
-        &AppType::Pi,
+        &AppType::Agy,
     );
     assert!(
         result.is_err(),
@@ -2413,78 +1863,11 @@ fn managed_pi_copy_rejects_hidden_native_changes() {
 
 #[test]
 #[serial_test::serial]
-fn importing_a_native_pi_skill_returns_its_derived_active_state() {
-    let temp = tempdir().expect("tempdir");
-    let _home = TestHomeGuard::set(temp.path());
-    let _pi_dir = crate::pi_config::test_support::TestAgentDir::new();
-    let db = std::sync::Arc::new(Database::memory().expect("memory db"));
-    let pi_skill = SkillService::get_app_skills_dir(&AppType::Pi)
-        .unwrap()
-        .join("native-skill");
-    write_skill(&pi_skill, "native");
-
-    let imported = SkillService::import_from_apps(
-        &db,
-        vec![ImportSkillSelection {
-            directory: "native-skill".to_string(),
-            apps: SkillApps::default(),
-        }],
-    )
-    .expect("import native Pi skill");
-
-    assert_eq!(imported.len(), 1);
-    assert!(imported[0].apps.pi);
-    assert!(SkillService::get_all_installed(&db).unwrap()[0].apps.pi);
-}
-
-#[test]
-#[serial_test::serial]
-fn uninstall_preserves_an_external_pi_skill_and_removes_the_managed_record() {
-    let temp = tempdir().expect("tempdir");
-    let _home = TestHomeGuard::set(temp.path());
-    let _pi_dir = crate::pi_config::test_support::TestAgentDir::new();
-
-    let db = std::sync::Arc::new(Database::memory().expect("memory db"));
-    let skill = poisoned_skill("owner/repo:skill", "test-skill");
-    db.save_skill(&skill).expect("save skill");
-    let source = SkillService::get_ssot_dir().unwrap().join("test-skill");
-    write_skill(&source, "managed");
-    let pi_skill = SkillService::get_app_skills_dir(&AppType::Pi)
-        .unwrap()
-        .join("test-skill");
-    write_skill(&pi_skill, "external");
-
-    let result = SkillService::uninstall(&db, &skill.id).expect("uninstall managed record");
-
-    assert!(!source.exists(), "managed source must be removed");
-    assert!(db
-        .get_installed_skill(&skill.id)
-        .expect("query skill")
-        .is_none());
-    assert_eq!(
-        result.preserved_pi_path,
-        Some(pi_skill.to_string_lossy().to_string())
-    );
-    assert!(result.pi_cleanup_incomplete);
-    assert!(fs::read_to_string(pi_skill.join("SKILL.md"))
-        .expect("read external skill")
-        .contains("name: external"));
-}
-
-#[test]
-#[serial_test::serial]
-fn mcode_and_kimi_uninstall_keep_modified_copy_and_record_until_cleanup_succeeds() {
-    for app in [
-        AppType::Mcode,
-        AppType::Kimi,
-        AppType::Dsh,
-        AppType::WorkBuddy,
-        AppType::Codebuddy,
-    ] {
+fn agy_and_copilot_uninstall_keep_modified_copy_and_record_until_cleanup_succeeds() {
+    for app in [AppType::Agy, AppType::Copilot] {
         let temp = tempdir().unwrap();
         let _home = TestHomeGuard::set(temp.path());
         let _location = StorageLocationGuard::set(&_home, SkillStorageLocation::CcSwitch);
-        let _pi_dir = crate::pi_config::test_support::TestAgentDir::new();
         let db = Arc::new(Database::memory().unwrap());
         let mut skill = poisoned_skill("owner/repo:skill", "test-skill");
         skill.apps.set_enabled_for(&app, true);
@@ -2514,11 +1897,10 @@ fn mcode_and_kimi_uninstall_keep_modified_copy_and_record_until_cleanup_succeeds
 #[test]
 #[serial_test::serial]
 fn uninstall_removes_a_dangling_link_to_a_missing_managed_copy() {
-    for app in [AppType::Dsh, AppType::Agy] {
+    for app in [AppType::Agy, AppType::Copilot] {
         let temp = tempdir().unwrap();
         let _home = TestHomeGuard::set(temp.path());
         let _location = StorageLocationGuard::set(&_home, SkillStorageLocation::CcSwitch);
-        let _pi_dir = crate::pi_config::test_support::TestAgentDir::new();
         let db = Arc::new(Database::memory().unwrap());
         let mut skill = poisoned_skill("owner/repo:skill", "test-skill");
         skill.apps.set_enabled_for(&app, true);
@@ -2553,12 +1935,11 @@ fn uninstall_keeps_a_dangling_link_to_another_path_when_the_managed_copy_is_miss
     let temp = tempdir().unwrap();
     let _home = TestHomeGuard::set(temp.path());
     let _location = StorageLocationGuard::set(&_home, SkillStorageLocation::CcSwitch);
-    let _pi_dir = crate::pi_config::test_support::TestAgentDir::new();
     let db = Arc::new(Database::memory().unwrap());
     let mut skill = poisoned_skill("owner/repo:skill", "test-skill");
-    skill.apps.set_enabled_for(&AppType::Dsh, true);
+    skill.apps.set_enabled_for(&AppType::Agy, true);
     db.save_skill(&skill).unwrap();
-    let native = SkillService::get_app_skills_dir(&AppType::Dsh)
+    let native = SkillService::get_app_skills_dir(&AppType::Agy)
         .unwrap()
         .join("test-skill");
     let elsewhere = temp.path().join("elsewhere");
@@ -2582,213 +1963,25 @@ fn uninstall_keeps_a_dangling_link_to_another_path_when_the_managed_copy_is_miss
 }
 
 #[test]
-#[serial_test::serial]
-fn uninstall_does_not_remove_a_preserved_pi_skill_through_another_app() {
-    let temp = tempdir().expect("tempdir");
-    let _home = TestHomeGuard::set(temp.path());
-    let _pi_dir = crate::pi_config::test_support::TestAgentDir::at(&temp.path().join(".claude"));
-
-    let db = std::sync::Arc::new(Database::memory().expect("memory db"));
-    let skill = poisoned_skill("owner/repo:skill", "test-skill");
-    db.save_skill(&skill).expect("save skill");
-    let source = SkillService::get_ssot_dir().unwrap().join("test-skill");
-    write_skill(&source, "managed");
-    let shared_skill = SkillService::get_app_skills_dir(&AppType::Pi)
-        .unwrap()
-        .join("test-skill");
-    assert_eq!(
-        shared_skill,
-        SkillService::get_app_skills_dir(&AppType::Claude)
-            .unwrap()
-            .join("test-skill")
-    );
-    write_skill(&shared_skill, "external");
-
-    let result = SkillService::uninstall(&db, &skill.id).expect("uninstall managed record");
-
-    assert!(!source.exists(), "managed source must be removed");
-    assert_eq!(
-        result.preserved_pi_path,
-        Some(shared_skill.to_string_lossy().to_string())
-    );
-    assert!(result.pi_cleanup_incomplete);
-    assert!(fs::read_to_string(shared_skill.join("SKILL.md"))
-        .expect("read shared external skill")
-        .contains("name: external"));
-    assert!(db
-        .get_installed_skill(&skill.id)
-        .expect("query skill")
-        .is_none());
-}
-
-#[cfg(unix)]
-#[test]
-#[serial_test::serial]
-fn uninstall_preserves_a_dangling_pi_link_through_an_aliased_app_root() {
-    use std::os::unix::fs::symlink;
-
-    let temp = tempdir().expect("tempdir");
-    let _home = TestHomeGuard::set(temp.path());
-    let shared_agent = temp.path().join("shared-agent");
-    fs::create_dir_all(shared_agent.join("skills")).expect("create shared skills root");
-    symlink(&shared_agent, temp.path().join(".claude")).expect("alias Claude root");
-    let _pi_dir = crate::pi_config::test_support::TestAgentDir::at(&shared_agent);
-
-    let db = std::sync::Arc::new(Database::memory().expect("memory db"));
-    let skill = poisoned_skill("owner/repo:skill", "test-skill");
-    db.save_skill(&skill).expect("save skill");
-    let source = SkillService::get_ssot_dir().unwrap().join("test-skill");
-    write_skill(&source, "managed");
-    let pi_skill = shared_agent.join("skills").join("test-skill");
-    symlink(temp.path().join("missing-target"), &pi_skill).expect("dangling Pi link");
-
-    let result = SkillService::uninstall(&db, &skill.id).expect("uninstall managed record");
-
-    assert_eq!(
-        result.preserved_pi_path,
-        Some(pi_skill.to_string_lossy().to_string())
-    );
-    assert!(result.pi_cleanup_incomplete);
-    assert!(
-        SkillService::is_symlink(&pi_skill),
-        "the aliased application cleanup must not remove the preserved link"
-    );
-    assert!(!source.exists());
-}
-
-#[test]
 fn pi_uninstall_rechecks_a_destination_created_after_preflight() {
     let temp = tempdir().expect("tempdir");
     let source = temp.path().join("source");
-    let destination = temp.path().join("pi-skill");
+    let destination = temp.path().join("agy-skill");
     write_skill(&source, "managed");
     assert!(SkillService::inspect_pi_skill_destination(
         &source,
         &destination,
         "test-skill",
-        &AppType::Pi,
+        &AppType::Agy,
     )
     .expect("inspect absent destination")
     .is_none());
 
-    SkillService::copy_dir_recursive(&source, &destination).expect("simulate concurrent Pi sync");
-    SkillService::remove_verified_pi_destination(&source, &destination, "test-skill", &AppType::Pi)
+    SkillService::copy_dir_recursive(&source, &destination).expect("simulate concurrent Agy sync");
+    SkillService::remove_verified_pi_destination(&source, &destination, "test-skill", &AppType::Agy)
         .expect("remove destination created after preflight");
 
     assert!(!destination.exists());
-}
-
-#[test]
-#[serial_test::serial]
-fn uninstall_keeps_ssot_when_it_contains_a_preserved_pi_skill() {
-    let temp = tempdir().expect("tempdir");
-    let _home = TestHomeGuard::set(temp.path());
-
-    let db = std::sync::Arc::new(Database::memory().expect("memory db"));
-    let skill = poisoned_skill("owner/repo:skill", "test-skill");
-    db.save_skill(&skill).expect("save skill");
-    let source = SkillService::get_ssot_dir().unwrap().join("test-skill");
-    write_skill(&source, "managed");
-    let _pi_dir = crate::pi_config::test_support::TestAgentDir::at(&source.join("pi-agent"));
-    let pi_skill = SkillService::get_app_skills_dir(&AppType::Pi)
-        .unwrap()
-        .join("test-skill");
-    write_skill(&pi_skill, "external");
-
-    let result = SkillService::uninstall(&db, &skill.id).expect("uninstall managed record");
-
-    assert!(result.backup_path.is_none());
-    assert_eq!(
-        result.preserved_pi_path,
-        Some(pi_skill.to_string_lossy().to_string())
-    );
-    assert!(result.pi_cleanup_incomplete);
-    assert!(source.exists(), "the preserved path is nested under SSOT");
-    assert!(pi_skill.exists(), "the external Pi skill must remain");
-    assert!(db
-        .get_installed_skill(&skill.id)
-        .expect("query skill")
-        .is_none());
-}
-
-#[test]
-#[serial_test::serial]
-fn uninstall_with_a_missing_source_does_not_backup_or_delete_the_pi_directory() {
-    let temp = tempdir().expect("tempdir");
-    let _home = TestHomeGuard::set(temp.path());
-    let _pi_dir = crate::pi_config::test_support::TestAgentDir::new();
-
-    let db = std::sync::Arc::new(Database::memory().expect("memory db"));
-    let skill = poisoned_skill("owner/repo:skill", "test-skill");
-    db.save_skill(&skill).expect("save skill");
-    let pi_skill = SkillService::get_app_skills_dir(&AppType::Pi)
-        .unwrap()
-        .join("test-skill");
-    write_skill(&pi_skill, "external");
-
-    let result = SkillService::uninstall(&db, &skill.id).expect("uninstall missing source");
-
-    assert!(result.backup_path.is_none());
-    assert_eq!(
-        result.preserved_pi_path,
-        Some(pi_skill.to_string_lossy().to_string())
-    );
-    assert!(result.pi_cleanup_incomplete);
-    assert!(pi_skill.join("SKILL.md").exists());
-    assert!(db
-        .get_installed_skill(&skill.id)
-        .expect("query skill")
-        .is_none());
-}
-
-#[test]
-#[serial_test::serial]
-fn uninstall_treats_an_aliased_pi_root_as_the_ssot() {
-    let temp = tempdir().expect("tempdir");
-    let _home = TestHomeGuard::set(temp.path());
-    let _location = StorageLocationGuard::set(&_home, SkillStorageLocation::Unified);
-    let _pi_dir = crate::pi_config::test_support::TestAgentDir::at(&temp.path().join(".agents"));
-
-    let db = std::sync::Arc::new(Database::memory().expect("memory db"));
-    let skill = poisoned_skill("owner/repo:skill", "test-skill");
-    db.save_skill(&skill).expect("save skill");
-    let source = SkillService::get_ssot_dir().unwrap().join("test-skill");
-    write_skill(&source, "managed");
-
-    let result = SkillService::uninstall(&db, &skill.id).expect("uninstall aliased skill");
-
-    assert!(!source.exists());
-    assert!(result.preserved_pi_path.is_none());
-    assert!(!result.pi_cleanup_incomplete);
-    assert!(db
-        .get_installed_skill(&skill.id)
-        .expect("query skill")
-        .is_none());
-}
-
-#[test]
-#[serial_test::serial]
-fn uninstall_warns_when_the_pi_root_cannot_be_resolved() {
-    let temp = tempdir().expect("tempdir");
-    let _home = TestHomeGuard::set(temp.path());
-    let _location = StorageLocationGuard::set(&_home, SkillStorageLocation::CcSwitch);
-    let _pi_dir = crate::pi_config::test_support::TestAgentDir::at(Path::new("relative/pi-agent"));
-
-    let db = std::sync::Arc::new(Database::memory().expect("memory db"));
-    let skill = poisoned_skill("owner/repo:skill", "test-skill");
-    db.save_skill(&skill).expect("save skill");
-    let source = SkillService::get_ssot_dir().unwrap().join("test-skill");
-    write_skill(&source, "managed");
-
-    let result = SkillService::uninstall(&db, &skill.id).expect("uninstall with invalid Pi root");
-
-    assert!(!source.exists());
-    assert!(result.preserved_pi_path.is_none());
-    assert!(result.pi_cleanup_incomplete);
-    assert!(db
-        .get_installed_skill(&skill.id)
-        .expect("query skill")
-        .is_none());
 }
 
 /// CC_SWITCH_TEST_HOME 隔离守卫（serial 测试间互斥由 #[serial] 保证，
@@ -3145,104 +2338,6 @@ fn remove_from_app_rejects_traversal_directory() {
 
 #[test]
 #[serial_test::serial]
-fn aliased_skill_roots_reject_sync_and_remove_without_deleting_the_source() {
-    let temp = tempdir().expect("tempdir");
-    let _home = TestHomeGuard::set(temp.path());
-    let _location = StorageLocationGuard::set(&_home, SkillStorageLocation::Unified);
-    let _pi_dir = crate::pi_config::test_support::TestAgentDir::at(&temp.path().join(".agents"));
-
-    let source = SkillService::get_ssot_dir()
-        .expect("SSOT")
-        .join("test-skill");
-    write_skill(&source, "managed");
-
-    let sync = SkillService::sync_to_app_dir("test-skill", &AppType::Pi);
-    assert!(sync.is_err(), "an aliased deployment root must be rejected");
-    assert!(source.join("SKILL.md").exists());
-
-    let remove = SkillService::remove_from_app("test-skill", &AppType::Pi);
-    assert!(
-        remove.is_err(),
-        "an aliased deployment root must be rejected"
-    );
-    assert!(
-        source.join("SKILL.md").exists(),
-        "rejecting the operation must leave the SSOT untouched"
-    );
-}
-
-#[test]
-#[serial_test::serial]
-fn migrate_storage_rejects_an_aliased_destination_before_moving_skills() {
-    let temp = tempdir().expect("tempdir");
-    let _home = TestHomeGuard::set(temp.path());
-    let _location = StorageLocationGuard::set(&_home, SkillStorageLocation::CcSwitch);
-    let _pi_dir = crate::pi_config::test_support::TestAgentDir::at(&temp.path().join(".agents"));
-
-    let db = std::sync::Arc::new(Database::memory().expect("memory db"));
-    let skill = poisoned_skill("owner/repo:skill", "test-skill");
-    db.save_skill(&skill).expect("save skill");
-    let source = SkillService::get_ssot_dir()
-        .expect("SSOT")
-        .join("test-skill");
-    write_skill(&source, "managed");
-
-    let migration = SkillService::migrate_storage(&db, SkillStorageLocation::Unified);
-
-    assert!(
-        migration.is_err(),
-        "migration must reject a target that aliases an app deployment root"
-    );
-    assert_eq!(
-        crate::settings::get_skill_storage_location(),
-        SkillStorageLocation::CcSwitch
-    );
-    assert!(
-        source.join("SKILL.md").exists(),
-        "validation must happen before any source is moved"
-    );
-}
-
-#[test]
-#[serial_test::serial]
-fn migrate_storage_safely_leaves_an_existing_pi_ssot_alias() {
-    let temp = tempdir().expect("tempdir");
-    let _home = TestHomeGuard::set(temp.path());
-    let _location = StorageLocationGuard::set(&_home, SkillStorageLocation::Unified);
-    let _pi_dir = crate::pi_config::test_support::TestAgentDir::at(&temp.path().join(".agents"));
-
-    let db = std::sync::Arc::new(Database::memory().expect("memory db"));
-    let skill = poisoned_skill("owner/repo:skill", "test-skill");
-    db.save_skill(&skill).expect("save skill");
-    let old_source = SkillService::get_ssot_dir()
-        .expect("SSOT")
-        .join("test-skill");
-    write_skill(&old_source, "managed");
-
-    let result = SkillService::migrate_storage(&db, SkillStorageLocation::CcSwitch)
-        .expect("migrate away from alias");
-    let new_source = temp
-        .path()
-        .join(".cc-switch")
-        .join("skills")
-        .join("test-skill");
-    let pi_skill = temp
-        .path()
-        .join(".agents")
-        .join("skills")
-        .join("test-skill");
-
-    assert_eq!(result.migrated_count, 1);
-    assert!(result.errors.is_empty(), "{:?}", result.errors);
-    assert!(new_source.join("SKILL.md").exists());
-    assert!(
-        pi_skill.join("SKILL.md").exists(),
-        "the previously native Pi skill must stay active after migration"
-    );
-}
-
-#[test]
-#[serial_test::serial]
 fn uninstall_rejects_traversal_directory_from_db_row() {
     let temp = tempdir().expect("tempdir");
     let _guard = TestHomeGuard::set(temp.path());
@@ -3279,19 +2374,11 @@ fn uninstall_rejects_traversal_directory_from_db_row() {
 #[cfg(unix)]
 #[test]
 #[serial_test::serial]
-fn migrate_storage_retargets_managed_pi_mcode_and_kimi_symlinks() {
-    for app in [
-        AppType::Pi,
-        AppType::Mcode,
-        AppType::Kimi,
-        AppType::Dsh,
-        AppType::WorkBuddy,
-        AppType::Codebuddy,
-    ] {
+fn migrate_storage_retargets_managed_agy_and_copilot_symlinks() {
+    for app in [AppType::Agy, AppType::Copilot] {
         let temp = tempdir().expect("tempdir");
         let _home = TestHomeGuard::set(temp.path());
         let _location = StorageLocationGuard::set(&_home, SkillStorageLocation::CcSwitch);
-        let _pi_dir = crate::pi_config::test_support::TestAgentDir::new();
 
         let db = std::sync::Arc::new(Database::memory().expect("memory db"));
         let mut skill = poisoned_skill("owner/repo:skill", "test-skill");
@@ -3322,45 +2409,6 @@ fn migrate_storage_retargets_managed_pi_mcode_and_kimi_symlinks() {
             new_source.canonicalize().expect("resolve new source")
         );
     }
-}
-
-#[cfg(unix)]
-#[test]
-#[serial_test::serial]
-fn migrate_storage_retargets_an_equivalent_relative_pi_symlink() {
-    let temp = tempdir().expect("tempdir");
-    let _home = TestHomeGuard::set(temp.path());
-    let _location = StorageLocationGuard::set(&_home, SkillStorageLocation::CcSwitch);
-    let _pi_dir = crate::pi_config::test_support::TestAgentDir::at(&temp.path().join("pi-agent"));
-
-    let db = std::sync::Arc::new(Database::memory().expect("memory db"));
-    let skill = poisoned_skill("owner/repo:skill", "test-skill");
-    db.save_skill(&skill).expect("save skill");
-    let old_source = SkillService::get_ssot_dir().unwrap().join("test-skill");
-    write_skill(&old_source, "managed");
-
-    let pi_skill = SkillService::get_app_skills_dir(&AppType::Pi)
-        .unwrap()
-        .join("test-skill");
-    fs::create_dir_all(pi_skill.parent().expect("Pi skills directory"))
-        .expect("create Pi skills directory");
-    std::os::unix::fs::symlink(Path::new("../../.cc-switch/skills/test-skill"), &pi_skill)
-        .expect("create relative Pi symlink");
-
-    let result =
-        SkillService::migrate_storage(&db, SkillStorageLocation::Unified).expect("migrate storage");
-    let new_source = temp
-        .path()
-        .join(".agents")
-        .join("skills")
-        .join("test-skill");
-
-    assert_eq!(result.migrated_count, 1);
-    assert!(result.errors.is_empty(), "{:?}", result.errors);
-    assert_eq!(
-        pi_skill.canonicalize().expect("resolve Pi symlink"),
-        new_source.canonicalize().expect("resolve new source")
-    );
 }
 
 #[cfg(unix)]
@@ -3729,7 +2777,6 @@ async fn update_skill_persists_relocated_source_before_metadata_rename() {
             let _home = TestHomeGuard::set(home.path());
             assert_eq!(crate::config::get_app_config_dir(), config_dir);
             let _storage = StorageLocationGuard::set(&_home, location);
-            let _pi_dir = crate::pi_config::test_support::TestAgentDir::new();
             let remote = tempdir().expect("remote repo");
             let db = Arc::new(Database::memory().expect("memory db"));
             let service = SkillService {
@@ -4756,7 +3803,7 @@ fn resync_all_apps_reports_each_app_and_failed_skills() {
     let outcomes = SkillService::resync_all_apps(&db);
 
     let apps: Vec<&str> = outcomes.iter().map(|o| o.app.as_str()).collect();
-    assert!(!apps.contains(&"claude-desktop") && !apps.contains(&"pi"));
+    assert!(!apps.contains(&"claude-desktop"));
     assert!(apps.contains(&"claude") && apps.contains(&"codex"));
 
     let claude = outcomes.iter().find(|o| o.app == "claude").unwrap();
@@ -4772,43 +3819,6 @@ fn resync_all_apps_reports_each_app_and_failed_skills() {
         assert!(dir.join("good-skill").join("SKILL.md").exists());
     }
     assert!(outcomes.iter().filter(|o| o.app != "claude").all(|o| o.ok));
-}
-
-/// OpenClaw 不支持 Skills，`~/.openclaw/skills` 归它自己：里面和受管 Skill 同名的
-/// 真实目录不能被当成「已关掉的投影」删掉。
-#[test]
-#[serial_test::serial]
-fn resync_all_apps_leaves_openclaw_skills_dir_alone() {
-    let home = tempdir().expect("home");
-    let _home = TestHomeGuard::set(home.path());
-    let ssot_dir = SkillService::get_ssot_dir().expect("ssot dir");
-    write_skill(&ssot_dir.join("shared-name"), "managed copy");
-
-    let openclaw_dir = SkillService::get_app_skills_dir(&AppType::OpenClaw).expect("dir");
-    let own_skill = openclaw_dir.join("shared-name").join("SKILL.md");
-    fs::create_dir_all(own_skill.parent().unwrap()).unwrap();
-    fs::write(&own_skill, "openclaw's own skill").unwrap();
-    write_skill(&openclaw_dir.join("other"), "untouched");
-
-    let db = Arc::new(Database::memory().expect("memory db"));
-    let mut skill = poisoned_skill("owner/repo:shared", "shared-name");
-    skill.name = "shared".to_string();
-    skill.apps = SkillApps::only(&AppType::Claude);
-    db.save_skill(&skill).expect("seed row");
-
-    let outcomes = SkillService::resync_all_apps(&db);
-
-    assert!(outcomes.iter().all(|o| o.app != "openclaw"));
-    assert!(outcomes.iter().all(|o| o.ok), "{outcomes:?}");
-    assert_eq!(
-        fs::read_to_string(&own_skill).unwrap(),
-        "openclaw's own skill"
-    );
-    assert!(openclaw_dir.join("other").join("SKILL.md").exists());
-
-    // 切换供应商走的同一条同步也不能碰它
-    SkillService::sync_to_app(&db, &AppType::OpenClaw).expect("no-op sync");
-    assert!(own_skill.exists());
 }
 
 /// 没开开发者模式时 `create_symlink` 退回目录联接；检测、校验和删除都按 std 把 junction
@@ -4830,7 +3840,7 @@ fn junction_fallback_is_treated_as_a_managed_link() {
     assert!(native.join("SKILL.md").is_file());
     assert!(SkillService::is_symlink_to_ssot(&native, &ssot_dir));
     assert!(matches!(
-        SkillService::inspect_pi_skill_destination(&source, &native, "demo", &AppType::Pi),
+        SkillService::inspect_pi_skill_destination(&source, &native, "demo", &AppType::Agy),
         Ok(Some(PiSkillDeployment::Symlink { .. }))
     ));
 

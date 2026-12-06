@@ -130,8 +130,6 @@ export function RoutingSection({ onOpenApp }: RoutingSectionProps) {
   const providerQueries = {
     claude: useProvidersQuery("claude").data,
     codex: useProvidersQuery("codex").data,
-    gemini: useProvidersQuery("gemini").data,
-    grokbuild: useProvidersQuery("grokbuild").data,
     "claude-desktop": useProvidersQuery("claude-desktop").data,
     agy: useProvidersQuery("agy").data,
   };

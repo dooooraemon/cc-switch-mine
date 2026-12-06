@@ -1,14 +1,9 @@
 import { act, render, screen, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import {
-  QueryClient,
-  QueryClientProvider,
-  useQuery,
-} from "@tanstack/react-query";
+import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { Profiler } from "react";
 import { DeepLinkImportDialog } from "@/components/DeepLinkImportDialog";
-import { zcodeKeys } from "@/hooks/useZcode";
 import { http, HttpResponse } from "msw";
 import i18n from "i18next";
 import { emitTauriEvent } from "../msw/tauriMocks";
@@ -70,179 +65,6 @@ const Wrapper = ({ children }: { children: React.ReactNode }) => (
 );
 
 describe("DeepLinkImportDialog", () => {
-  it.each([
-    { app: "opencode", enabled: true, fails: false, refreshes: true },
-    { app: "opencode", enabled: false, fails: false, refreshes: true },
-    { app: "opencode", enabled: true, fails: true, refreshes: false },
-    { app: "claude", enabled: true, fails: false, refreshes: false },
-  ])(
-    "refreshes OpenCode live data only after its successful import: %j",
-    async ({ app, enabled, fails, refreshes }) => {
-      const success = vi.spyOn(toast, "success");
-      const failure = vi.spyOn(toast, "error");
-      const client = new QueryClient({
-        defaultOptions: { queries: { staleTime: Infinity, retry: false } },
-      });
-      let liveIds: string[] = [];
-      let models: string[] = [];
-      const readLiveIds = vi.fn(async () => liveIds);
-      const readModels = vi.fn(async () => models);
-      const importProvider = vi.fn(async () => {
-        if (fails)
-          return HttpResponse.json(
-            { message: "Import failed" },
-            { status: 500 },
-          );
-        if (app === "opencode" && enabled) {
-          liveIds = ["imported-provider"];
-          models = ["imported-provider/model"];
-        }
-        return HttpResponse.json({ type: "provider", id: "imported-provider" });
-      });
-      server.use(
-        http.post(
-          "http://tauri.local/import_from_deeplink_unified",
-          importProvider,
-        ),
-      );
-      function LiveState() {
-        const ids = useQuery({
-          queryKey: ["opencodeLiveProviderIds"],
-          queryFn: readLiveIds,
-        });
-        const runtimeModels = useQuery({
-          queryKey: ["opencode", "runtime-models"],
-          queryFn: readModels,
-        });
-        return (
-          <>
-            <output data-testid="live-ids">{JSON.stringify(ids.data)}</output>
-            <output data-testid="runtime-models">
-              {JSON.stringify(runtimeModels.data)}
-            </output>
-          </>
-        );
-      }
-      render(
-        <QueryClientProvider client={client}>
-          <LiveState />
-          <DeepLinkImportDialog />
-        </QueryClientProvider>,
-      );
-      await waitFor(() =>
-        expect(screen.getByTestId("live-ids")).toHaveTextContent("[]"),
-      );
-      await waitFor(() =>
-        expect(screen.getByTestId("runtime-models")).toHaveTextContent("[]"),
-      );
-      act(() =>
-        deliverDeepLink({
-          version: "v1",
-          resource: "provider",
-          app,
-          enabled,
-          name: "Imported Provider",
-          endpoint: "https://example.com/v1",
-          apiKey: "public-test-key",
-        }),
-      );
-      const user = userEvent.setup();
-      await user.click(
-        await screen.findByRole("button", { name: "deeplink.import" }),
-      );
-      await waitFor(() => expect(importProvider).toHaveBeenCalledTimes(1));
-      if (fails) {
-        await waitFor(() => expect(failure).toHaveBeenCalled());
-      } else {
-        await waitFor(() => expect(success).toHaveBeenCalled());
-      }
-      expect(readLiveIds).toHaveBeenCalledTimes(refreshes ? 2 : 1);
-      expect(readModels).toHaveBeenCalledTimes(refreshes ? 2 : 1);
-      const shouldBeLive = refreshes && enabled;
-      await waitFor(() =>
-        expect(screen.getByTestId("live-ids")).toHaveTextContent(
-          shouldBeLive ? '["imported-provider"]' : "[]",
-        ),
-      );
-      await waitFor(() =>
-        expect(screen.getByTestId("runtime-models")).toHaveTextContent(
-          shouldBeLive ? '["imported-provider/model"]' : "[]",
-        ),
-      );
-      client.clear();
-      success.mockRestore();
-      failure.mockRestore();
-    },
-  );
-
-  it("names the target app by its display name", async () => {
-    render(<DeepLinkImportDialog />, { wrapper: Wrapper });
-    act(() =>
-      deliverDeepLink({
-        version: "v1",
-        resource: "provider",
-        app: "dsh",
-        name: "Imported Provider",
-        endpoint: "https://example.com/v1",
-        apiKey: "public-test-key",
-        model: "example-model",
-      }),
-    );
-    // 以前直接显示 ID 再用 CSS 首字母大写：「Dsh」「Zcode」
-    expect(await screen.findByText("DeepSeek Harness")).toBeInTheDocument();
-  });
-
-  it("rereads ZCode's added providers after a link import", async () => {
-    const client = new QueryClient({
-      defaultOptions: { queries: { staleTime: Infinity, retry: false } },
-    });
-    let liveIds: string[] = [];
-    const readLiveIds = vi.fn(async () => liveIds);
-    server.use(
-      http.post("http://tauri.local/import_from_deeplink_unified", () => {
-        liveIds = ["imported-provider"];
-        return HttpResponse.json({ type: "provider", id: "imported-provider" });
-      }),
-    );
-    function LiveState() {
-      const ids = useQuery({
-        queryKey: zcodeKeys.liveProviderIds,
-        queryFn: readLiveIds,
-      });
-      return <output data-testid="live-ids">{JSON.stringify(ids.data)}</output>;
-    }
-    render(
-      <QueryClientProvider client={client}>
-        <LiveState />
-        <DeepLinkImportDialog />
-      </QueryClientProvider>,
-    );
-    await waitFor(() =>
-      expect(screen.getByTestId("live-ids")).toHaveTextContent("[]"),
-    );
-    act(() =>
-      deliverDeepLink({
-        version: "v1",
-        resource: "provider",
-        app: "zcode",
-        name: "Imported Provider",
-        endpoint: "https://example.com/v1",
-        apiKey: "public-test-key",
-        model: "example-model",
-      }),
-    );
-    await userEvent
-      .setup()
-      .click(await screen.findByRole("button", { name: "deeplink.import" }));
-    await waitFor(() =>
-      expect(screen.getByTestId("live-ids")).toHaveTextContent(
-        '["imported-provider"]',
-      ),
-    );
-    expect(readLiveIds).toHaveBeenCalledTimes(2);
-    client.clear();
-  });
-
   it("renders masked usage access token and user id for provider imports", async () => {
     render(<DeepLinkImportDialog />, { wrapper: Wrapper });
 
@@ -554,10 +376,6 @@ describe("DeepLinkImportDialog", () => {
 
     it.each([
       {
-        resource: "provider",
-        app: "opencode",
-      },
-      {
         resource: "prompt",
         app: "claude",
         content: btoa("# review"),
@@ -653,21 +471,6 @@ describe("DeepLinkImportDialog", () => {
       await user.click(screen.getByRole("button", { name: "deeplink.import" }));
       await waitFor(() => expect(sent).toHaveLength(1));
       expect(sent[0].enabled).toBe(true);
-    });
-
-    it("adds additive-app providers to the app config unless the link opts out", async () => {
-      render(<DeepLinkImportDialog />, { wrapper: Wrapper });
-      act(() => deliverDeepLink(providerLink({ app: "opencode" })));
-
-      const toggle = await screen.findByRole("switch");
-      expect(toggle).toBeChecked();
-      expect(
-        screen.getByText("deeplink.addToAppAfterImport"),
-      ).toBeInTheDocument();
-      // 累加式应用没有「切换」，不提示改发请求
-      expect(
-        screen.queryByText("deeplink.providerEnabledWarning"),
-      ).not.toBeInTheDocument();
     });
 
     it("lets the user decide whether an imported prompt is enabled", async () => {

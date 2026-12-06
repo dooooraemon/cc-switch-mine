@@ -11,13 +11,7 @@ import type { AppMode } from "@/types/proxy";
 import { APP_DISPLAY_NAME } from "@/components/shell/AppGlyph";
 
 /** 这几个客户端只在启动时读配置：改写了客户端文件要提示重启（Claude Code 会自己重读）。 */
-const RESTART_TO_APPLY = new Set<AppId>([
-  "codex",
-  "gemini",
-  "grokbuild",
-  "claude-desktop",
-  "agy",
-]);
+const RESTART_TO_APPLY = new Set<AppId>(["codex", "claude-desktop", "agy"]);
 
 /** 进入 / 离开路由和聚合模式。两个方向都先在确认框里确认，出错由确认框就地显示。 */
 export function useModeActions(app: AppId) {

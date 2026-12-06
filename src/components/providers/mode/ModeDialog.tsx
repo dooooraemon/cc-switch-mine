@@ -32,8 +32,6 @@ import {
 const CLIENT_FILE: Partial<Record<AppId, string>> = {
   claude: "~/.claude/settings.json",
   codex: "~/.codex/config.toml",
-  gemini: "~/.gemini/.env",
-  grokbuild: "~/.grok/config.toml",
   agy: "~/.gemini/config/config.json",
 };
 

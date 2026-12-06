@@ -4,12 +4,10 @@ import type { TFunction } from "i18next";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { CopilotAuthSection } from "@/components/providers/forms/CopilotAuthSection";
 import { CodexOAuthSection } from "@/components/providers/forms/CodexOAuthSection";
-import { XaiOAuthSection } from "@/components/providers/forms/XaiOAuthSection";
 
 const mocks = vi.hoisted(() => ({
   useCopilotAuth: vi.fn(),
   useCodexOauth: vi.fn(),
-  useXaiOauth: vi.fn(),
 }));
 
 vi.mock("@/lib/query/accountPlans", () => ({
@@ -21,9 +19,6 @@ vi.mock("@/components/providers/forms/hooks/useCopilotAuth", () => ({
 }));
 vi.mock("@/components/providers/forms/hooks/useCodexOauth", () => ({
   useCodexOauth: mocks.useCodexOauth,
-}));
-vi.mock("@/components/providers/forms/hooks/useXaiOauth", () => ({
-  useXaiOauth: mocks.useXaiOauth,
 }));
 // 「N 个供应商在用」要读供应商列表（React Query）；这里不关心，给空
 vi.mock("@/components/providers/forms/hooks/useManagedAccountUsers", () => ({
@@ -39,9 +34,6 @@ vi.mock("@/components/settings/auth/AccountQuota", async (importOriginal) => {
     ...actual,
     CopilotAccountQuota: ({ accountId }: { accountId: string }) => (
       <span data-testid="copilot-quota">{accountId}</span>
-    ),
-    XaiAccountQuota: ({ accountId }: { accountId: string }) => (
-      <span data-testid="xai-quota">{accountId}</span>
     ),
   };
 });
@@ -92,7 +84,6 @@ describe("Auth Center account groups", () => {
   beforeEach(() => {
     mocks.useCopilotAuth.mockReturnValue(baseAuth());
     mocks.useCodexOauth.mockReturnValue(baseAuth());
-    mocks.useXaiOauth.mockReturnValue(baseAuth());
   });
 
   it("asks for the GitHub deployment before signing in to Copilot", async () => {
@@ -191,53 +182,6 @@ describe("Auth Center account groups", () => {
     expect(auth.addAccount).toHaveBeenCalledTimes(1);
   });
 
-  it("re-signs an expired xAI account and hides its quota", async () => {
-    const user = userEvent.setup();
-    const auth = {
-      ...baseAuth(),
-      hasAnyAccount: true,
-      isAuthenticated: true,
-      accounts: [
-        account("ok", "me@example.com", { provider: "xai_oauth" }),
-        account("expired", "old@example.com", {
-          provider: "xai_oauth",
-          requires_reauth: true,
-        }),
-      ],
-      defaultAccountId: "ok",
-    };
-    mocks.useXaiOauth.mockReturnValue(auth);
-    render(<XaiOAuthSection mode="manage" />);
-
-    expect(
-      screen.getAllByTestId("xai-quota").map((q) => q.textContent),
-    ).toEqual(["ok"]);
-    expect(screen.getByText("需要重新登录")).toBeInTheDocument();
-    expect(
-      screen.getByText("登录凭据已失效，用到它的供应商无法使用"),
-    ).toBeInTheDocument();
-
-    // xAI 不能指定账号重新登录：发起一次普通登录（同一个账号登录会替换旧凭据）
-    await user.click(screen.getByRole("button", { name: "重新登录" }));
-    expect(auth.addAccount).toHaveBeenCalledTimes(1);
-  });
-
-  it("uses the form layout when a provider form passes onAccountSelect", () => {
-    mocks.useXaiOauth.mockReturnValue({
-      ...baseAuth(),
-      hasAnyAccount: true,
-      isAuthenticated: true,
-      accounts: [account("ok", "me@example.com", { provider: "xai_oauth" })],
-      defaultAccountId: "ok",
-    });
-    render(
-      <XaiOAuthSection selectedAccountId={null} onAccountSelect={vi.fn()} />,
-    );
-
-    expect(screen.getByRole("combobox")).toBeInTheDocument();
-    expect(screen.queryByTestId("xai-quota")).not.toBeInTheDocument();
-  });
-
   it("forwards helpSide and updated help copy to HelpTip", async () => {
     const user = userEvent.setup();
     const { rerender } = render(<CopilotAuthSection helpSide="top" />);
@@ -258,12 +202,6 @@ describe("Auth Center account groups", () => {
       "data-side",
       "top",
     );
-
-    rerender(<XaiOAuthSection mode="manage" helpSide="bottom" />);
-    await user.click(screen.getByRole("button", { name: "xAI 账号怎么用" }));
-    const xaiTip = await screen.findByRole("tooltip");
-    expect(xaiTip).toHaveAttribute("data-side", "bottom");
-    expect(xaiTip).toHaveTextContent(/Grok Build/);
   });
 
   it("retries AccountAvatar up to twice with backoff and resets when avatarUrl changes", () => {

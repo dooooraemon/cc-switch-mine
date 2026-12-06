@@ -10,25 +10,17 @@ use crate::database::Database;
 use crate::provider::{Provider, UniversalProvider};
 use crate::services::model_pricing::ModelPricingInfo;
 use crate::store::AppState;
-use crate::test_support::{self, EnvVars};
+use crate::test_support;
 
-/// A test home with the Kimi, MiniMax and DSH data directories under it too.
+/// Isolated test home wrapper for command startup concurrency tests.
 pub(super) struct TestHome {
-    _native_dirs: EnvVars,
     _home: test_support::TestHome,
 }
 
 impl TestHome {
     pub(super) fn new() -> Self {
         let home = test_support::TestHome::new();
-        let native_dirs = EnvVars::new()
-            .set("KIMI_CODE_HOME", home.path().join(".kimi-code"))
-            .set("MINIMAX_DATA_DIR", home.path().join(".minimax"))
-            .set("DSH_HOME", home.path().join(".dsh"));
-        Self {
-            _native_dirs: native_dirs,
-            _home: home,
-        }
+        Self { _home: home }
     }
 }
 
@@ -79,7 +71,7 @@ fn startup_database_commands_yield_during_session_sync_contention() {
         serde_json::json!({}),
         None,
     );
-    db.save_provider(&AppType::OpenCode, &provider).unwrap();
+    db.save_provider(&AppType::Agy, &provider).unwrap();
     db.save_provider(&AppType::Claude, &provider).unwrap();
     db.set_current_provider(&AppType::Claude, &provider.id)
         .unwrap();
@@ -95,13 +87,12 @@ fn startup_database_commands_yield_during_session_sync_contention() {
         };
     }
 
-    let providers = query!(get_providers, "opencode".into());
+    let providers = query!(get_providers, "agy".into());
     assert_eq!(providers[&provider.id].name, provider.name);
     assert_eq!(query!(get_current_provider, "claude".into()), provider.id);
     let mode = query!(get_app_mode, "claude".into());
     assert_eq!(mode.mode, "direct");
     assert_eq!(mode.direct_provider_id, Some(provider.id));
-    assert!(query!(list_profiles).profiles.is_empty());
 
     let pricing = ModelPricingInfo {
         model_id: "issue-9084-test-model".into(),
@@ -148,38 +139,6 @@ fn startup_database_commands_yield_during_session_sync_contention() {
             ..
         }
     ));
-
-    // Native mutation commands can also wait behind a list refresh's app lock.
-    // Their database work must not move that wait back onto the calling thread.
-    // Keep another model selected so Kimi permits removing the test provider.
-    let kimi_path = crate::kimi_config::config_path();
-    std::fs::create_dir_all(kimi_path.parent().unwrap()).unwrap();
-    std::fs::write(
-        kimi_path,
-        "default_model = 'kept'\n[providers.kept]\ntype = 'openai'\nbase_url = 'https://example.invalid/v1'\napi_key = 'test'\n[models.kept]\nprovider = 'kept'\nmodel = 'kept'\nmax_context_size = 32000\n",
-    )
-    .unwrap();
-    let kimi = Provider::with_id(
-        "test-kimi".into(),
-        "Test Kimi".into(),
-        serde_json::json!({
-            "provider": {"type": "openai", "base_url": "https://example.invalid/v1", "api_key": "test"},
-            "models": {"test-model": {"model": "test-model", "max_context_size": 32000}}
-        }),
-        None,
-    );
-    db.save_provider(&AppType::Kimi, &kimi).unwrap();
-    query!(add_provider_to_live_config, "kimi".into(), kimi.id.clone());
-    query!(
-        remove_provider_from_live_config,
-        "kimi".into(),
-        kimi.id.clone()
-    );
-    query!(delete_provider, "kimi".into(), kimi.id.clone());
-    assert!(db
-        .get_provider_by_id(&kimi.id, &AppType::Kimi)
-        .unwrap()
-        .is_none());
 }
 
 /// Representative commands per page a user can reach while session sync still
@@ -230,21 +189,6 @@ fn remaining_database_commands_yield_during_session_sync_contention() {
     );
     assert!(!batch.is_empty());
 
-    let profile = query!(create_profile, "Test profile".into(), "claude".into());
-    assert_eq!(
-        query!(
-            update_profile,
-            profile.id.clone(),
-            Some("Renamed".into()),
-            None,
-            None
-        )
-        .name,
-        "Renamed"
-    );
-    query!(delete_profile, profile.id);
-    query!(clear_current_profile, "claude".into());
-
     assert!(skill_query!(get_installed_skills).is_empty());
     skill_query!(scan_unmanaged_skills);
     assert!(skill_query!(get_skill_repos).is_empty());
@@ -270,69 +214,6 @@ fn remaining_database_commands_yield_during_session_sync_contention() {
         provider.id
     ))
     .is_err());
-    assert!(tauri::async_runtime::block_on(super::create_profile(
-        app.state(),
-        "x".into(),
-        "nope".into()
-    ))
-    .is_err());
-}
-
-/// Pi and Oh My Pi read their state behind the app's switch lock, which a
-/// provider switch holds while it waits for the database.
-#[test]
-#[serial_test::serial]
-fn pi_state_commands_yield_while_a_provider_switch_holds_the_lock() {
-    let _home = TestHome::new();
-    let db = Arc::new(Database::memory().unwrap());
-    let app = tauri::test::mock_builder()
-        .manage(AppState::new(db))
-        .build(tauri::test::mock_context(tauri::test::noop_assets()))
-        .unwrap();
-
-    fn while_switch_locked<F: Future>(
-        state: &AppState,
-        app_type: &str,
-        name: &str,
-        command: F,
-    ) -> F::Output {
-        let guard =
-            tauri::async_runtime::block_on(state.proxy_service.lock_switch_for_app(app_type));
-        let mut command = std::pin::pin!(command);
-        let first_poll = command
-            .as_mut()
-            .poll(&mut Context::from_waker(futures::task::noop_waker_ref()));
-        drop(guard);
-        assert!(
-            first_poll.is_pending(),
-            "{name} must wait asynchronously for the switch lock"
-        );
-        tauri::async_runtime::block_on(async {
-            tokio::time::timeout(Duration::from_secs(5), command)
-                .await
-                .unwrap_or_else(|_| {
-                    panic!("{name} did not complete after releasing the switch lock")
-                })
-        })
-    }
-
-    let state = app.state::<AppState>();
-    let pi = while_switch_locked(
-        &state,
-        "pi",
-        "get_pi_current_state",
-        super::get_pi_current_state(app.state()),
-    )
-    .unwrap();
-    assert!(pi.enabled_provider_ids.is_empty());
-    let omp = while_switch_locked(
-        &state,
-        "omp",
-        "get_omp_current_state",
-        super::get_omp_current_state(app.state()),
-    )
-    .unwrap();
-    assert!(omp.enabled_provider_ids.is_empty());
 }
 
 /// Profile and universal-provider mutations are read-modify-write and used to
@@ -382,25 +263,6 @@ fn profile_and_universal_mutations_wait_for_their_serial_locks() {
                 .unwrap_or_else(|_| panic!("{name} did not complete after releasing the lock"))
         })
     }
-
-    while_serialized(
-        &super::profile::PROFILE_LOCK,
-        "clear_current_profile",
-        super::clear_current_profile(app.state(), "claude".into()),
-    )
-    .unwrap();
-    let profile = while_serialized(
-        &super::profile::PROFILE_LOCK,
-        "create_profile",
-        super::create_profile(app.state(), "Serialized".into(), "claude".into()),
-    )
-    .unwrap();
-    while_serialized(
-        &super::profile::PROFILE_LOCK,
-        "delete_profile",
-        super::delete_profile(app.state(), profile.id),
-    )
-    .unwrap();
 
     let universal: UniversalProvider = serde_json::from_value(serde_json::json!({
         "id": "universal-test",

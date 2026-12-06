@@ -16,18 +16,8 @@ pub(crate) mod codex_terminal;
 pub(crate) mod copilot_direct;
 mod editor_toml;
 mod endpoints;
-mod gemini_auth;
-pub(crate) mod gemini_direct;
-mod gemini_editor;
-pub(crate) mod grok_direct;
-mod grok_editor;
 pub(crate) mod icon;
 mod live;
-mod omp;
-#[cfg(test)]
-mod opencode_tests;
-mod pi;
-pub(crate) mod qoder;
 mod usage;
 
 use indexmap::IndexMap;
@@ -44,26 +34,17 @@ use crate::store::AppState;
 
 // Re-export sub-module functions for external access
 pub use live::{
-    import_default_config, import_hermes_providers_from_live, import_openclaw_providers_from_live,
-    import_opencode_providers_from_live, import_zcode_providers_from_live, read_live_settings,
-    should_import_default_config_on_startup, sync_current_to_live,
+    import_default_config, read_live_settings, should_import_default_config_on_startup,
+    sync_current_to_live,
 };
-
-pub fn import_pi_providers_from_live(state: &AppState) -> Result<usize, AppError> {
-    pi::import_from_live(state)
-}
-
-pub fn import_omp_providers_from_live(state: &AppState) -> Result<usize, AppError> {
-    omp::import_from_live(state)
-}
 
 pub(crate) use claude_editor::{switch_drops as claude_switch_drops, SwitchDrops};
 pub use claude_editor::{EditorSave, EditorView};
 
 // Internal re-exports (pub(crate))
 pub(crate) use live::{
-    imports_default_config, initialize_dsh_profiles, provider_exists_in_live_config,
-    sync_additive_app_to_live, write_live_for_state, LiveSyncOutcome,
+    imports_default_config, provider_exists_in_live_config, sync_additive_app_to_live,
+    write_live_for_state, LiveSyncOutcome,
 };
 
 use live::remove_provider_from_live;
@@ -183,16 +164,7 @@ pub struct ProviderService;
 /// so an in-flight list cannot restore a deleted row or overwrite a newer edit.
 /// Antigravity also uses this lock while a provider save changes its native login.
 fn uses_native_lock(app_type: &AppType) -> bool {
-    matches!(
-        app_type,
-        AppType::Mcode
-            | AppType::Kimi
-            | AppType::Dsh
-            | AppType::Copilot
-            | AppType::WorkBuddy
-            | AppType::Codebuddy
-            | AppType::Agy
-    )
+    matches!(app_type, AppType::Copilot | AppType::Agy)
 }
 
 fn lock_native_provider_operations(
@@ -385,20 +357,20 @@ mod tests {
                 let mut provider = Provider::with_id(
                     id.into(),
                     format!("{id} name"),
-                    json!({"npm": "@ai-sdk/openai-compatible", "options": {"baseURL": format!("https://{id}.example")}}),
+                    json!({"env": {"ANTHROPIC_BASE_URL": format!("https://{id}.example"), "ANTHROPIC_AUTH_TOKEN": "sk-test"}}),
                     None,
                 );
                 provider.category = Some("custom".into());
                 state
                     .db
-                    .save_provider(&AppType::OpenCode, &provider)
+                    .save_provider(&AppType::Claude, &provider)
                     .unwrap();
             }
-            let stored = break_stored_settings(state, "opencode", "broken");
+            let stored = break_stored_settings(state, "claude", "broken");
 
-            let listed = ProviderService::list(state, AppType::OpenCode).expect("list still loads");
+            let listed = ProviderService::list(state, AppType::Claude).expect("list still loads");
             assert_eq!(listed.keys().collect::<Vec<_>>(), ["good"]);
-            let unreadable = ProviderService::list_unreadable(state, AppType::OpenCode).unwrap();
+            let unreadable = ProviderService::list_unreadable(state, AppType::Claude).unwrap();
             assert_eq!(unreadable.len(), 1);
             assert_eq!(
                 (unreadable[0].id.as_str(), unreadable[0].name.as_str()),
@@ -411,18 +383,18 @@ mod tests {
             );
 
             // 不能切换、编辑；这些失败都不改库里的字节。
-            assert!(ProviderService::switch(state, AppType::OpenCode, "broken").is_err());
+            assert!(ProviderService::switch(state, AppType::Claude, "broken").is_err());
             let mut edited = listed["good"].clone();
             edited.id = "broken".into();
-            assert!(ProviderService::update(state, AppType::OpenCode, None, edited).is_err());
-            assert_eq!(stored_row(state, "opencode", "broken"), Some(stored));
+            assert!(ProviderService::update(state, AppType::Claude, None, edited).is_err());
+            assert_eq!(stored_row(state, "claude", "broken"), Some(stored));
 
-            ProviderService::delete(state, AppType::OpenCode, "broken").expect("delete is allowed");
-            assert_eq!(stored_row(state, "opencode", "broken"), None);
-            assert!(ProviderService::list_unreadable(state, AppType::OpenCode)
+            ProviderService::delete(state, AppType::Claude, "broken").expect("delete is allowed");
+            assert_eq!(stored_row(state, "claude", "broken"), None);
+            assert!(ProviderService::list_unreadable(state, AppType::Claude)
                 .unwrap()
                 .is_empty());
-            assert!(stored_row(state, "opencode", "good").is_some());
+            assert!(stored_row(state, "claude", "good").is_some());
         });
     }
 
@@ -431,26 +403,29 @@ mod tests {
     fn listing_a_native_app_never_overwrites_an_unreadable_row_with_its_native_entry() {
         with_test_home(|state, _| {
             let config = json!({
-                "name": "Relay", "kind": "custom", "enabled": true, "api": "openai-completions",
-                "options": {"baseURL": "https://relay.example/v1", "apiKey": "sk-test"},
-                "models": {"m": {"name": "m"}}
+                "provider": {
+                    "type": "openai",
+                    "baseUrl": "https://relay.example/v1",
+                    "apiKey": "sk-test"
+                },
+                "models": [{"id": "gpt-4o"}]
             });
             state
                 .db
                 .save_provider(
-                    &AppType::Mcode,
+                    &AppType::Copilot,
                     &Provider::with_id("relay".into(), "Relay".into(), config.clone(), None),
                 )
                 .unwrap();
-            let stored = break_stored_settings(state, "mcode", "relay");
-            // MCode 自己的配置里有同 id 的条目：合并时会把它当成「库里没有」补存。
-            crate::mcode_config::set_provider("relay", config).unwrap();
+            let stored = break_stored_settings(state, "copilot", "relay");
+            crate::copilot_config::save_and_commit("relay", Some(&config), true, || Ok(()))
+                .unwrap();
 
-            let listed = ProviderService::list(state, AppType::Mcode).expect("list still loads");
+            let listed = ProviderService::list(state, AppType::Copilot).expect("list still loads");
             assert!(listed.is_empty(), "{:?}", listed.keys());
-            assert_eq!(stored_row(state, "mcode", "relay"), Some(stored));
+            assert_eq!(stored_row(state, "copilot", "relay"), Some(stored));
             assert_eq!(
-                ProviderService::list_unreadable(state, AppType::Mcode)
+                ProviderService::list_unreadable(state, AppType::Copilot)
                     .unwrap()
                     .len(),
                 1
@@ -719,131 +694,6 @@ mod tests {
         provider
     }
 
-    fn openclaw_provider(id: &str) -> Provider {
-        Provider {
-            id: id.to_string(),
-            name: format!("Provider {id}"),
-            settings_config: json!({
-                "baseUrl": "https://api.deepseek.com",
-                "apiKey": "test-key",
-                "api": "openai-completions",
-                "models": [],
-            }),
-            website_url: None,
-            category: Some("custom".to_string()),
-            created_at: Some(1),
-            sort_index: Some(0),
-            notes: None,
-            meta: None,
-            icon: None,
-            icon_color: None,
-            in_failover_queue: false,
-        }
-    }
-
-    fn hermes_provider(id: &str) -> Provider {
-        Provider {
-            id: id.to_string(),
-            name: format!("Provider {id}"),
-            settings_config: json!({
-                "api": "openai-chat",
-                "base_url": "https://api.example.com/v1",
-                "api_key": "test-key",
-                "models": {
-                    "gpt-4o": {
-                        "name": "GPT-4o"
-                    }
-                }
-            }),
-            website_url: None,
-            category: Some("custom".to_string()),
-            created_at: Some(1),
-            sort_index: Some(0),
-            notes: None,
-            meta: None,
-            icon: None,
-            icon_color: None,
-            in_failover_queue: false,
-        }
-    }
-
-    fn opencode_provider(id: &str) -> Provider {
-        Provider {
-            id: id.to_string(),
-            name: format!("Provider {id}"),
-            settings_config: json!({
-                "npm": "@ai-sdk/openai-compatible",
-                "name": format!("Provider {id}"),
-                "options": {
-                    "baseURL": "https://api.example.com/v1",
-                    "apiKey": "test-key"
-                },
-                "models": {
-                    "gpt-4o": {
-                        "name": "GPT-4o"
-                    }
-                }
-            }),
-            website_url: None,
-            category: Some("custom".to_string()),
-            created_at: Some(1),
-            sort_index: Some(0),
-            notes: None,
-            meta: None,
-            icon: None,
-            icon_color: None,
-            in_failover_queue: false,
-        }
-    }
-
-    fn opencode_omo_provider(id: &str, category: &str) -> Provider {
-        let mut settings = serde_json::Map::new();
-        settings.insert(
-            "agents".to_string(),
-            json!({
-                "writer": {
-                    "model": "gpt-4o-mini"
-                }
-            }),
-        );
-        if category == "omo" {
-            settings.insert(
-                "categories".to_string(),
-                json!({
-                    "default": ["writer"]
-                }),
-            );
-        }
-        settings.insert(
-            "otherFields".to_string(),
-            json!({
-                "theme": "dark"
-            }),
-        );
-
-        Provider {
-            id: id.to_string(),
-            name: format!("Provider {id}"),
-            settings_config: Value::Object(settings),
-            website_url: None,
-            category: Some(category.to_string()),
-            created_at: Some(1),
-            sort_index: Some(0),
-            notes: None,
-            meta: None,
-            icon: None,
-            icon_color: None,
-            in_failover_queue: false,
-        }
-    }
-
-    fn omo_config_path(home: &Path, category: &str) -> PathBuf {
-        home.join(".config").join("opencode").join(match category {
-            "omo" => crate::services::omo::STANDARD.preferred_filename,
-            "omo-slim" => crate::services::omo::SLIM.preferred_filename,
-            other => panic!("unexpected OMO category in test: {other}"),
-        })
-    }
 
     #[test]
     #[serial]
@@ -1239,52 +1089,6 @@ mod tests {
     }
 
     #[test]
-    fn extract_gemini_common_config_strips_credentials_keeps_shareable() {
-        // Gemini 的共享片段会被 deep-merge 回**其它** Gemini 供应商的 env
-        // (旧版切换时合并片段；新版片段冻结只给旧版读)，因此任何凭据都不得进入片段。
-        // 之前这里只硬编码跳过 GEMINI_API_KEY/GOOGLE_GEMINI_BASE_URL，而
-        // GOOGLE_API_KEY 是 provider.rs 认可的一等 Gemini 凭据 → 会泄露到别的供应商。
-        let settings = json!({
-            "env": {
-                "GEMINI_API_KEY": "g-gem",
-                "GOOGLE_API_KEY": "g-legacy-real-key",
-                "GOOGLE_GEMINI_BASE_URL": "https://gemini.example",
-                "GOOGLE_APPLICATION_CREDENTIALS": "/path/creds.json",
-                "SOME_PROXY_AUTH_TOKEN": "tok-proxy",
-                // 关键字段归供应商：片段已冻结，收进去会从行里剥掉、再也写不回 live
-                "GEMINI_MODEL": "gemini-2.5-pro",
-                "GOOGLE_GENAI_USE_VERTEXAI": "true",
-                // 可共享的非机密配置必须保留
-                "GEMINI_TIMEOUT_MS": "30000"
-            }
-        });
-
-        let snippet =
-            ProviderService::extract_gemini_common_config(&settings).expect("extract should work");
-        let value: Value = serde_json::from_str(&snippet).expect("snippet is valid JSON");
-
-        for leaked in [
-            "GEMINI_API_KEY",
-            "GOOGLE_API_KEY",
-            "GOOGLE_APPLICATION_CREDENTIALS",
-            "SOME_PROXY_AUTH_TOKEN",
-            "GEMINI_MODEL",
-            "GOOGLE_GENAI_USE_VERTEXAI",
-        ] {
-            assert!(
-                value.get(leaked).is_none(),
-                "{leaked} must not go into the shared Gemini snippet"
-            );
-        }
-        assert_eq!(
-            value.get("GEMINI_TIMEOUT_MS").and_then(|v| v.as_str()),
-            Some("30000"),
-            "shareable non-secret config must be preserved"
-        );
-    }
-
-    /// 造一个「已被污染」的现场：片段里带 A 账号的凭据 + 一个合法可共享键。
-    #[test]
     fn sensitive_key_matcher_covers_common_credential_namings() {
         for key in [
             // 裸 `_KEY`：最常见的写法，却曾被"只枚举 `_API_KEY` 这些子类"漏在外面
@@ -1333,60 +1137,6 @@ mod tests {
                 "{key} is ordinary shareable config and must not be stripped"
             );
         }
-    }
-
-    /// 测试夹具：按键排序写一份 `~/.gemini/.env`。
-    fn write_gemini_env(map: &HashMap<String, String>) -> Result<(), AppError> {
-        let mut keys: Vec<&String> = map.keys().collect();
-        keys.sort();
-        let text = keys
-            .into_iter()
-            .map(|key| format!("{key}={}", map[key]))
-            .collect::<Vec<_>>()
-            .join("\n");
-        crate::gemini_config::write_gemini_env_text_atomic(&text)
-    }
-
-    fn seed_leaked_gemini_state(db: &Arc<Database>) {
-        db.set_config_snippet(
-            &AppType::Gemini,
-            Some(
-                json!({
-                    "GOOGLE_API_KEY": "key-A-leaked",
-                    "SOME_PROXY_AUTH_TOKEN": "tok-A-leaked",
-                    "GEMINI_TIMEOUT_MS": "30000"
-                })
-                .to_string(),
-            ),
-        )
-        .expect("seed snippet");
-
-        // 受害者 B：泄漏的密钥已经被合并进它的 env
-        let victim = Provider::with_id(
-            "b".into(),
-            "Relay B".into(),
-            json!({ "env": {
-                "GOOGLE_GEMINI_BASE_URL": "https://relay-b.example",
-                "GOOGLE_API_KEY": "key-A-leaked",
-                "GEMINI_TIMEOUT_MS": "30000"
-            }}),
-            None,
-        );
-        db.save_provider(&AppType::Gemini, &victim)
-            .expect("save victim");
-
-        // 供应商 C：自己写了同名键但值不同，不能被误删
-        let unrelated = Provider::with_id(
-            "c".into(),
-            "Own Key C".into(),
-            json!({ "env": {
-                "GOOGLE_GEMINI_BASE_URL": "https://c.example",
-                "GOOGLE_API_KEY": "key-C-owned"
-            }}),
-            None,
-        );
-        db.save_provider(&AppType::Gemini, &unrelated)
-            .expect("save c");
     }
 
     /// Saving the active provider while takeover has never been enabled must
@@ -1630,346 +1380,6 @@ mod tests {
         assert_eq!(
             live["env"]["ANTHROPIC_BASE_URL"].as_str(),
             Some("https://api.new.example")
-        );
-    }
-
-    #[tokio::test]
-    #[serial]
-    async fn scrub_gemini_removes_leaked_credentials_from_snippet_and_providers() {
-        let _home = TempHome::new();
-        crate::settings::reload_settings().expect("reload settings");
-        let db = Arc::new(Database::memory().expect("init db"));
-        let state = AppState::new(db.clone());
-        seed_leaked_gemini_state(&db);
-
-        ProviderService::scrub_leaked_gemini_common_config(&state)
-            .await
-            .expect("scrub must succeed");
-
-        // 片段：凭据清掉，可共享配置保留
-        let snippet = db
-            .get_config_snippet(&AppType::Gemini)
-            .expect("read snippet")
-            .expect("snippet must still exist");
-        let snippet: Value = serde_json::from_str(&snippet).expect("valid json");
-        assert!(snippet.get("GOOGLE_API_KEY").is_none());
-        assert!(snippet.get("SOME_PROXY_AUTH_TOKEN").is_none());
-        assert_eq!(
-            snippet.get("GEMINI_TIMEOUT_MS").and_then(Value::as_str),
-            Some("30000"),
-            "shareable config must survive the scrub"
-        );
-
-        // 受害者 B：扩散过去的那一份被清掉
-        let providers = db.get_all_providers(&AppType::Gemini).expect("providers");
-        let victim_env = &providers["b"].settings_config["env"];
-        assert!(
-            victim_env.get("GOOGLE_API_KEY").is_none(),
-            "leaked key must be removed from the victim provider"
-        );
-        assert_eq!(
-            victim_env.get("GEMINI_TIMEOUT_MS").and_then(Value::as_str),
-            Some("30000"),
-            "non-credential config must not be touched"
-        );
-    }
-
-    #[tokio::test]
-    #[serial]
-    async fn scrub_gemini_keeps_a_providers_own_differently_valued_key() {
-        let _home = TempHome::new();
-        crate::settings::reload_settings().expect("reload settings");
-        let db = Arc::new(Database::memory().expect("init db"));
-        let state = AppState::new(db.clone());
-        seed_leaked_gemini_state(&db);
-
-        ProviderService::scrub_leaked_gemini_common_config(&state)
-            .await
-            .expect("scrub must succeed");
-
-        // 这条最容易写错成「按键名一刀切」：C 自己的密钥值与片段不同，是它自己的凭据
-        let providers = db.get_all_providers(&AppType::Gemini).expect("providers");
-        assert_eq!(
-            providers["c"].settings_config["env"]
-                .get("GOOGLE_API_KEY")
-                .and_then(Value::as_str),
-            Some("key-C-owned"),
-            "a provider's own key must not be deleted by name matching"
-        );
-    }
-
-    #[tokio::test]
-    #[serial]
-    async fn scrub_gemini_audit_records_key_names_but_never_values() {
-        let _home = TempHome::new();
-        crate::settings::reload_settings().expect("reload settings");
-        let db = Arc::new(Database::memory().expect("init db"));
-        let state = AppState::new(db.clone());
-        seed_leaked_gemini_state(&db);
-
-        ProviderService::scrub_leaked_gemini_common_config(&state)
-            .await
-            .expect("scrub must succeed");
-
-        let audit_text = db
-            .get_setting("gemini_common_config_scrub_audit_v1")
-            .expect("read audit")
-            .expect("an audit record must exist so the deletion is not silent");
-
-        // 值绝不能进这条记录：`settings` 会随 WebDAV/S3 同步上传，留值等于把一次
-        // 清除换成一份跨设备扩散、没有界面入口、永不过期的明文副本。
-        assert!(
-            !audit_text.contains("key-A-leaked") && !audit_text.contains("tok-A-leaked"),
-            "the audit record must never carry credential values: {audit_text}"
-        );
-
-        // 但必须说清楚删了什么、从哪删的，否则用户只能靠翻日志
-        let audit: Value = serde_json::from_str(&audit_text).expect("audit is JSON");
-        let removed: Vec<&str> = audit["removedFromSnippet"]
-            .as_array()
-            .expect("removedFromSnippet array")
-            .iter()
-            .filter_map(Value::as_str)
-            .collect();
-        assert!(
-            removed.contains(&"GOOGLE_API_KEY") && removed.contains(&"SOME_PROXY_AUTH_TOKEN"),
-            "every key removed from the snippet must be named: {audit}"
-        );
-        let victim = audit["providers"]
-            .as_array()
-            .expect("providers array")
-            .iter()
-            .find(|entry| entry["id"] == json!("b"))
-            .expect("every provider whose config gets rewritten must be recorded");
-        assert_eq!(
-            victim["removedKeys"],
-            json!(["GOOGLE_API_KEY"]),
-            "the record must name what was taken from each provider: {audit}"
-        );
-    }
-
-    #[tokio::test]
-    #[serial]
-    async fn scrub_gemini_never_overwrites_an_existing_audit_record() {
-        let _home = TempHome::new();
-        crate::settings::reload_settings().expect("reload settings");
-        let db = Arc::new(Database::memory().expect("init db"));
-        let state = AppState::new(db.clone());
-        seed_leaked_gemini_state(&db);
-
-        // 上一轮改到一半就中止的情形：完成标记没置位，下次启动会重跑，但那时
-        // 读到的"原始状态"已经残缺。无条件覆盖会拿残缺记录盖掉第一轮那份完整的。
-        db.set_setting(
-            "gemini_common_config_scrub_audit_v1",
-            "{\"from\":\"an earlier, complete run\"}",
-        )
-        .expect("seed an existing audit record");
-
-        ProviderService::scrub_leaked_gemini_common_config(&state)
-            .await
-            .expect("scrub must succeed");
-
-        assert_eq!(
-            db.get_setting("gemini_common_config_scrub_audit_v1")
-                .expect("read audit")
-                .as_deref(),
-            Some("{\"from\":\"an earlier, complete run\"}"),
-            "an audit record from an earlier run must survive a retry"
-        );
-    }
-
-    #[tokio::test]
-    #[serial]
-    async fn scrub_gemini_cleans_the_live_env_without_a_current_provider() {
-        let _home = TempHome::new();
-        crate::settings::reload_settings().expect("reload settings");
-        let db = Arc::new(Database::memory().expect("init db"));
-        let state = AppState::new(db.clone());
-        seed_leaked_gemini_state(&db);
-
-        // 没有当前供应商——这正是 sync_current_provider_for_app 直接返回 Ok 而
-        // 根本不写文件的分支。此时 live 若清不掉，片段又已被清空，下次切换的
-        // backfill 就会把残留永久写进受害供应商的配置。
-        write_gemini_env(&HashMap::from([
-            ("GOOGLE_API_KEY".to_string(), "key-A-leaked".to_string()),
-            ("GEMINI_TIMEOUT_MS".to_string(), "30000".to_string()),
-            // 只存在于 live 的手工修改：定向删除必须保住它，全量重投影会抹掉
-            (
-                "HTTPS_PROXY".to_string(),
-                "http://127.0.0.1:7890".to_string(),
-            ),
-        ]))
-        .expect("seed live env");
-
-        ProviderService::scrub_leaked_gemini_common_config(&state)
-            .await
-            .expect("scrub must succeed");
-
-        let live = crate::gemini_config::read_gemini_env().expect("read live env");
-        assert!(
-            !live.contains_key("GOOGLE_API_KEY"),
-            "the leaked credential must be gone from ~/.gemini/.env: {live:?}"
-        );
-        assert_eq!(
-            live.get("HTTPS_PROXY").map(String::as_str),
-            Some("http://127.0.0.1:7890"),
-            "a hand-added live-only var must survive targeted removal: {live:?}"
-        );
-    }
-
-    #[tokio::test]
-    #[serial]
-    async fn scrub_gemini_live_cleanup_preserves_the_rest_of_the_env_file() {
-        let _home = TempHome::new();
-        crate::settings::reload_settings().expect("reload settings");
-        let db = Arc::new(Database::memory().expect("init db"));
-        let state = AppState::new(db.clone());
-        seed_leaked_gemini_state(&db);
-
-        // 这是一次用户没主动触发的启动期清理，不该顺手重写与泄漏无关的内容。
-        // read→HashMap→write 的往返会把注释、空行、无法识别的行全丢掉并按键名重排。
-        let original = "\
-# my own notes
-GOOGLE_API_KEY=key-C-owned
-
-GOOGLE_API_KEY=key-A-leaked
-this line is not KEY=VALUE at all
-GEMINI_TIMEOUT_MS=30000
-";
-        crate::gemini_config::write_gemini_env_text_atomic(original).expect("seed live env");
-
-        ProviderService::scrub_leaked_gemini_common_config(&state)
-            .await
-            .expect("scrub must succeed");
-
-        let raw = std::fs::read_to_string(crate::gemini_config::get_gemini_env_path())
-            .expect("read live env");
-        assert!(
-            !raw.contains("key-A-leaked"),
-            "the leaked line must be gone: {raw:?}"
-        );
-        assert!(
-            raw.contains("# my own notes"),
-            "comments must survive a targeted removal: {raw:?}"
-        );
-        assert!(
-            raw.contains("this line is not KEY=VALUE at all"),
-            "unparseable lines must survive a targeted removal: {raw:?}"
-        );
-        // 被泄漏值遮住的那条重新生效——正是想要的结果，遮住它的恰恰是泄漏值
-        assert_eq!(
-            crate::gemini_config::read_gemini_env()
-                .expect("read live env")
-                .get("GOOGLE_API_KEY")
-                .map(String::as_str),
-            Some("key-C-owned"),
-            "only the matching line may be dropped: {raw:?}"
-        );
-    }
-
-    #[tokio::test]
-    #[serial]
-    async fn scrub_gemini_aborts_before_clearing_the_snippet_when_the_live_backup_fails() {
-        let _home = TempHome::new();
-        crate::settings::reload_settings().expect("reload settings");
-        let db = Arc::new(Database::memory().expect("init db"));
-        let state = AppState::new(db.clone());
-        seed_leaked_gemini_state(&db);
-
-        // 关代理时这份快照会被原样写回 live。若清不动它却照样清了片段、置了完成标记，
-        // 代理一停凭据就复活，而一次性标记保证不会再清第二次。
-        db.save_live_backup(&AppType::Gemini, "}not json{")
-            .await
-            .expect("seed backup");
-
-        let result = ProviderService::scrub_leaked_gemini_common_config(&state).await;
-        assert!(
-            result.is_err(),
-            "a backup that cannot be cleaned must abort the scrub"
-        );
-
-        // 片段是「该剥哪些键」的唯一知识来源，中止后必须原样留着，否则下次重试
-        // 会因为 poison 为空而直接短路，反倒把标记置上
-        let snippet = db
-            .get_config_snippet(&AppType::Gemini)
-            .expect("read snippet")
-            .expect("snippet must still exist");
-        assert!(
-            snippet.contains("key-A-leaked"),
-            "the snippet must be left intact so the next boot can retry: {snippet}"
-        );
-        assert!(
-            db.get_setting("gemini_common_config_credentials_scrubbed_v1")
-                .expect("read flag")
-                .is_none(),
-            "the one-shot flag must not be set when the scrub aborted"
-        );
-    }
-
-    #[tokio::test]
-    #[serial]
-    async fn scrub_gemini_leaves_no_residue_for_backfill_to_persist() {
-        let _home = TempHome::new();
-        crate::settings::reload_settings().expect("reload settings");
-        let db = Arc::new(Database::memory().expect("init db"));
-        let state = AppState::new(db.clone());
-        seed_leaked_gemini_state(&db);
-
-        ProviderService::scrub_leaked_gemini_common_config(&state)
-            .await
-            .expect("scrub must succeed");
-
-        // 顺序陷阱回归：如果只清了片段，切走供应商时 remove_common_config_from_settings
-        // 就不再认识这个键，live 里的残留会被 backfill 永久写进供应商配置。
-        // 清理必须是原子的——清完之后，任何地方都不该再有那个值。
-        let snippet = db
-            .get_config_snippet(&AppType::Gemini)
-            .expect("read snippet")
-            .unwrap_or_default();
-        assert!(!snippet.contains("key-A-leaked"));
-
-        for (id, provider) in db.get_all_providers(&AppType::Gemini).expect("providers") {
-            assert!(
-                !provider
-                    .settings_config
-                    .to_string()
-                    .contains("key-A-leaked"),
-                "provider '{id}' still carries the leaked value"
-            );
-        }
-    }
-
-    #[tokio::test]
-    #[serial]
-    async fn scrub_gemini_is_idempotent_and_skips_on_second_run() {
-        let _home = TempHome::new();
-        crate::settings::reload_settings().expect("reload settings");
-        let db = Arc::new(Database::memory().expect("init db"));
-        let state = AppState::new(db.clone());
-        seed_leaked_gemini_state(&db);
-
-        ProviderService::scrub_leaked_gemini_common_config(&state)
-            .await
-            .expect("first run");
-
-        // 第二次必须是 no-op：用户清理后重新填的凭据不能被再抹一遍
-        db.set_config_snippet(
-            &AppType::Gemini,
-            Some(json!({"GOOGLE_API_KEY": "restored"}).to_string()),
-        )
-        .expect("user re-adds a value");
-
-        ProviderService::scrub_leaked_gemini_common_config(&state)
-            .await
-            .expect("second run");
-
-        let snippet = db
-            .get_config_snippet(&AppType::Gemini)
-            .expect("read snippet")
-            .expect("snippet exists");
-        assert!(
-            snippet.contains("restored"),
-            "the one-shot flag must prevent a second scrub: {snippet}"
         );
     }
 
@@ -2604,326 +2014,6 @@ requires_openai_auth = true
             .expect("stop proxy service");
     }
 
-    #[test]
-    #[serial]
-    fn rename_rejects_missing_original_provider() {
-        with_test_home(|state, _| {
-            let original = openclaw_provider("deepseek");
-            ProviderService::add(state, AppType::OpenClaw, original.clone(), false)
-                .expect("seed db-only provider");
-
-            let mut renamed = original.clone();
-            renamed.id = "deepseek-copy".to_string();
-
-            let err = ProviderService::update(
-                state,
-                AppType::OpenClaw,
-                Some("missing-provider"),
-                renamed,
-            )
-            .expect_err("stale originalId should be rejected");
-
-            assert!(
-                err.to_string().contains("Original provider"),
-                "expected missing original provider error, got {err:?}"
-            );
-            assert!(
-                state
-                    .db
-                    .get_provider_by_id("deepseek-copy", &AppType::OpenClaw)
-                    .expect("query renamed provider")
-                    .is_none(),
-                "rename must not create a new row when originalId is stale"
-            );
-        });
-    }
-
-    #[test]
-    #[serial]
-    fn db_only_additive_update_survives_live_config_parse_errors() {
-        with_test_home(|state, home| {
-            let provider = openclaw_provider("deepseek");
-            ProviderService::add(state, AppType::OpenClaw, provider.clone(), false)
-                .expect("seed db-only provider");
-
-            let stored = state
-                .db
-                .get_provider_by_id("deepseek", &AppType::OpenClaw)
-                .expect("query stored provider")
-                .expect("provider should exist");
-            assert_eq!(
-                stored
-                    .meta
-                    .as_ref()
-                    .and_then(|meta| meta.live_config_managed),
-                Some(false),
-                "db-only provider should be marked as not live-managed"
-            );
-
-            let openclaw_dir = home.join(".openclaw");
-            fs::create_dir_all(&openclaw_dir).expect("create openclaw dir");
-            fs::write(openclaw_dir.join("openclaw.json"), "{ invalid json5")
-                .expect("write malformed config");
-
-            let mut updated = stored.clone();
-            updated.name = "DeepSeek Edited".to_string();
-            updated.meta.get_or_insert_with(ProviderMeta::default);
-
-            ProviderService::update(state, AppType::OpenClaw, None, updated)
-                .expect("db-only update should ignore live parse errors");
-
-            let saved = state
-                .db
-                .get_provider_by_id("deepseek", &AppType::OpenClaw)
-                .expect("query updated provider")
-                .expect("updated provider should exist");
-            assert_eq!(saved.name, "DeepSeek Edited");
-        });
-    }
-
-    #[test]
-    #[serial]
-    fn sync_current_provider_for_app_skips_db_only_opencode_provider() {
-        with_test_home(|state, _| {
-            let provider = opencode_provider("db-only-opencode");
-            ProviderService::add(state, AppType::OpenCode, provider.clone(), false)
-                .expect("seed db-only opencode provider");
-
-            ProviderService::sync_current_provider_for_app(state, AppType::OpenCode)
-                .expect("sync additive opencode providers");
-
-            let live_providers = crate::opencode_config::get_providers()
-                .expect("read opencode providers after sync");
-            assert!(
-                !live_providers.contains_key(&provider.id),
-                "db-only opencode provider should not be written to live during sync"
-            );
-        });
-    }
-
-    #[test]
-    #[serial]
-    fn sync_current_provider_for_app_skips_db_only_openclaw_provider() {
-        with_test_home(|state, _| {
-            let provider = openclaw_provider("db-only-openclaw");
-            ProviderService::add(state, AppType::OpenClaw, provider.clone(), false)
-                .expect("seed db-only openclaw provider");
-
-            ProviderService::sync_current_provider_for_app(state, AppType::OpenClaw)
-                .expect("sync additive openclaw providers");
-
-            let live_providers = crate::openclaw_config::get_providers()
-                .expect("read openclaw providers after sync");
-            assert!(
-                !live_providers.contains_key(&provider.id),
-                "db-only openclaw provider should not be written to live during sync"
-            );
-        });
-    }
-
-    /// 一个新 OpenCode 标识缺 npm/models：在新机器上导入备份时 live 里没有同名条目，写不进去。
-    fn opencode_row_without_definition(id: &str) -> Provider {
-        let mut provider = opencode_provider(id);
-        provider.settings_config = json!({
-            "name": format!("Provider {id}"),
-            "options": {"baseURL": "https://api.example.com/v1", "apiKey": "test-key"}
-        });
-        provider
-    }
-
-    #[test]
-    #[serial]
-    fn full_live_sync_reports_failed_additive_provider_and_still_writes_the_rest() {
-        with_test_home(|state, _| {
-            // 排序在前的那家写失败，后面那家照样要写进 live。
-            let bad = opencode_row_without_definition("a-bad");
-            let mut good = opencode_provider("z-good");
-            good.sort_index = Some(1);
-            state.db.save_provider(&AppType::OpenCode, &bad).unwrap();
-            state.db.save_provider(&AppType::OpenCode, &good).unwrap();
-
-            let error = ProviderService::sync_current_to_live(state)
-                .expect_err("a provider that could not be written must not be reported as synced")
-                .to_string();
-            assert!(error.contains("provider/opencode"), "{error}");
-            assert!(error.contains("a-bad"), "{error}");
-            assert!(!error.contains("z-good"), "{error}");
-
-            let live = crate::opencode_config::get_providers().unwrap();
-            assert!(live.contains_key("z-good"), "{live:?}");
-            assert!(!live.contains_key("a-bad"), "{live:?}");
-        });
-    }
-
-    #[test]
-    #[serial]
-    fn additive_app_sync_reports_failed_provider_and_still_projects_mcp() {
-        with_test_home(|state, _| {
-            // OpenCode 装了（配置目录在），MCP 才会投影过去。
-            fs::create_dir_all(crate::opencode_config::get_opencode_dir()).unwrap();
-            state
-                .db
-                .save_provider(
-                    &AppType::OpenCode,
-                    &opencode_row_without_definition("a-bad"),
-                )
-                .unwrap();
-            state
-                .db
-                .save_mcp_server(&crate::app_config::McpServer {
-                    id: "ctx".into(),
-                    name: "ctx".into(),
-                    server: json!({"type": "stdio", "command": "ctx-server"}),
-                    apps: crate::app_config::McpApps {
-                        opencode: true,
-                        ..Default::default()
-                    },
-                    description: None,
-                    homepage: None,
-                    docs: None,
-                    tags: vec![],
-                })
-                .unwrap();
-
-            let error = ProviderService::sync_current_provider_for_app(state, AppType::OpenCode)
-                .expect_err("failed provider must be reported")
-                .to_string();
-            assert!(error.contains("a-bad"), "{error}");
-            assert!(
-                crate::opencode_config::get_mcp_servers()
-                    .unwrap()
-                    .contains_key("ctx"),
-                "MCP must still be projected after a provider failure"
-            );
-        });
-    }
-
-    #[test]
-    #[serial]
-    fn syncing_opencode_succeeds_with_omo_presets_and_leaves_them_out_of_opencode_json() {
-        with_test_home(|state, _| {
-            // OMO / OMO Slim 预设由 OmoService 写自己的文件，不进 opencode.json；
-            // 导入的不带 meta，在界面里添加的带 live_config_managed = true。
-            let omo = opencode_omo_provider("omo-imported", "omo");
-            let mut slim = opencode_omo_provider("omo-slim-added", "omo-slim");
-            slim.meta = Some(crate::provider::ProviderMeta {
-                live_config_managed: Some(true),
-                ..Default::default()
-            });
-            let good = opencode_provider("z-good");
-            for provider in [&omo, &slim, &good] {
-                state
-                    .db
-                    .save_provider(&AppType::OpenCode, provider)
-                    .unwrap();
-            }
-
-            ProviderService::sync_current_provider_for_app(state, AppType::OpenCode)
-                .expect("OMO presets are not opencode.json providers");
-
-            let live = crate::opencode_config::get_providers().unwrap();
-            assert!(live.contains_key("z-good"), "{live:?}");
-            assert!(!live.contains_key("omo-imported"), "{live:?}");
-            assert!(!live.contains_key("omo-slim-added"), "{live:?}");
-        });
-    }
-
-    #[test]
-    #[serial]
-    fn switching_omo_variant_warns_when_the_other_variant_config_cannot_be_removed() {
-        with_test_home(|state, _| {
-            // 另一个变体的配置位置被一个目录占着，删不掉。
-            let other = crate::opencode_config::get_opencode_dir()
-                .join(crate::services::omo::SLIM.preferred_filename);
-            fs::create_dir_all(other.join("blocker")).unwrap();
-            ProviderService::add(
-                state,
-                AppType::OpenCode,
-                opencode_omo_provider("omo-a", "omo"),
-                false,
-            )
-            .unwrap();
-
-            let result = ProviderService::switch(state, AppType::OpenCode, "omo-a")
-                .expect("enabling the variant itself succeeded");
-
-            assert_eq!(result.warnings, vec!["omo_variant_cleanup_failed:omo-a"]);
-        });
-    }
-
-    #[test]
-    #[serial]
-    fn switching_an_omo_provider_makes_it_the_current_one_of_its_variant() {
-        with_test_home(|state, _| {
-            for id in ["omo-a", "omo-b"] {
-                ProviderService::add(
-                    state,
-                    AppType::OpenCode,
-                    opencode_omo_provider(id, "omo"),
-                    false,
-                )
-                .unwrap();
-            }
-            let is_current = |id: &str| {
-                state
-                    .db
-                    .is_omo_provider_current(&AppType::OpenCode, id, "omo")
-                    .unwrap()
-            };
-
-            ProviderService::switch(state, AppType::OpenCode, "omo-a").unwrap();
-            assert!(is_current("omo-a"));
-
-            ProviderService::switch(state, AppType::OpenCode, "omo-b").unwrap();
-            assert!(is_current("omo-b"));
-            assert!(!is_current("omo-a"));
-        });
-    }
-
-    #[test]
-    #[serial]
-    fn switching_omo_keeps_the_previous_current_when_writing_its_config_fails() {
-        with_test_home(|state, home| {
-            for (id, category) in [("omo-a", "omo"), ("omo-b", "omo"), ("slim-a", "omo-slim")] {
-                ProviderService::add(
-                    state,
-                    AppType::OpenCode,
-                    opencode_omo_provider(id, category),
-                    false,
-                )
-                .unwrap();
-            }
-            let is_current = |id: &str, category: &str| {
-                state
-                    .db
-                    .is_omo_provider_current(&AppType::OpenCode, id, category)
-                    .unwrap()
-            };
-
-            ProviderService::switch(state, AppType::OpenCode, "omo-a").unwrap();
-            // 坏掉的 opencode.json 让写 OMO 配置时同步 plugin 失败。
-            let opencode_config = home.join(".config").join("opencode").join("opencode.json");
-            let valid = fs::read_to_string(&opencode_config).unwrap();
-            fs::write(&opencode_config, "{broken").unwrap();
-
-            ProviderService::switch(state, AppType::OpenCode, "omo-b")
-                .expect_err("switch should fail when the OMO config cannot be written");
-            assert!(is_current("omo-a", "omo"));
-            assert!(!is_current("omo-b", "omo"));
-
-            // 从 Slim 切到 OMO 失败：Slim 仍是当前，OMO 一类没有当前项。
-            fs::write(&opencode_config, &valid).unwrap();
-            ProviderService::switch(state, AppType::OpenCode, "slim-a").unwrap();
-            fs::write(&opencode_config, "{broken").unwrap();
-
-            ProviderService::switch(state, AppType::OpenCode, "omo-b")
-                .expect_err("switch should fail when the OMO config cannot be written");
-            assert!(is_current("slim-a", "omo-slim"));
-            assert!(!is_current("omo-a", "omo"));
-            assert!(!is_current("omo-b", "omo"));
-        });
-    }
-
     /// Claude Desktop 直连模式写不进要经本地路由的卡（模型映射 / 托管账号）：切换被拒绝，
     /// 当前供应商不变。
     #[test]
@@ -2983,111 +2073,6 @@ requires_openai_auth = true
                     .unwrap()
                     .as_deref(),
                 Some("direct")
-            );
-        });
-    }
-
-    /// Hermes 是累加式应用：切换不覆盖 live，而是把顶层 `model:` 指向这家和它声明的第一个
-    /// 模型，否则 Hermes 仍按原来的 `model.provider` 发请求。
-    #[test]
-    #[serial]
-    fn switching_hermes_points_the_model_section_at_the_new_provider() {
-        with_test_home(|state, _| {
-            let mut provider = hermes_provider("hermes-b");
-            provider.settings_config["models"] = json!([{ "id": "model-b" }]);
-            ProviderService::add(state, AppType::Hermes, provider, true).unwrap();
-
-            ProviderService::switch(state, AppType::Hermes, "hermes-b").unwrap();
-
-            let model = crate::hermes_config::get_model_config()
-                .unwrap()
-                .expect("model section written");
-            assert_eq!(model.provider.as_deref(), Some("hermes-b"));
-            assert_eq!(model.default.as_deref(), Some("model-b"));
-        });
-    }
-
-    #[test]
-    #[serial]
-    fn sync_current_provider_for_app_preserves_legacy_live_opencode_provider() {
-        with_test_home(|state, _| {
-            let provider = opencode_provider("legacy-opencode");
-            crate::opencode_config::set_provider(&provider.id, provider.settings_config.clone())
-                .expect("seed opencode live provider");
-            state
-                .db
-                .save_provider(&AppType::OpenCode, &provider)
-                .expect("seed legacy opencode provider in db");
-
-            let mut updated = provider.clone();
-            updated.settings_config["options"]["apiKey"] = Value::String("updated-key".to_string());
-            state
-                .db
-                .save_provider(&AppType::OpenCode, &updated)
-                .expect("update legacy opencode provider in db");
-
-            ProviderService::sync_current_provider_for_app(state, AppType::OpenCode)
-                .expect("sync legacy opencode provider");
-
-            let live_providers =
-                crate::opencode_config::get_providers().expect("read opencode providers");
-            assert_eq!(
-                live_providers
-                    .get(&provider.id)
-                    .and_then(|config| config.get("options"))
-                    .and_then(|options| options.get("apiKey")),
-                Some(&Value::String("updated-key".to_string())),
-                "legacy provider that already exists in live should still be synced"
-            );
-        });
-    }
-
-    #[test]
-    #[serial]
-    fn sync_current_provider_for_app_restores_legacy_opencode_provider_after_live_reset() {
-        with_test_home(|state, _| {
-            let provider = opencode_provider("legacy-opencode-reset");
-            state
-                .db
-                .save_provider(&AppType::OpenCode, &provider)
-                .expect("seed legacy opencode provider in db");
-
-            ProviderService::sync_current_provider_for_app(state, AppType::OpenCode)
-                .expect("sync legacy opencode provider after reset");
-
-            let live_providers =
-                crate::opencode_config::get_providers().expect("read opencode providers");
-            assert!(
-                live_providers.contains_key(&provider.id),
-                "legacy opencode provider should be restored when live config is reset"
-            );
-        });
-    }
-
-    #[test]
-    #[serial]
-    fn sync_current_provider_for_app_restores_legacy_openclaw_provider_after_live_reset() {
-        with_test_home(|state, _| {
-            let mut provider = openclaw_provider("legacy-openclaw-reset");
-            provider.settings_config["models"] = json!([
-                {
-                    "id": "claude-sonnet-4",
-                    "name": "Claude Sonnet 4"
-                }
-            ]);
-            state
-                .db
-                .save_provider(&AppType::OpenClaw, &provider)
-                .expect("seed legacy openclaw provider in db");
-
-            ProviderService::sync_current_provider_for_app(state, AppType::OpenClaw)
-                .expect("sync legacy openclaw provider after reset");
-
-            let live_providers =
-                crate::openclaw_config::get_providers().expect("read openclaw providers");
-            assert!(
-                live_providers.contains_key(&provider.id),
-                "legacy openclaw provider should be restored when live config is reset"
             );
         });
     }
@@ -4179,9 +3164,6 @@ wire_api = "responses"
                 let persisted_accounts = fs::read(&store_path).unwrap();
                 // Match setup's ordering: extract common config from the direct live
                 // file before re-attaching routing mode.
-                ProviderService::scrub_leaked_gemini_common_config(&restarted)
-                    .await
-                    .unwrap();
                 crate::initialize_common_config_snippets(&restarted);
                 crate::mode::controller::startup(&restarted).await;
                 // 路由的账号失效，接不上就退回直连。
@@ -4434,783 +3416,6 @@ wire_api = "responses"
     }
 
     #[test]
-    fn native_opencode_common_config_excludes_provider_credentials() {
-        let config = json!({
-            "settings": {"baseURL": "https://native.example", "apiKey": "test", "timeout": 1000},
-            "body": {"metadata": {"keep": true}}
-        });
-        let common: Value = serde_json::from_str(
-            &ProviderService::extract_opencode_common_config(&config).unwrap(),
-        )
-        .unwrap();
-        assert_eq!(
-            common,
-            json!({"settings": {"timeout": 1000}, "body": {"metadata": {"keep": true}}})
-        );
-    }
-
-    #[test]
-    #[serial]
-    fn native_opencode_provider_keeps_source_format_through_database_and_sync() {
-        use crate::provider::OpenCodeConfigFormat;
-        for native in [
-            json!({}),
-            json!({"models": {"alias": {"modelID": "upstream", "limit": {"input": 10000}}}}),
-            json!({
-                "package": "@opencode/ai/providers/anthropic",
-                "settings": {"baseURL": "https://native.example", "apiKey": "test"},
-                "headers": {"X-Tenant": "example"},
-                "body": {"metadata": {"keep": true}},
-                "models": {"model": {"capabilities": {"tools": true, "input": ["text"], "output": ["text"]}, "variants": [
-                    {"id": "low", "settings": {"reasoningEffort": "low"}},
-                    {"id": "high", "settings": {"reasoningEffort": "high"}}
-                ]}}
-            }),
-        ] {
-            with_test_home(|state, _| {
-                // Also exercise upgrading an existing DB entry with no source metadata.
-                let existing = Provider::with_id(
-                    "anthropic".into(),
-                    "Existing name".into(),
-                    native.clone(),
-                    None,
-                );
-                state
-                    .db
-                    .save_provider(&AppType::OpenCode, &existing)
-                    .unwrap();
-                crate::opencode_config::set_provider_with_format(
-                    "anthropic",
-                    native.clone(),
-                    OpenCodeConfigFormat::V2,
-                )
-                .unwrap();
-                assert_eq!(import_opencode_providers_from_live(state).unwrap(), 1);
-                assert_eq!(import_opencode_providers_from_live(state).unwrap(), 0);
-                let mut saved = state
-                    .db
-                    .get_provider_by_id("anthropic", &AppType::OpenCode)
-                    .unwrap()
-                    .unwrap();
-                assert_eq!(saved.name, "Existing name");
-                assert_eq!(saved.settings_config, native);
-                assert_eq!(
-                    saved.meta.as_ref().unwrap().opencode_config_format,
-                    Some(OpenCodeConfigFormat::V2)
-                );
-
-                // Source metadata must survive removal and re-enabling even for {}.
-                crate::opencode_config::remove_provider("anthropic").unwrap();
-                live::write_live_snapshot(&AppType::OpenCode, &saved).unwrap();
-                assert_eq!(
-                    crate::opencode_config::read_opencode_config().unwrap()["providers"]
-                        ["anthropic"],
-                    native
-                );
-                saved.settings_config["name"] = json!("Edited native provider");
-                let expected = saved.settings_config.clone();
-                ProviderService::update(state, AppType::OpenCode, None, saved).unwrap();
-                let config = crate::opencode_config::read_opencode_config().unwrap();
-                assert_eq!(config["providers"]["anthropic"], expected);
-                assert!(config.get("provider").is_none());
-
-                let mut full = Provider::with_id(
-                    "anthropic".into(),
-                    "Full config".into(),
-                    json!({"providers": {"anthropic": expected}}),
-                    None,
-                );
-                live::write_live_snapshot(&AppType::OpenCode, &full).unwrap();
-                let before =
-                    std::fs::read(crate::opencode_config::get_opencode_config_path().unwrap())
-                        .unwrap();
-                full.settings_config = json!({"providers": {"other": {}}});
-                assert!(live::write_live_snapshot(&AppType::OpenCode, &full).is_err());
-                assert_eq!(
-                    std::fs::read(crate::opencode_config::get_opencode_config_path().unwrap())
-                        .unwrap(),
-                    before
-                );
-            });
-        }
-    }
-
-    #[test]
-    #[serial]
-    fn malformed_native_opencode_provider_allows_legacy_import_update_and_sync() {
-        use crate::provider::OpenCodeConfigFormat;
-        for native in [
-            json!({"package": false}),
-            json!({"models": {"m": {"variants": {}}}}),
-            json!({"settings": {"timeout": "1000"}}),
-            json!({"models": {"m": {"limit": {"input": "1000"}}}}),
-            json!({"models": {"m": {"capabilities": {"tools": true}}}}),
-        ] {
-            for existing in [false, true] {
-                with_test_home(|state, _| {
-                    let provider = opencode_provider("shared");
-                    if existing {
-                        state
-                            .db
-                            .save_provider(&AppType::OpenCode, &provider)
-                            .unwrap();
-                    }
-                    let mut expected = json!({
-                        "provider": {"shared": provider.settings_config},
-                        "providers": {"shared": native},
-                        "model": "shared/gpt-4o"
-                    });
-                    write_json_file(
-                        &crate::opencode_config::get_opencode_config_path().unwrap(),
-                        &expected,
-                    )
-                    .unwrap();
-                    import_opencode_providers_from_live(state).unwrap();
-                    let mut saved = state
-                        .db
-                        .get_provider_by_id("shared", &AppType::OpenCode)
-                        .unwrap()
-                        .unwrap();
-                    assert_eq!(saved.settings_config, provider.settings_config, "{native}");
-                    assert_ne!(
-                        saved
-                            .meta
-                            .as_ref()
-                            .and_then(|meta| meta.opencode_config_format),
-                        Some(OpenCodeConfigFormat::V2)
-                    );
-                    assert_eq!(import_opencode_providers_from_live(state).unwrap(), 0);
-
-                    saved.settings_config["options"]["apiKey"] = json!("fake-new");
-                    ProviderService::update(state, AppType::OpenCode, None, saved.clone()).unwrap();
-                    expected["provider"]["shared"] = saved.settings_config.clone();
-                    assert_eq!(
-                        crate::opencode_config::read_opencode_config().unwrap(),
-                        expected
-                    );
-                    assert_eq!(
-                        state
-                            .db
-                            .get_provider_by_id("shared", &AppType::OpenCode)
-                            .unwrap()
-                            .unwrap()
-                            .settings_config,
-                        saved.settings_config
-                    );
-
-                    saved.settings_config["options"]["apiKey"] = json!("fake-synced");
-                    state.db.save_provider(&AppType::OpenCode, &saved).unwrap();
-                    ProviderService::sync_current_provider_for_app(state, AppType::OpenCode)
-                        .unwrap();
-                    expected["provider"]["shared"] = saved.settings_config;
-                    assert_eq!(
-                        crate::opencode_config::read_opencode_config().unwrap(),
-                        expected
-                    );
-                    assert_eq!(import_opencode_providers_from_live(state).unwrap(), 0);
-                });
-            }
-        }
-    }
-
-    #[test]
-    #[serial]
-    fn invalid_native_opencode_edit_is_rejected_before_saving() {
-        use crate::provider::OpenCodeConfigFormat;
-        with_test_home(|state, _| {
-            let native = json!({"settings": {"baseURL": "https://a.example"}});
-            crate::opencode_config::set_provider_with_format(
-                "native",
-                native.clone(),
-                OpenCodeConfigFormat::V2,
-            )
-            .unwrap();
-            import_opencode_providers_from_live(state).unwrap();
-            let mut edited = state
-                .db
-                .get_provider_by_id("native", &AppType::OpenCode)
-                .unwrap()
-                .unwrap();
-            // OpenCode requires tools, input and output together.
-            edited.settings_config = json!({"settings": {"baseURL": "https://b.example"}, "models": {"m": {"capabilities": {"tools": true}}}});
-
-            let err = ProviderService::update(state, AppType::OpenCode, None, edited.clone())
-                .unwrap_err()
-                .to_string();
-            assert!(err.contains("models.m.capabilities"), "{err}");
-            edited.id = "added".into();
-            assert!(ProviderService::add(state, AppType::OpenCode, edited, true).is_err());
-
-            let saved = state
-                .db
-                .get_provider_by_id("native", &AppType::OpenCode)
-                .unwrap()
-                .unwrap();
-            assert_eq!(saved.settings_config, native);
-            assert!(state
-                .db
-                .get_provider_by_id("added", &AppType::OpenCode)
-                .unwrap()
-                .is_none());
-            assert_eq!(
-                crate::opencode_config::read_opencode_config().unwrap()["providers"]["native"],
-                native
-            );
-        });
-    }
-
-    #[test]
-    #[serial]
-    fn full_opencode_config_writes_legacy_entry_behind_invalid_native() {
-        with_test_home(|_, _| {
-            let legacy =
-                json!({"npm": "@ai-sdk/openai", "options": {"apiKey": "v1"}, "models": {"m": {}}});
-            let full = Provider::with_id(
-                "shared".into(),
-                "Full config".into(),
-                json!({"provider": {"shared": legacy}, "providers": {"shared": {"package": false}}}),
-                None,
-            );
-            live::write_live_snapshot(&AppType::OpenCode, &full).unwrap();
-            let config = crate::opencode_config::read_opencode_config().unwrap();
-            assert_eq!(config["provider"]["shared"], legacy);
-            assert!(config.get("providers").is_none());
-        });
-    }
-
-    #[test]
-    #[serial]
-    fn opencode_provider_roundtrip_preserves_fields_on_import_and_update() {
-        with_test_home(|state, _| {
-            let mut provider = opencode_provider("roundtrip-opencode");
-            provider.settings_config["api"] = json!("https://api.example.com/v1");
-            provider.settings_config["env"] = json!(["EXAMPLE_API_KEY"]);
-            provider.settings_config["models"]["gpt-4o"]["limit"] = json!({
-                "input": 120000,
-                "context": 128000,
-                "output": 8000
-            });
-            crate::opencode_config::set_provider(&provider.id, provider.settings_config.clone())
-                .expect("seed opencode live provider");
-
-            assert_eq!(import_opencode_providers_from_live(state).unwrap(), 1);
-            let mut saved = state
-                .db
-                .get_provider_by_id(&provider.id, &AppType::OpenCode)
-                .unwrap()
-                .expect("imported provider");
-            assert_eq!(saved.settings_config, provider.settings_config);
-            assert_eq!(import_opencode_providers_from_live(state).unwrap(), 0);
-
-            saved.settings_config["options"]["apiKey"] = json!("updated-key");
-            let expected = saved.settings_config.clone();
-            ProviderService::update(state, AppType::OpenCode, None, saved)
-                .expect("update imported provider");
-            let live = crate::opencode_config::get_providers().unwrap();
-            assert_eq!(live[&provider.id], expected);
-        });
-    }
-
-    #[test]
-    #[serial]
-    fn opencode_provider_roundtrip_preserves_fields_on_live_write() {
-        with_test_home(|_, _| {
-            let mut provider = opencode_provider("write-opencode");
-            provider.settings_config["api"] = json!("https://api.example.com/v1");
-            provider.settings_config["env"] = json!(["EXAMPLE_API_KEY"]);
-            provider.settings_config["models"]["gpt-4o"]["limit"] = json!({
-                "input": 120000,
-                "context": 128000,
-                "output": 8000
-            });
-            let expected = provider.settings_config.clone();
-
-            // Exercise the full-config fragment extraction as well as the writer.
-            provider.settings_config = json!({
-                "$schema": "https://opencode.ai/config.json",
-                "provider": { provider.id.clone(): expected.clone() }
-            });
-            live::write_live_snapshot(&AppType::OpenCode, &provider)
-                .expect("write opencode provider");
-
-            let live = crate::opencode_config::get_providers().unwrap();
-            assert_eq!(live[&provider.id], expected);
-        });
-    }
-
-    #[test]
-    #[serial]
-    fn import_opencode_providers_from_live_marks_provider_as_live_managed() {
-        with_test_home(|state, _| {
-            let provider = opencode_provider("imported-opencode");
-            crate::opencode_config::set_provider(&provider.id, provider.settings_config.clone())
-                .expect("seed opencode live provider");
-
-            let imported = import_opencode_providers_from_live(state)
-                .expect("import opencode providers from live");
-            assert_eq!(imported, 1);
-
-            let saved = state
-                .db
-                .get_provider_by_id(&provider.id, &AppType::OpenCode)
-                .expect("query imported opencode provider")
-                .expect("imported opencode provider should exist");
-            assert_eq!(
-                saved
-                    .meta
-                    .as_ref()
-                    .and_then(|meta| meta.live_config_managed),
-                Some(true),
-                "providers imported from live should be treated as live-managed"
-            );
-        });
-    }
-
-    #[test]
-    #[serial]
-    fn import_opencode_providers_from_live_updates_existing_provider_from_live() {
-        with_test_home(|state, _| {
-            let provider = opencode_provider("existing-opencode");
-            state
-                .db
-                .save_provider(&AppType::OpenCode, &provider)
-                .expect("seed existing opencode provider");
-
-            let mut live_settings = provider.settings_config.clone();
-            live_settings.as_object_mut().unwrap().remove("name");
-            live_settings["npm"] = Value::String("@ai-sdk/anthropic".to_string());
-            live_settings["models"]["gpt-4o"]["name"] = Value::String("Claude Sonnet".to_string());
-            crate::opencode_config::set_provider(&provider.id, live_settings)
-                .expect("seed edited live opencode provider");
-
-            let updated = import_opencode_providers_from_live(state)
-                .expect("import opencode providers from live");
-            assert_eq!(updated, 1);
-
-            let saved = state
-                .db
-                .get_provider_by_id(&provider.id, &AppType::OpenCode)
-                .expect("query updated opencode provider")
-                .expect("opencode provider should exist");
-            assert_eq!(saved.name, provider.name);
-            assert_eq!(saved.settings_config["npm"], json!("@ai-sdk/anthropic"));
-            assert_eq!(
-                saved.settings_config["models"]["gpt-4o"]["name"],
-                json!("Claude Sonnet")
-            );
-        });
-    }
-    #[test]
-    #[serial]
-    fn import_openclaw_providers_from_live_marks_provider_as_live_managed() {
-        with_test_home(|state, _| {
-            let mut provider = openclaw_provider("imported-openclaw");
-            provider.settings_config["models"] = json!([
-                {
-                    "id": "claude-sonnet-4",
-                    "name": "Claude Sonnet 4"
-                }
-            ]);
-            crate::openclaw_config::set_provider(&provider.id, provider.settings_config.clone())
-                .expect("seed openclaw live provider");
-
-            let imported = import_openclaw_providers_from_live(state)
-                .expect("import openclaw providers from live");
-            assert_eq!(imported, 1);
-
-            let saved = state
-                .db
-                .get_provider_by_id(&provider.id, &AppType::OpenClaw)
-                .expect("query imported openclaw provider")
-                .expect("imported openclaw provider should exist");
-            assert_eq!(
-                saved
-                    .meta
-                    .as_ref()
-                    .and_then(|meta| meta.live_config_managed),
-                Some(true),
-                "providers imported from live should be treated as live-managed"
-            );
-        });
-    }
-
-    #[test]
-    #[serial]
-    fn import_openclaw_providers_from_live_updates_existing_provider_from_live() {
-        with_test_home(|state, _| {
-            let mut provider = openclaw_provider("existing-openclaw");
-            provider.settings_config["models"] = json!([
-                {
-                    "id": "claude-sonnet-4",
-                    "name": "Claude Sonnet 4"
-                }
-            ]);
-            state
-                .db
-                .save_provider(&AppType::OpenClaw, &provider)
-                .expect("seed existing openclaw provider");
-
-            let mut live_settings = provider.settings_config.clone();
-            live_settings["baseUrl"] = Value::String("https://api.example.com/v1".to_string());
-            live_settings["models"][0]["name"] = Value::String("Claude Sonnet 4.1".to_string());
-            crate::openclaw_config::set_provider(&provider.id, live_settings)
-                .expect("seed edited live openclaw provider");
-
-            let updated = import_openclaw_providers_from_live(state)
-                .expect("import openclaw providers from live");
-            assert_eq!(updated, 1);
-
-            let saved = state
-                .db
-                .get_provider_by_id(&provider.id, &AppType::OpenClaw)
-                .expect("query updated openclaw provider")
-                .expect("openclaw provider should exist");
-            assert_eq!(saved.name, provider.name);
-            assert_eq!(
-                saved.settings_config["baseUrl"],
-                json!("https://api.example.com/v1")
-            );
-            assert_eq!(
-                saved.settings_config["models"][0]["name"],
-                json!("Claude Sonnet 4.1")
-            );
-        });
-    }
-
-    #[test]
-    #[serial]
-    fn import_hermes_providers_from_live_updates_existing_provider_from_live() {
-        with_test_home(|state, _| {
-            let provider = hermes_provider("existing-hermes");
-            state
-                .db
-                .save_provider(&AppType::Hermes, &provider)
-                .expect("seed existing hermes provider");
-
-            let mut live_settings = provider.settings_config.clone();
-            live_settings["base_url"] = Value::String("https://api.hermes.example/v1".to_string());
-            live_settings["models"]["gpt-4o"]["name"] = Value::String("GPT-4o Updated".to_string());
-            crate::hermes_config::set_provider(&provider.id, live_settings)
-                .expect("seed edited live hermes provider");
-
-            let updated = import_hermes_providers_from_live(state)
-                .expect("import hermes providers from live");
-            assert_eq!(updated, 1);
-
-            let saved = state
-                .db
-                .get_provider_by_id(&provider.id, &AppType::Hermes)
-                .expect("query updated hermes provider")
-                .expect("hermes provider should exist");
-            assert_eq!(saved.name, provider.name);
-            assert_eq!(
-                saved.settings_config["base_url"],
-                json!("https://api.hermes.example/v1")
-            );
-            // models are denormalized from YAML dict to UI-friendly array by
-            // get_providers(), so access by index rather than dict key
-            assert_eq!(
-                saved.settings_config["models"][0]["name"],
-                json!("GPT-4o Updated")
-            );
-            assert_eq!(saved.settings_config["models"][0]["id"], json!("gpt-4o"));
-        });
-    }
-
-    #[test]
-    #[serial]
-    fn legacy_additive_provider_still_errors_on_live_config_parse_failure() {
-        with_test_home(|state, home| {
-            let provider = openclaw_provider("legacy-provider");
-            state
-                .db
-                .save_provider(&AppType::OpenClaw, &provider)
-                .expect("seed legacy provider without live_config_managed marker");
-
-            let openclaw_dir = home.join(".openclaw");
-            fs::create_dir_all(&openclaw_dir).expect("create openclaw dir");
-            fs::write(openclaw_dir.join("openclaw.json"), "{ invalid json5")
-                .expect("write malformed config");
-
-            let mut updated = provider.clone();
-            updated.name = "Legacy Edited".to_string();
-
-            let err = ProviderService::update(state, AppType::OpenClaw, None, updated)
-                .expect_err("legacy providers should still surface live parse errors");
-            assert!(
-                err.to_string().contains("Failed to parse OpenClaw config"),
-                "expected parse error, got {err:?}"
-            );
-        });
-    }
-
-    #[test]
-    #[serial]
-    fn update_persists_non_current_omo_variants_in_database() {
-        with_test_home(|state, _| {
-            for category in ["omo", "omo-slim"] {
-                let provider = opencode_omo_provider(&format!("{category}-provider"), category);
-                state
-                    .db
-                    .save_provider(&AppType::OpenCode, &provider)
-                    .unwrap_or_else(|err| panic!("seed {category} provider: {err}"));
-
-                let mut updated = provider.clone();
-                updated.name = format!("Updated {category}");
-                updated.settings_config["agents"]["writer"]["model"] =
-                    Value::String(format!("{category}-next-model"));
-
-                ProviderService::update(state, AppType::OpenCode, None, updated)
-                    .unwrap_or_else(|err| panic!("update {category} provider: {err}"));
-
-                let saved = state
-                    .db
-                    .get_provider_by_id(&provider.id, &AppType::OpenCode)
-                    .unwrap_or_else(|err| panic!("query updated {category} provider: {err}"))
-                    .unwrap_or_else(|| panic!("{category} provider should exist"));
-
-                assert_eq!(saved.name, format!("Updated {category}"));
-                assert_eq!(
-                    saved.settings_config["agents"]["writer"]["model"],
-                    Value::String(format!("{category}-next-model")),
-                    "{category} updates should persist in the database"
-                );
-            }
-        });
-    }
-
-    #[test]
-    #[serial]
-    fn update_current_omo_variant_rewrites_config_from_saved_provider() {
-        with_test_home(|state, home| {
-            for category in ["omo", "omo-slim"] {
-                let provider = opencode_omo_provider(&format!("{category}-current"), category);
-                state
-                    .db
-                    .save_provider(&AppType::OpenCode, &provider)
-                    .unwrap_or_else(|err| panic!("seed current {category} provider: {err}"));
-                state
-                    .db
-                    .set_omo_provider_current(&AppType::OpenCode, &provider.id, category)
-                    .unwrap_or_else(|err| panic!("set current {category} provider: {err}"));
-
-                let mut updated = provider.clone();
-                updated.name = format!("Current {category} updated");
-                updated.settings_config["agents"]["writer"]["model"] =
-                    Value::String(format!("{category}-saved-model"));
-                updated.settings_config["otherFields"]["theme"] =
-                    Value::String(format!("{category}-light"));
-
-                ProviderService::update(state, AppType::OpenCode, None, updated)
-                    .unwrap_or_else(|err| panic!("update current {category} provider: {err}"));
-
-                let saved = state
-                    .db
-                    .get_provider_by_id(&provider.id, &AppType::OpenCode)
-                    .unwrap_or_else(|err| panic!("query current {category} provider: {err}"))
-                    .unwrap_or_else(|| panic!("current {category} provider should exist"));
-                assert_eq!(saved.name, format!("Current {category} updated"));
-
-                let written = fs::read_to_string(omo_config_path(home, category))
-                    .unwrap_or_else(|err| panic!("read written {category} config: {err}"));
-                let written_json: Value = serde_json::from_str(&written)
-                    .unwrap_or_else(|err| panic!("parse written {category} config: {err}"));
-
-                assert_eq!(
-                    written_json["agents"]["writer"]["model"],
-                    Value::String(format!("{category}-saved-model")),
-                    "{category} config should be written from the saved provider state"
-                );
-                assert_eq!(
-                    written_json["theme"],
-                    Value::String(format!("{category}-light")),
-                    "{category} top-level config should reflect updated otherFields"
-                );
-            }
-        });
-    }
-
-    #[test]
-    #[serial]
-    fn deleting_current_omo_provider_keeps_the_row_when_config_removal_fails() {
-        with_test_home(|state, home| {
-            let provider = opencode_omo_provider("omo-current", "omo");
-            state
-                .db
-                .save_provider(&AppType::OpenCode, &provider)
-                .unwrap_or_else(|err| panic!("seed current omo provider: {err}"));
-            state
-                .db
-                .set_omo_provider_current(&AppType::OpenCode, &provider.id, "omo")
-                .unwrap_or_else(|err| panic!("set current omo provider: {err}"));
-
-            // 坏掉的 opencode.json 让删除 OMO 配置时同步 plugin 失败。
-            let opencode_dir = home.join(".config").join("opencode");
-            fs::create_dir_all(&opencode_dir).expect("create opencode dir");
-            fs::write(opencode_dir.join("opencode.json"), "{broken").expect("break opencode.json");
-
-            ProviderService::delete(state, AppType::OpenCode, &provider.id)
-                .expect_err("delete should fail when the OMO config cannot be removed");
-
-            assert!(
-                state
-                    .db
-                    .get_provider_by_id(&provider.id, &AppType::OpenCode)
-                    .expect("query omo provider")
-                    .is_some(),
-                "row must survive a failed config removal"
-            );
-            assert!(state
-                .db
-                .is_omo_provider_current(&AppType::OpenCode, &provider.id, "omo")
-                .expect("query omo current flag"));
-        });
-    }
-
-    #[test]
-    #[serial]
-    fn removing_or_disabling_current_omo_keeps_it_current_when_config_removal_fails() {
-        with_test_home(|state, home| {
-            let provider = opencode_omo_provider("omo-current", "omo");
-            state
-                .db
-                .save_provider(&AppType::OpenCode, &provider)
-                .unwrap_or_else(|err| panic!("seed current omo provider: {err}"));
-            state
-                .db
-                .set_omo_provider_current(&AppType::OpenCode, &provider.id, "omo")
-                .unwrap_or_else(|err| panic!("set current omo provider: {err}"));
-
-            // 坏掉的 opencode.json 让删除 OMO 配置时同步 plugin 失败。
-            let opencode_dir = home.join(".config").join("opencode");
-            fs::create_dir_all(&opencode_dir).expect("create opencode dir");
-            fs::write(opencode_dir.join("opencode.json"), "{broken").expect("break opencode.json");
-
-            ProviderService::remove_from_live_config(state, AppType::OpenCode, &provider.id)
-                .expect_err("remove should fail when the OMO config cannot be removed");
-            assert!(state
-                .db
-                .is_omo_provider_current(&AppType::OpenCode, &provider.id, "omo")
-                .expect("query omo current flag"));
-
-            crate::services::OmoService::disable_current(state, &crate::services::omo::STANDARD)
-                .expect_err("disable should fail when the OMO config cannot be removed");
-            assert!(state
-                .db
-                .is_omo_provider_current(&AppType::OpenCode, &provider.id, "omo")
-                .expect("query omo current flag"));
-        });
-    }
-
-    #[test]
-    #[serial]
-    fn update_current_omo_variant_does_not_persist_database_when_file_write_fails() {
-        with_test_home(|state, home| {
-            let provider = opencode_omo_provider("omo-current", "omo");
-            state
-                .db
-                .save_provider(&AppType::OpenCode, &provider)
-                .unwrap_or_else(|err| panic!("seed current omo provider: {err}"));
-            state
-                .db
-                .set_omo_provider_current(&AppType::OpenCode, &provider.id, "omo")
-                .unwrap_or_else(|err| panic!("set current omo provider: {err}"));
-
-            let config_dir = home.join(".config").join("opencode");
-            fs::create_dir_all(config_dir.parent().expect("config dir parent"))
-                .expect("create .config dir");
-            fs::write(&config_dir, "not a directory").expect("block opencode config dir");
-
-            let mut updated = provider.clone();
-            updated.name = "Current omo updated".to_string();
-            updated.settings_config["agents"]["writer"]["model"] =
-                Value::String("omo-saved-model".to_string());
-
-            ProviderService::update(state, AppType::OpenCode, None, updated)
-                .expect_err("update should fail when current omo file write fails");
-
-            let saved = state
-                .db
-                .get_provider_by_id(&provider.id, &AppType::OpenCode)
-                .unwrap_or_else(|err| panic!("query current omo provider: {err}"))
-                .unwrap_or_else(|| panic!("current omo provider should exist"));
-
-            assert_eq!(saved.name, provider.name);
-            assert_eq!(
-                saved.settings_config["agents"]["writer"]["model"],
-                provider.settings_config["agents"]["writer"]["model"],
-                "database should remain unchanged when file write fails"
-            );
-        });
-    }
-
-    #[test]
-    #[serial]
-    fn update_current_omo_variant_rolls_back_file_when_plugin_sync_fails() {
-        with_test_home(|state, home| {
-            let provider = opencode_omo_provider("omo-current", "omo");
-            state
-                .db
-                .save_provider(&AppType::OpenCode, &provider)
-                .unwrap_or_else(|err| panic!("seed current omo provider: {err}"));
-            state
-                .db
-                .set_omo_provider_current(&AppType::OpenCode, &provider.id, "omo")
-                .unwrap_or_else(|err| panic!("set current omo provider: {err}"));
-
-            let config_path = omo_config_path(home, "omo");
-            fs::create_dir_all(config_path.parent().expect("omo config parent"))
-                .expect("create omo config dir");
-            let previous_content = serde_json::to_string_pretty(&json!({
-                "theme": "legacy-live-theme",
-                "agents": {
-                    "writer": {
-                        "model": "legacy-live-model"
-                    }
-                },
-                "categories": {
-                    "default": ["writer"]
-                }
-            }))
-            .expect("serialize previous config");
-            fs::write(&config_path, &previous_content).expect("seed previous omo config");
-
-            let opencode_config_path = home.join(".config").join("opencode").join("opencode.json");
-            fs::write(&opencode_config_path, "{ invalid json").expect("seed malformed opencode");
-
-            let mut updated = provider.clone();
-            updated.name = "Current omo updated".to_string();
-            updated.settings_config["agents"]["writer"]["model"] =
-                Value::String("omo-saved-model".to_string());
-            updated.settings_config["otherFields"]["theme"] =
-                Value::String("omo-light".to_string());
-
-            ProviderService::update(state, AppType::OpenCode, None, updated)
-                .expect_err("update should fail when plugin sync fails");
-
-            let saved = state
-                .db
-                .get_provider_by_id(&provider.id, &AppType::OpenCode)
-                .unwrap_or_else(|err| panic!("query current omo provider: {err}"))
-                .unwrap_or_else(|| panic!("current omo provider should exist"));
-
-            assert_eq!(saved.name, provider.name);
-            assert_eq!(
-                saved.settings_config["agents"]["writer"]["model"],
-                provider.settings_config["agents"]["writer"]["model"],
-                "database should remain unchanged when plugin sync fails"
-            );
-
-            let written =
-                fs::read_to_string(&config_path).expect("read rolled back omo config content");
-            assert_eq!(
-                written, previous_content,
-                "OMO config should roll back to its previous on-disk contents"
-            );
-        });
-    }
-
-    #[test]
     #[serial]
     fn universal_provider_icon_is_validated_on_save_and_sync() {
         with_test_home(|state, _home| {
@@ -5252,7 +3457,6 @@ wire_api = "responses"
             );
             universal.apps.claude = true;
             universal.apps.codex = true;
-            universal.apps.gemini = true;
             universal.meta = Some(
                 serde_json::from_value(json!({
                     "usage_script": {"enabled": false, "language": "javascript", "code": "parent"}
@@ -5263,7 +3467,7 @@ wire_api = "responses"
             ProviderService::sync_universal_to_apps(state, &universal.id).unwrap();
 
             let mut expected = Vec::new();
-            for (index, app) in [AppType::Claude, AppType::Codex, AppType::Gemini]
+            for (index, app) in [AppType::Claude, AppType::Codex]
                 .iter()
                 .enumerate()
             {
@@ -5299,8 +3503,7 @@ wire_api = "responses"
             universal.notes = Some("shared note".into());
             universal.models = serde_json::from_value(json!({
                 "claude": {"model": "claude-new"},
-                "codex": {"model": "codex-new", "reasoningEffort": "low"},
-                "gemini": {"model": "gemini-new"}
+                "codex": {"model": "codex-new", "reasoningEffort": "low"}
             }))
             .unwrap();
             // Both absent and present parent metadata must not overwrite child settings.
@@ -5308,7 +3511,7 @@ wire_api = "responses"
                 universal.meta = parent_meta;
                 state.db.save_universal_provider(&universal).unwrap();
                 ProviderService::sync_universal_to_apps(state, &universal.id).unwrap();
-                for (app, before) in [AppType::Claude, AppType::Codex, AppType::Gemini]
+                for (app, before) in [AppType::Claude, AppType::Codex]
                     .iter()
                     .zip(&expected)
                 {
@@ -5329,8 +3532,7 @@ wire_api = "responses"
                     assert_eq!(after.settings_config["local_setting"], json!(app.as_str()));
                     let generated = match app {
                         AppType::Claude => universal.to_claude_provider(),
-                        AppType::Codex => universal.to_codex_provider(),
-                        _ => universal.to_gemini_provider(),
+                        _ => universal.to_codex_provider(),
                     }
                     .unwrap();
                     let mut expected_settings = before.settings_config.clone();
@@ -6029,75 +4231,9 @@ impl ProviderService {
         state: &AppState,
         app_type: AppType,
     ) -> Result<IndexMap<String, Provider>, AppError> {
-        if app_type == AppType::Qoder {
-            return qoder::list(state);
-        }
         let _native_guard = lock_native_provider_operations(state, &app_type);
-        if app_type == AppType::Dsh {
-            // A profile can appear while CC Switch is running. Keep the provider list usable
-            // when a native lock or an invalid profile prevents the initial sync; retry later.
-            if let Err(error) = initialize_dsh_profiles(state) {
-                log::warn!("Initializing DeepSeek Harness profiles failed: {error}");
-            }
-        }
-        if app_type == AppType::Pi {
-            return pi::list(state);
-        }
-        if app_type == AppType::Omp {
-            return omp::list(state);
-        }
         if app_type == AppType::Copilot {
             return Self::list_copilot(state);
-        }
-        if matches!(
-            app_type,
-            AppType::Mcode | AppType::Kimi | AppType::Dsh | AppType::Codebuddy
-        ) {
-            let native = match app_type {
-                AppType::Dsh => crate::dsh_config::get_providers()?,
-                AppType::Kimi => crate::kimi_config::get_providers()?,
-                AppType::Codebuddy => crate::codebuddy_config::get_providers()?,
-                _ => crate::mcode_config::get_providers()?,
-            };
-            let mut saved = match state.db.get_all_providers(&app_type) {
-                Ok(saved) => saved,
-                // 有读不出来的行时不合并：按「库里没有」补存原生条目会盖掉那一行。
-                Err(error) => {
-                    log::warn!("Not merging native {app_type:?} providers: {error}");
-                    return Ok(state.db.get_provider_rows(&app_type)?.readable);
-                }
-            };
-            let nicknames = if app_type == AppType::Kimi {
-                crate::services::kimi_oauth::account_nicknames()
-            } else {
-                Default::default()
-            };
-            for (id, config) in &native {
-                if !saved.contains_key(id) {
-                    let name = config.get("name").and_then(Value::as_str).unwrap_or(id);
-                    saved.insert(
-                        id.clone(),
-                        Provider::with_id(id.clone(), name.into(), config.clone(), None),
-                    );
-                }
-            }
-            for (id, provider) in &mut saved {
-                if let Some(config) = native.get(id) {
-                    if let Some(name) = config.get("name").and_then(Value::as_str) {
-                        provider.name = name.into();
-                    }
-                    provider.settings_config = config.clone();
-                }
-                Self::set_provider_live_config_managed(provider, native.contains_key(id));
-                if app_type == AppType::Kimi {
-                    crate::kimi_config::normalize_provider_identity(
-                        provider,
-                        nicknames.get(id).map(String::as_str),
-                    );
-                }
-                state.db.save_provider(&app_type, provider)?;
-            }
-            return Ok(saved);
         }
         Ok(state.db.get_provider_rows(&app_type)?.readable)
     }
@@ -6177,14 +4313,8 @@ impl ProviderService {
     /// 优先从本地 settings 读取，验证后 fallback 到数据库的 is_current 字段。
     /// 这确保了云同步场景下多设备可以独立选择供应商，且返回的 ID 一定有效。
     ///
-    /// 对于累加模式应用（OpenCode, OpenClaw），不存在"当前供应商"概念，直接返回空字符串。
+    /// 对于累加模式应用（如 Copilot），不存在"当前供应商"概念时按各自配置返回。
     pub fn current(state: &AppState, app_type: AppType) -> Result<String, AppError> {
-        if app_type == AppType::Qoder {
-            return qoder::current();
-        }
-        if app_type == AppType::Kimi {
-            return crate::kimi_config::current_provider();
-        }
         if app_type == AppType::Copilot {
             // 读不了 Copilot 的设置或供应商文件时不影响列表显示，只是没有「默认」。
             return Ok(
@@ -6214,22 +4344,6 @@ impl ProviderService {
         write_live: bool,
         create: bool,
     ) -> Result<bool, AppError> {
-        if matches!(app_type, AppType::Dsh) {
-            return if write_live {
-                crate::dsh_config::save_and_commit(
-                    &provider.id,
-                    Some(provider.settings_config.clone()),
-                    create,
-                    || {
-                        state.db.save_provider(app_type, provider)?;
-                        Ok(true)
-                    },
-                )
-            } else {
-                state.db.save_provider(app_type, provider)?;
-                Ok(true)
-            };
-        }
         if app_type == &AppType::Copilot {
             // 官方卡绝不写文件。
             return if write_live && !copilot_direct::is_official(provider) {
@@ -6247,45 +4361,7 @@ impl ProviderService {
                 Ok(true)
             };
         }
-        if app_type == &AppType::Kimi {
-            return if write_live {
-                crate::kimi_config::save_and_commit(
-                    &provider.id,
-                    Some(provider.settings_config.clone()),
-                    create,
-                    || {
-                        state.db.save_provider(&AppType::Kimi, provider)?;
-                        Ok(true)
-                    },
-                )
-            } else {
-                state.db.save_provider(&AppType::Kimi, provider)?;
-                Ok(true)
-            };
-        }
-        let write_live = write_live && !Self::is_codebuddy_official(app_type, provider);
-        let previous = state.db.get_provider_by_id(&provider.id, app_type)?;
         state.db.save_provider(app_type, provider)?;
-        if write_live {
-            let config = provider.settings_config.clone();
-            let written = match (app_type, create) {
-                (AppType::Codebuddy, true) => {
-                    crate::codebuddy_config::add_provider(&provider.id, config)
-                }
-                (AppType::Codebuddy, false) => {
-                    crate::codebuddy_config::set_provider(&provider.id, config)
-                }
-                (_, true) => crate::mcode_config::add_provider(&provider.id, config),
-                (_, false) => crate::mcode_config::set_provider(&provider.id, config),
-            };
-            if let Err(error) = written {
-                match previous {
-                    Some(previous) => state.db.save_provider(app_type, &previous)?,
-                    None => state.db.delete_provider(app_type, &provider.id)?,
-                }
-                return Err(error);
-            }
-        }
         Ok(true)
     }
 
@@ -6295,7 +4371,7 @@ impl ProviderService {
         Self::normalize_provider_if_claude(app_type, provider);
         Self::validate_provider_settings(app_type, provider)?;
         Self::normalize_usage_script_credential_overrides(app_type, provider);
-        if matches!(app_type, AppType::Claude | AppType::Codex | AppType::Gemini) {
+        if matches!(app_type, AppType::Claude | AppType::Codex) {
             keep_common_config_for_old_versions(provider);
         }
         Ok(())
@@ -6329,25 +4405,6 @@ impl ProviderService {
         add_to_live: bool,
     ) -> Result<bool, AppError> {
         let _native_guard = lock_native_provider_operations(state, &app_type);
-        if app_type == AppType::Kimi
-            && crate::kimi_config::is_official_provider(&provider.settings_config)
-        {
-            return Err(AppError::InvalidInput(
-                "Manage Kimi official accounts in the Authorization Center".into(),
-            ));
-        }
-        if app_type == AppType::Pi {
-            return pi::add(state, provider, add_to_live);
-        }
-        if app_type == AppType::Qoder {
-            return qoder::add(state, provider, add_to_live);
-        }
-        // CodeBuddy 官方登录卡只绑定账号，永远不写进 models.json
-        let add_to_live = add_to_live && !Self::is_codebuddy_official(&app_type, &provider);
-
-        if app_type == AppType::Omp {
-            return omp::add(state, provider, add_to_live);
-        }
 
         let mut provider = provider;
         Self::prepare_new_provider(&app_type, &mut provider)?;
@@ -6362,26 +4419,12 @@ impl ProviderService {
             return Self::add_codex(state, provider);
         }
 
-        if matches!(
-            app_type,
-            AppType::Mcode | AppType::Kimi | AppType::Dsh | AppType::Codebuddy | AppType::Copilot
-        ) {
-            // The key is user-chosen, and saving would overwrite an existing row or live node.
-            // The per-app lock also serializes native list refreshes and other mutations;
-            // the live write repeats the check under MCode's file lock.
+        if app_type == AppType::Copilot {
             if state
                 .db
                 .get_provider_by_id(&provider.id, &app_type)?
                 .is_some()
-                || match app_type {
-                    AppType::Dsh => crate::dsh_config::provider_key_exists(&provider.id)?,
-                    AppType::Kimi => crate::kimi_config::provider_key_exists(&provider.id)?,
-                    AppType::Codebuddy => {
-                        crate::codebuddy_config::provider_key_exists(&provider.id)?
-                    }
-                    AppType::Copilot => crate::copilot_config::provider_key_exists(&provider.id)?,
-                    _ => crate::mcode_config::provider_key_exists(&provider.id)?,
-                }
+                || crate::copilot_config::provider_key_exists(&provider.id)?
             {
                 return Err(AppError::InvalidInput(format!(
                     "{} provider key '{}' already exists",
@@ -6395,28 +4438,6 @@ impl ProviderService {
         // 还没有当前供应商时这一家会被写进 live：和进入代理、切换互斥（同 `update`）。
         let _switch_guard = lock_settled_holding_native(state, &app_type)?;
 
-        // WorkBuddy 官方登录卡只存绑定，不进 models.json
-        if app_type == AppType::WorkBuddy
-            && crate::workbuddy_config::is_official_provider(&provider)
-        {
-            Self::set_provider_live_config_managed(&mut provider, false);
-            state.db.save_provider(&app_type, &provider)?;
-            return Ok(true);
-        }
-
-        // WorkBuddy: models.json may refuse the entries (model ID owned by someone else);
-        // write it first so a refusal leaves no orphan row behind.
-        if app_type == AppType::WorkBuddy && add_to_live {
-            write_live_for_state(state, &app_type, &provider)?;
-            if let Err(error) = state.db.save_provider(&app_type, &provider) {
-                if let Err(rollback) = crate::workbuddy_config::remove_provider(&provider.id) {
-                    log::warn!("Failed to roll back WorkBuddy models.json: {rollback}");
-                }
-                return Err(error);
-            }
-            return Ok(true);
-        }
-
         // 累加式写 live 失败（如配置文件解析不了）时要撤回这一行，先记下原来的
         let existing_row = if app_type.spec().additive {
             state.db.get_provider_by_id(&provider.id, &app_type)?
@@ -6427,16 +4448,7 @@ impl ProviderService {
         // Save to database
         state.db.save_provider(&app_type, &provider)?;
 
-        // Additive mode apps (OpenCode, OpenClaw, Hermes): optionally write to live config.
         if app_type.spec().additive {
-            // OMO / OMO Slim providers use exclusive mode and write to dedicated config file.
-            if matches!(app_type, AppType::OpenCode)
-                && matches!(provider.category.as_deref(), Some("omo") | Some("omo-slim"))
-            {
-                // Do not auto-enable newly added OMO / OMO Slim providers.
-                // Users must explicitly switch/apply an OMO provider to activate it.
-                return Ok(true);
-            }
             if !add_to_live {
                 return Ok(true);
             }
@@ -6462,19 +4474,11 @@ impl ProviderService {
                     claude_direct::switch_to(state.db.as_ref(), None, &provider)?;
                     return Ok(true);
                 }
-                AppType::Gemini => {
-                    gemini_direct::switch_to(state.db.as_ref(), &provider)?;
-                    return Ok(true);
-                }
                 AppType::Agy => {
                     // 路由模式下 config.json 归路由那家：只存行（行已在上面存过）。
                     if !crate::mode::current::is_proxy(&app_type) {
                         agy_direct::switch_to(state.db.as_ref(), None, &provider)?;
                     }
-                    return Ok(true);
-                }
-                AppType::GrokBuild => {
-                    grok_direct::switch_to(state, None, &provider)?;
                     return Ok(true);
                 }
                 AppType::ClaudeDesktop => {
@@ -6590,8 +4594,6 @@ impl ProviderService {
                     meta.or(stored_meta.as_ref()),
                 )
             }
-            AppType::Gemini => gemini_editor::view(state, settings_config, category),
-            AppType::GrokBuild => grok_editor::view(state, settings_config, category),
             AppType::Agy => agy_editor::view(state, settings_config, category),
             other => Err(AppError::InvalidInput(format!(
                 "{} 的编辑器还不支持按关键字段显示",
@@ -6601,8 +4603,7 @@ impl ProviderService {
     }
 
     /// 编辑已有供应商时给 [`Self::editor_view`] 的 `category`：按库里那一行，用切换时同一个
-    /// 判断认官方卡。Gemini 还按合作方标记和名字认出旧版没有 `category` 的 Google 卡，Codex
-    /// 还认固定 id 和托管账号；只看 `category` 的话，这些卡预览里的登录方式和切换写的不同。
+    /// 判断认官方卡。Codex 还认固定 id 和托管账号；只看 `category` 的话，这些卡预览里的登录方式和切换写的不同。
     /// 没有 `provider_id`（新增）或行不存在时原样用 `category`。
     pub fn editor_category(
         state: &AppState,
@@ -6618,7 +4619,6 @@ impl ProviderService {
         };
         let official = match app_type {
             AppType::Codex => codex_direct::is_official(&row),
-            AppType::Gemini => gemini_direct::is_official(&row),
             AppType::Agy => agy_direct::is_official(&row),
             AppType::Copilot => copilot_direct::is_official(&row),
             _ => false,
@@ -6630,7 +4630,7 @@ impl ProviderService {
         })
     }
 
-    /// 从编辑器新增供应商。Claude Code、Codex、Gemini CLI、Grok Build 按关键字段拆开保存
+    /// 从编辑器新增供应商。Claude Code、Codex 按关键字段拆开保存
     /// （见各自的 `*_editor`），其余应用和 `add` 一样。
     pub fn add_from_editor(
         state: &AppState,
@@ -6646,20 +4646,11 @@ impl ProviderService {
             (AppType::Codex, Some(editor)) => {
                 Self::save_codex_from_editor(state, provider, editor, EditorSaveKind::Add)
             }
-            (app_type @ (AppType::Gemini | AppType::GrokBuild), Some(editor)) => {
-                Self::save_gemini_or_grok_from_editor(
-                    state,
-                    app_type,
-                    provider,
-                    editor,
-                    EditorSaveKind::Add,
-                )
-            }
             (app_type, _) => Self::add(state, app_type, provider, add_to_live),
         }
     }
 
-    /// 从编辑器保存供应商。Claude Code、Codex、Gemini CLI、Grok Build 按关键字段拆开保存
+    /// 从编辑器保存供应商。Claude Code、Codex 按关键字段拆开保存
     /// （见各自的 `*_editor`），其余应用和 `update` 一样。
     pub fn update_from_editor(
         state: &AppState,
@@ -6678,17 +4669,6 @@ impl ProviderService {
                 if original_id.is_none_or(|original| original == provider.id) =>
             {
                 Self::save_codex_from_editor(state, provider, editor, EditorSaveKind::Update)
-            }
-            (app_type @ (AppType::Gemini | AppType::GrokBuild), Some(editor))
-                if original_id.is_none_or(|original| original == provider.id) =>
-            {
-                Self::save_gemini_or_grok_from_editor(
-                    state,
-                    app_type,
-                    provider,
-                    editor,
-                    EditorSaveKind::Update,
-                )
             }
             (app_type, _) => Self::update(state, app_type, original_id, provider),
         }
@@ -6754,74 +4734,6 @@ impl ProviderService {
         Self::keep_row_if_written(state, &app_type, &provider.id, existing.as_ref(), written)
     }
 
-    /// 从编辑器新增或保存 Gemini CLI、Grok Build 供应商：关键字段存回行，其余改动作为全局
-    /// 设置写进 live（三方比较）。直连模式下编辑当前供应商、或新增第一个供应商时，关键
-    /// 字段在同一次写入里换进 live；代理模式下编辑路由那家，全局设置写完后按新行重写代理
-    /// 契约。
-    fn save_gemini_or_grok_from_editor(
-        state: &AppState,
-        app_type: AppType,
-        provider: Provider,
-        editor: EditorSave,
-        kind: EditorSaveKind,
-    ) -> Result<bool, AppError> {
-        let _switch_guard = crate::mode::controller::lock_settled_blocking(state, &app_type)?;
-        let existing = state.db.get_provider_by_id(&provider.id, &app_type)?;
-        let stored = existing.as_ref().map(|row| &row.settings_config);
-        let mut provider = provider;
-        enum Edits {
-            Gemini(gemini_editor::GeminiEdits),
-            Grok(editor_toml::TomlEdits),
-        }
-        let edits = if matches!(app_type, AppType::Gemini) {
-            let plan = gemini_editor::plan_save(
-                stored,
-                &provider.settings_config,
-                &editor.base,
-                editor.on_conflict,
-            )?;
-            provider.settings_config = plan.row_settings;
-            Edits::Gemini(plan.edits)
-        } else {
-            let plan = grok_editor::plan_save(
-                stored,
-                &provider.settings_config,
-                &editor.base,
-                grok_direct::is_official(&provider),
-                editor.on_conflict,
-            )?;
-            provider.settings_config = plan.row_settings;
-            Edits::Grok(plan.edits)
-        };
-        Self::validate_provider_settings(&app_type, &provider)?;
-        Self::normalize_usage_script_credential_overrides(&app_type, &mut provider);
-        if kind == EditorSaveKind::Add && matches!(app_type, AppType::Gemini) {
-            keep_common_config_for_old_versions(&mut provider);
-        }
-
-        let mode = crate::mode::current::mode_state(&app_type);
-        let key_fields = kind.writes_key_fields(state, &app_type, &mode, &provider.id)?;
-        let set_pointer = kind == EditorSaveKind::Add;
-
-        state.db.save_provider(&app_type, &provider)?;
-        let written = match &edits {
-            Edits::Gemini(edits) => gemini_editor::write_live(
-                state.db.as_ref(),
-                edits,
-                key_fields.then_some(&provider),
-                set_pointer,
-            ),
-            Edits::Grok(edits) => grok_editor::write_live(
-                state.db.as_ref(),
-                &state.xai_oauth_manager,
-                edits,
-                key_fields.then_some((existing.as_ref(), &provider)),
-                set_pointer,
-            ),
-        }
-        .and_then(|()| Self::resync_proxy_for_saved_row(state, &app_type, &provider));
-        Self::keep_row_if_written(state, &app_type, &provider.id, existing.as_ref(), written)
-    }
 
     /// 编辑器保存先存行、再写 live（`written`）。写 live 失败时：文件已经发布、只是落定
     /// 状态失败的，pending 会在下次操作或启动时补完，行要留着；还没发布就失败（没有
@@ -6949,37 +4861,6 @@ impl ProviderService {
     ) -> Result<bool, AppError> {
         let _native_guard = lock_native_provider_operations(state, &app_type);
         let mut provider = provider;
-        if app_type == AppType::Kimi {
-            // Official cards come from signing in. Their models, name and notes are
-            // editable; the connection stays as signed in, and no edit may turn
-            // another card into an official one.
-            let id = original_id.unwrap_or(&provider.id).to_string();
-            match Self::kimi_official_connection(state, &id)? {
-                Some(_) if provider.id != id => {
-                    return Err(AppError::InvalidInput(
-                        "Kimi official account keys cannot be changed".into(),
-                    ));
-                }
-                Some(connection) => provider.settings_config["provider"] = connection,
-                None if crate::kimi_config::is_official_provider(&provider.settings_config) => {
-                    return Err(AppError::InvalidInput(
-                        "Manage Kimi official accounts in the Authorization Center".into(),
-                    ));
-                }
-                None => {}
-            }
-        }
-        if app_type == AppType::Pi {
-            return pi::update(state, original_id, provider);
-        }
-
-        if app_type == AppType::Omp {
-            return omp::update(state, original_id, provider);
-        }
-
-        if app_type == AppType::Qoder {
-            return qoder::update(state, original_id, provider);
-        }
 
         let original_id = original_id.unwrap_or(provider.id.as_str()).to_string();
         let provider_id_changed = original_id != provider.id;
@@ -7012,21 +4893,6 @@ impl ProviderService {
                     app_type.as_str()
                 )));
             };
-
-            // OMO / OMO Slim providers are activated via a dedicated current-state mechanism
-            // (set_omo_provider_current) that is NOT captured by provider_exists_in_live_config,
-            // which only checks opencode.json. A rename would orphan that current-state marker
-            // and silently break subsequent OMO file syncs. Block it unconditionally.
-            if matches!(app_type, AppType::OpenCode)
-                && matches!(
-                    existing_provider.category.as_deref(),
-                    Some("omo") | Some("omo-slim")
-                )
-            {
-                return Err(AppError::Message(
-                    "Provider key cannot be changed for OMO/OMO Slim providers".to_string(),
-                ));
-            }
 
             let original_in_live = Self::check_live_config_exists(
                 &app_type,
@@ -7071,72 +4937,24 @@ impl ProviderService {
             return Ok(true);
         }
 
-        // Additive mode apps (OpenCode, OpenClaw): only sync to live when the provider
+        // Additive mode apps (e.g. Copilot): only sync to live when the provider
         // already exists in live config. Editing a DB-only provider must not auto-add it.
         if app_type.spec().additive {
-            let omo_variant = if matches!(app_type, AppType::OpenCode) {
-                match provider.category.as_deref() {
-                    Some("omo") => Some(&crate::services::omo::STANDARD),
-                    Some("omo-slim") => Some(&crate::services::omo::SLIM),
-                    _ => None,
-                }
-            } else {
-                None
-            };
-            if let Some(variant) = omo_variant {
-                let is_current =
-                    state
-                        .db
-                        .is_omo_provider_current(&app_type, &provider.id, variant.category)?;
-                if is_current {
-                    crate::services::OmoService::write_provider_config_to_file(&provider, variant)?;
-                }
-                if let Err(err) = state.db.save_provider(&app_type, &provider) {
-                    if is_current {
-                        if let Err(rollback_err) =
-                            crate::services::OmoService::write_config_to_file(state, variant)
-                        {
-                            log::warn!(
-                                "Failed to roll back {} config after DB save error: {}",
-                                variant.label,
-                                rollback_err
-                            );
-                        }
-                    }
-                    return Err(err);
-                }
-                return Ok(true);
-            }
-            if app_type == AppType::WorkBuddy
-                && crate::workbuddy_config::is_official_provider(&provider)
-            {
-                Self::set_provider_live_config_managed(&mut provider, false);
-                state.db.save_provider(&app_type, &provider)?;
-                return Ok(true);
-            }
-            let live_config_managed = !Self::is_codebuddy_official(&app_type, &provider)
-                && Self::check_live_config_exists(
-                    &app_type,
-                    &provider.id,
-                    Self::provider_live_config_managed(&provider).or_else(|| {
-                        existing_provider
-                            .as_ref()
-                            .and_then(Self::provider_live_config_managed)
-                    }),
-                )?;
+            let live_config_managed = Self::check_live_config_exists(
+                &app_type,
+                &provider.id,
+                Self::provider_live_config_managed(&provider).or_else(|| {
+                    existing_provider
+                        .as_ref()
+                        .and_then(Self::provider_live_config_managed)
+                }),
+            )?;
             // Copilot 官方卡不在 providers.json 里（同名条目属于别人）。
             let live_config_managed = live_config_managed
                 && !(app_type == AppType::Copilot && copilot_direct::is_official(&provider));
             Self::set_provider_live_config_managed(&mut provider, live_config_managed);
 
-            if matches!(
-                app_type,
-                AppType::Mcode
-                    | AppType::Kimi
-                    | AppType::Dsh
-                    | AppType::Codebuddy
-                    | AppType::Copilot
-            ) {
+            if app_type == AppType::Copilot {
                 return Self::save_native_provider(
                     state,
                     &app_type,
@@ -7144,15 +4962,6 @@ impl ProviderService {
                     live_config_managed,
                     false,
                 );
-            }
-
-            // WorkBuddy's write can be refused (a model ID owned by someone else in
-            // models.json) without touching the file: write it first so a refusal
-            // leaves the saved row unchanged too.
-            if app_type == AppType::WorkBuddy && live_config_managed {
-                write_live_for_state(state, &app_type, &provider)?;
-                state.db.save_provider(&app_type, &provider)?;
-                return Ok(true);
             }
 
             // Save to database after live-config presence is resolved so parse errors
@@ -7273,40 +5082,14 @@ impl ProviderService {
         Ok(true)
     }
 
-    /// Qoder「设为默认」：见 [`qoder::set_default`]。
-    pub fn set_qoder_default(
-        state: &AppState,
-        id: &str,
-        model: Option<&str>,
-    ) -> Result<(), AppError> {
-        qoder::set_default(state, id, model)
-    }
-
-    pub(crate) fn update_pi_usage_script(
-        state: &AppState,
-        app_type: AppType,
-        id: &str,
-        script: crate::provider::UsageScript,
-    ) -> Result<bool, AppError> {
-        pi::update_usage_script(state, app_type, id, script)
-    }
-
     /// Delete a provider
     ///
     /// 直连指针或代理路由指着的供应商不能删（见 `mode::current::is_referenced`）。
-    /// 对于累加模式应用（OpenCode, OpenClaw），可以随时删除任意供应商，同时从 live 配置中移除。
+    /// 对于累加模式应用，可以随时删除任意供应商，同时从 live 配置中移除。
     pub fn delete(state: &AppState, app_type: AppType, id: &str) -> Result<(), AppError> {
         let _native_guard = lock_native_provider_operations(state, &app_type);
         if state.db.get_unreadable_provider(&app_type, id)?.is_some() {
             return Self::delete_unreadable(state, &app_type, id);
-        }
-        if app_type == AppType::Pi {
-            return pi::delete(state, id);
-        }
-        if matches!(app_type, AppType::Dsh) {
-            return crate::dsh_config::save_and_commit(id, None, false, || {
-                state.db.delete_provider(&app_type, id)
-            });
         }
         if app_type == AppType::Copilot {
             // 官方卡不在文件里；自带模型卡连同 providers.json 里的条目一起删（默认那家拒绝）。
@@ -7321,90 +5104,14 @@ impl ProviderService {
                 state.db.delete_provider(&AppType::Copilot, id)
             });
         }
-        if app_type == AppType::Kimi {
-            Self::ensure_kimi_provider_editable(id)?;
-            let saved = state.db.get_provider_by_id(id, &AppType::Kimi)?;
-            crate::kimi_config::save_and_commit(id, None, false, || {
-                state.db.delete_provider(&AppType::Kimi, id)
-            })?;
-            // The official node is already gone from Kimi (otherwise editing is
-            // refused above); its CC Switch-owned credential goes with the card.
-            if let Some(saved) = saved {
-                if let Err(error) =
-                    crate::services::kimi_oauth::forget_removed_profile(id, &saved.settings_config)
-                {
-                    log::warn!("[Kimi] 删除卡片后清理凭据失败: {error}");
-                }
-            }
-            return Ok(());
-        }
-
-        if app_type == AppType::Omp {
-            return omp::delete(state, id);
-        }
-        if app_type == AppType::Qoder {
-            return qoder::delete(state, id);
-        }
 
         // Additive mode apps - no current provider concept
         if app_type.spec().additive {
-            // Single DB read shared across all additive-mode sub-paths below.
             let existing = state.db.get_provider_by_id(id, &app_type)?;
-
-            if matches!(app_type, AppType::OpenCode) {
-                let provider_category = existing.as_ref().and_then(|p| p.category.clone());
-                let omo_variant = match provider_category.as_deref() {
-                    Some("omo") => Some(&crate::services::omo::STANDARD),
-                    Some("omo-slim") => Some(&crate::services::omo::SLIM),
-                    _ => None,
-                };
-                if let Some(variant) = omo_variant {
-                    let was_current =
-                        state
-                            .db
-                            .is_omo_provider_current(&app_type, id, variant.category)?;
-                    // 先删 live（失败时 delete_config_file 自己回滚），再删记录；删记录失败时
-                    // 行还在、仍是当前，按它把配置写回去，两边保持一致。
-                    if was_current {
-                        crate::services::OmoService::delete_config_file(variant)?;
-                    }
-                    if let Err(err) = state.db.delete_provider(&app_type, id) {
-                        if was_current {
-                            if let Err(restore_err) =
-                                crate::services::OmoService::write_config_to_file(state, variant)
-                            {
-                                log::warn!(
-                                    "删除 OMO 供应商记录失败后写回配置也失败: {restore_err}"
-                                );
-                            }
-                        }
-                        return Err(err);
-                    }
-                    return Ok(());
-                }
-            }
-
-            // Non-OMO path for both OpenCode and OpenClaw:
-            // remove from live first (atomicity), then DB.
-            //
-            // Use check_live_config_exists rather than trusting the flag alone: the flag
-            // can be stale (Some(false) for a provider that was written to live before the
-            // live_config_managed flip was introduced). check_live_config_exists reads the
-            // actual file when the flag is Some(false), so it handles historical data correctly.
             let live_managed = existing
                 .as_ref()
                 .and_then(Self::provider_live_config_managed);
-            let workbuddy_official = app_type == AppType::WorkBuddy
-                && existing
-                    .as_ref()
-                    .is_some_and(crate::workbuddy_config::is_official_provider);
-            let codebuddy_official = existing
-                .as_ref()
-                .is_some_and(|provider| Self::is_codebuddy_official(&app_type, provider));
-            if !workbuddy_official
-                && !codebuddy_official
-                && Self::check_live_config_exists(&app_type, id, live_managed)?
-            {
+            if Self::check_live_config_exists(&app_type, id, live_managed)? {
                 remove_provider_from_live(&app_type, id)?;
             }
             state.db.delete_provider(&app_type, id)?;
@@ -7444,9 +5151,8 @@ impl ProviderService {
         state.db.delete_provider(app_type, id)
     }
 
-    /// Kimi「添加」：把卡片写进 config.toml，但不改 default_model（「切换」才改）。
     /// Copilot「添加」：把自带模型卡写进 providers.json（不改 Copilot 的默认模型）。
-    /// 其他累加式应用的添加就是 `switch`，不走这里。
+    /// 其他应用的添加不走这里。
     pub fn add_to_live_config(
         state: &AppState,
         app_type: AppType,
@@ -7456,27 +5162,13 @@ impl ProviderService {
         if app_type == AppType::Copilot {
             return Self::add_copilot_to_live(state, id);
         }
-        if app_type == AppType::Qoder {
-            return qoder::add_to_live(state, id);
-        }
-        if app_type != AppType::Kimi {
-            return Err(AppError::InvalidInput(format!(
-                "{} adds providers through switch",
-                app_type.as_str()
-            )));
-        }
-        let mut provider = state
-            .db
-            .get_provider_by_id(id, &AppType::Kimi)?
-            .ok_or_else(|| AppError::Message(format!("供应商 {id} 不存在")))?;
-        crate::services::kimi_oauth::ensure_profile_signed_in(&provider.settings_config)?;
-        Self::set_provider_live_config_managed(&mut provider, true);
-        crate::kimi_config::add_and_commit(id, provider.settings_config.clone(), || {
-            state.db.save_provider(&AppType::Kimi, &provider)
-        })
+        Err(AppError::InvalidInput(format!(
+            "{} adds providers through switch",
+            app_type.as_str()
+        )))
     }
 
-    /// Copilot 自带模型卡写进 providers.json；文件里已经有这家时原样保留（同 Kimi）。
+    /// Copilot 自带模型卡写进 providers.json；文件里已经有这家时原样保留。
     /// 调用方已拿 `lock_native_provider_operations`。
     fn add_copilot_to_live(state: &AppState, id: &str) -> Result<(), AppError> {
         let mut provider = state
@@ -7493,37 +5185,15 @@ impl ProviderService {
         })
     }
 
-    /// Remove provider from live config only (for additive mode apps like OpenCode, OpenClaw)
+    /// Remove provider from live config only (for additive mode apps)
     ///
     /// Does NOT delete from database - provider remains in the list.
-    /// This is used when user wants to "remove" a provider from active config
-    /// but keep it available for future use.
     pub fn remove_from_live_config(
         state: &AppState,
         app_type: AppType,
         id: &str,
     ) -> Result<(), AppError> {
         let _native_guard = lock_native_provider_operations(state, &app_type);
-        if app_type == AppType::Pi {
-            return pi::remove(state, id);
-        }
-        if app_type == AppType::Codebuddy
-            && state
-                .db
-                .get_provider_by_id(id, &app_type)?
-                .is_some_and(|provider| crate::codebuddy_config::is_official_provider(&provider))
-        {
-            return Err(Self::codebuddy_official_not_a_model());
-        }
-        if app_type == AppType::Dsh {
-            return crate::dsh_config::save_and_commit(id, None, false, || {
-                if let Some(mut provider) = state.db.get_provider_by_id(id, &app_type)? {
-                    Self::set_provider_live_config_managed(&mut provider, false);
-                    state.db.save_provider(&app_type, &provider)?;
-                }
-                Ok(())
-            });
-        }
         if app_type == AppType::Copilot {
             if state
                 .db
@@ -7540,112 +5210,13 @@ impl ProviderService {
                 Ok(())
             });
         }
-        if app_type == AppType::Kimi {
-            // An official account leaves Kimi's config but keeps its login and card,
-            // so「添加」can put it back.
-            return crate::kimi_config::save_and_commit(id, None, false, || {
-                if let Some(mut provider) = state.db.get_provider_by_id(id, &AppType::Kimi)? {
-                    Self::set_provider_live_config_managed(&mut provider, false);
-                    state.db.save_provider(&AppType::Kimi, &provider)?;
-                }
-                Ok(())
-            });
-        }
-
-        if app_type == AppType::Omp {
-            return omp::remove(state, id);
-        }
-        if app_type == AppType::Qoder {
-            return qoder::remove(state, id);
-        }
-
-        if app_type == AppType::WorkBuddy {
-            if let Some(mut provider) = state.db.get_provider_by_id(id, &app_type)? {
-                if crate::workbuddy_config::is_official_provider(&provider) {
-                    Self::set_provider_live_config_managed(&mut provider, false);
-                    state.db.save_provider(&app_type, &provider)?;
-                    return Ok(());
-                }
-            }
-        }
-
-        let omo_variant = if app_type == AppType::OpenCode {
-            let provider_category = state
-                .db
-                .get_provider_by_id(id, &app_type)?
-                .and_then(|p| p.category);
-            match provider_category.as_deref() {
-                Some("omo") => Some(&crate::services::omo::STANDARD),
-                Some("omo-slim") => Some(&crate::services::omo::SLIM),
-                _ => None,
-            }
-        } else {
-            None
-        };
-        if let Some(variant) = omo_variant {
-            if state
-                .db
-                .is_omo_provider_current(&app_type, id, variant.category)?
-            {
-                // 先删 live（失败时 delete_config_file 自己回滚），再清指针；清指针失败时
-                // 它仍是当前，按它把配置写回去，两边保持一致。
-                crate::services::OmoService::delete_config_file(variant)?;
-                if let Err(err) =
-                    state
-                        .db
-                        .clear_omo_provider_current(&app_type, id, variant.category)
-                {
-                    crate::services::OmoService::restore_config_after_db_failure(state, variant);
-                    return Err(err);
-                }
-            } else if state
-                .db
-                .get_current_omo_provider(&AppType::OpenCode, variant.category)?
-                .is_some()
-            {
-                crate::services::OmoService::write_config_to_file(state, variant)?;
-            } else {
-                crate::services::OmoService::delete_config_file(variant)?;
-            }
-        } else {
-            remove_provider_from_live(&app_type, id)?;
-        }
+        remove_provider_from_live(&app_type, id)?;
 
         if let Some(mut provider) = state.db.get_provider_by_id(id, &app_type)? {
             Self::set_provider_live_config_managed(&mut provider, false);
             state.db.save_provider(&app_type, &provider)?;
         }
 
-        Ok(())
-    }
-
-    /// The signed-in connection node of a Kimi official card: Kimi's live node
-    /// first, else the saved card (an official card removed from Kimi's config).
-    fn kimi_official_connection(state: &AppState, id: &str) -> Result<Option<Value>, AppError> {
-        if let Some(live) = crate::kimi_config::get_providers()?.get(id) {
-            return Ok(
-                crate::kimi_config::is_official_provider(live).then(|| live["provider"].clone())
-            );
-        }
-        Ok(state
-            .db
-            .get_provider_by_id(id, &AppType::Kimi)?
-            .filter(|saved| crate::kimi_config::is_official_provider(&saved.settings_config))
-            .map(|saved| saved.settings_config["provider"].clone()))
-    }
-
-    /// Deleting an official account that is still in Kimi's config goes through
-    /// the Authorization Center (it also deletes the login); remove it first.
-    fn ensure_kimi_provider_editable(id: &str) -> Result<(), AppError> {
-        let native = crate::kimi_config::get_providers()?;
-        if native
-            .get(id)
-            .is_some_and(crate::kimi_config::is_official_provider)
-        {
-            return Err(AppError::InvalidInput(
-                "Manage Kimi official accounts in the Authorization Center".into(),
-            ));
-        }
         Ok(())
     }
 
@@ -7689,9 +5260,6 @@ impl ProviderService {
         id: &str,
     ) -> Result<SwitchResult, AppError> {
         let _native_guard = lock_native_provider_operations(state, &app_type);
-        if app_type == AppType::Pi {
-            return pi::enable(state, id);
-        }
         // Antigravity：写 config.json 的网关块（见 agy_direct）。这条路径不换登录，官方卡的
         // 账号切换由命令层带着授权中心走 `agy_direct::switch_with_login`。
         if app_type == AppType::Agy {
@@ -7704,13 +5272,6 @@ impl ProviderService {
             return Ok(SwitchResult::default());
         }
 
-        if app_type == AppType::Omp {
-            return omp::enable(state, id);
-        }
-        if app_type == AppType::Qoder {
-            return qoder::switch(state, id);
-        }
-
         // Check if provider exists. 别的行读不出来不拦这次切换（它们在下面只用来找上一家；
         // 上一家读不出来就和它不在库里一样处理）；要切到的这一行读不出来则报错。
         let rows = state.db.get_provider_rows(&app_type)?;
@@ -7718,58 +5279,6 @@ impl ProviderService {
             .get(id)?
             .ok_or_else(|| AppError::Message(format!("供应商 {id} 不存在")))?;
         let providers = &rows.readable;
-        // WorkBuddy 官方登录卡不写 models.json，卡片的「添加」走账号切换（还原绑定账号的登录文件）
-        if app_type == AppType::WorkBuddy
-            && crate::workbuddy_config::is_official_provider(_provider)
-        {
-            return Err(AppError::localized(
-                "workbuddy.switch.official",
-                "WorkBuddy 官方登录卡不写进模型配置；在供应商列表点这张卡的「添加」会切换到它绑定的账号",
-                "WorkBuddy official sign-in cards are not written to the model config; click Add on the card in the provider list to switch to its account",
-            ));
-        }
-
-        if Self::is_codebuddy_official(&app_type, _provider) {
-            return Err(Self::codebuddy_official_not_a_model());
-        }
-
-        if app_type == AppType::Dsh {
-            let mut provider = _provider.clone();
-            Self::set_provider_live_config_managed(&mut provider, true);
-            crate::dsh_config::save_and_commit(
-                id,
-                Some(provider.settings_config.clone()),
-                false,
-                || state.db.save_provider(&app_type, &provider),
-            )?;
-            return Ok(SwitchResult::default());
-        }
-        if app_type == AppType::Kimi {
-            crate::services::kimi_oauth::ensure_profile_signed_in(&_provider.settings_config)?;
-            let mut provider = _provider.clone();
-            Self::set_provider_live_config_managed(&mut provider, true);
-            crate::kimi_config::switch_and_commit(
-                id,
-                provider.settings_config.clone(),
-                |config| {
-                    provider.settings_config = config;
-                    state.db.save_provider(&AppType::Kimi, &provider)
-                },
-            )?;
-            return Ok(SwitchResult::default());
-        }
-
-        // OMO providers are switched through their own exclusive path.
-        if matches!(app_type, AppType::OpenCode) && _provider.category.as_deref() == Some("omo") {
-            return Self::switch_normal(state, app_type, id, providers);
-        }
-
-        // OMO Slim providers are switched through their own exclusive path.
-        if matches!(app_type, AppType::OpenCode)
-            && _provider.category.as_deref() == Some("omo-slim")
-        {
-            return Self::switch_normal(state, app_type, id, providers);
-        }
 
         // 切换和进入 / 退出代理都会改客户端文件和指针。按应用串行，拿到锁、补完上一次
         // 没做完的写入之后再读模式和指针：刚进入代理的应用不会被一次直连写入覆盖，上次
@@ -7846,94 +5355,15 @@ impl ProviderService {
         if matches!(app_type, AppType::Codex) {
             return Self::switch_codex_direct(state, provider, providers);
         }
-        if matches!(app_type, AppType::Gemini) {
-            gemini_direct::switch_to(state.db.as_ref(), provider)?;
-            return Ok(SwitchResult::default());
-        }
-        if matches!(app_type, AppType::GrokBuild) {
-            return Self::switch_grok_direct(state, provider, providers);
-        }
         if matches!(app_type, AppType::ClaudeDesktop) {
             return Self::switch_desktop_direct(state, provider);
         }
 
-        // OMO ↔ OMO Slim are mutually exclusive; activating one removes the other's config file.
-        if matches!(app_type, AppType::OpenCode) {
-            let omo_pair = match provider.category.as_deref() {
-                Some("omo") => Some((&crate::services::omo::STANDARD, &crate::services::omo::SLIM)),
-                Some("omo-slim") => {
-                    Some((&crate::services::omo::SLIM, &crate::services::omo::STANDARD))
-                }
-                _ => None,
-            };
-            if let Some((enable, disable)) = omo_pair {
-                // 落指针会同时清掉另一个变体的当前项；配置写失败（write_profile_config
-                // 自己回滚文件）时把两类指针还原成切换前的样子，库和 live 保持一致。
-                let previous_enable = state
-                    .db
-                    .get_current_omo_provider_id(&app_type, enable.category)?;
-                let previous_disable = state
-                    .db
-                    .get_current_omo_provider_id(&app_type, disable.category)?;
-                state
-                    .db
-                    .set_omo_provider_current(&app_type, id, enable.category)?;
-                if let Err(err) = crate::services::OmoService::write_config_to_file(state, enable) {
-                    let restored = match (&previous_enable, &previous_disable) {
-                        (Some(prev), _) => {
-                            state
-                                .db
-                                .set_omo_provider_current(&app_type, prev, enable.category)
-                        }
-                        (None, Some(prev)) => {
-                            state
-                                .db
-                                .set_omo_provider_current(&app_type, prev, disable.category)
-                        }
-                        (None, None) => state
-                            .db
-                            .clear_omo_category_current(&app_type, enable.category),
-                    };
-                    if let Err(restore_err) = restored {
-                        log::warn!("切到 {id} 写配置失败后还原 OMO 当前项也失败: {restore_err}");
-                    }
-                    return Err(err);
-                }
-                let mut result = SwitchResult::default();
-                if let Err(err) = crate::services::OmoService::delete_config_file(disable) {
-                    log::warn!("切到 {id} 后删除另一个 OMO 变体的配置失败: {err}");
-                    result
-                        .warnings
-                        .push(format!("omo_variant_cleanup_failed:{id}"));
-                }
-                return Ok(result);
-            }
-        }
-
-        let mut result = SwitchResult::default();
+        let result = SwitchResult::default();
 
         // 走到这里的只有累加式应用（切换式应用都在上面各自的分支里返回了），它们没有
         // “当前供应商”指针，只写 live。
         write_live_for_state(state, &app_type, provider)?;
-
-        // Hermes is additive, so "switching" doesn't overwrite a live config file
-        // — we instead update the top-level `model:` section to point at this
-        // provider's first declared model. Without this, clicking "switch" would
-        // only shuffle entries in custom_providers[] while Hermes keeps using
-        // whatever `model.provider` was set before.
-        if matches!(app_type, AppType::Hermes) {
-            if let Err(e) =
-                crate::hermes_config::apply_switch_defaults(&provider.id, &provider.settings_config)
-            {
-                log::warn!(
-                    "Failed to update Hermes model defaults after switching to '{}': {e}",
-                    provider.id
-                );
-                result
-                    .warnings
-                    .push(format!("hermes_model_defaults_failed:{}", provider.id));
-            }
-        }
 
         // For additive-mode providers that were DB-only (live_config_managed == Some(false)),
         // flip the flag to true now that the provider has been successfully written to the live
@@ -8065,24 +5495,6 @@ impl ProviderService {
         Ok(result)
     }
 
-    /// Grok Build 直连切换：`models.default` 和模型表换成目标的，按写入记录删掉上一家
-    /// 的表；文件、指针和写入记录在同一个操作里提交。不回填、不补回 MCP。
-    fn switch_grok_direct(
-        state: &AppState,
-        provider: &Provider,
-        providers: &IndexMap<String, Provider>,
-    ) -> Result<SwitchResult, AppError> {
-        let current_id = crate::mode::current::provider_for(
-            &state.db,
-            &AppType::GrokBuild,
-            crate::mode::current::Purpose::Direct,
-        )?;
-        let live_owner = current_id
-            .as_deref()
-            .and_then(|current_id| providers.get(current_id));
-        grok_direct::switch_to(state, live_owner, provider)?;
-        Ok(SwitchResult::default())
-    }
 
     /// Sync current provider to live configuration (re-export)
     pub fn sync_current_to_live(state: &AppState) -> Result<(), AppError> {
@@ -8196,23 +5608,8 @@ impl ProviderService {
 
         match app_type {
             AppType::Claude => Self::extract_claude_common_config(&provider.settings_config),
-            AppType::ClaudeDesktop => Ok(String::new()),
             AppType::Codex => Self::extract_codex_common_config(&provider.settings_config),
-            AppType::Gemini => Self::extract_gemini_common_config(&provider.settings_config),
-            AppType::GrokBuild => Ok(String::new()),
-            AppType::OpenCode => Self::extract_opencode_common_config(&provider.settings_config),
-            AppType::OpenClaw => Self::extract_openclaw_common_config(&provider.settings_config),
-            AppType::Hermes => Ok(String::new()), // Hermes doesn't use common config snippets
-            AppType::Pi
-            | AppType::Mcode
-            | AppType::Kimi
-            | AppType::Dsh
-            | AppType::Agy
-            | AppType::Omp
-            | AppType::Copilot
-            | AppType::WorkBuddy
-            | AppType::Codebuddy => Ok(String::new()),
-            AppType::ZCode | AppType::Qoder => Ok(String::new()),
+            AppType::ClaudeDesktop | AppType::Agy | AppType::Copilot => Ok(String::new()),
         }
     }
 
@@ -8223,23 +5620,8 @@ impl ProviderService {
     ) -> Result<String, AppError> {
         match app_type {
             AppType::Claude => Self::extract_claude_common_config(settings_config),
-            AppType::ClaudeDesktop => Ok(String::new()),
             AppType::Codex => Self::extract_codex_common_config(settings_config),
-            AppType::Gemini => Self::extract_gemini_common_config(settings_config),
-            AppType::GrokBuild => Ok(String::new()),
-            AppType::OpenCode => Self::extract_opencode_common_config(settings_config),
-            AppType::OpenClaw => Self::extract_openclaw_common_config(settings_config),
-            AppType::Hermes => Ok(String::new()), // Hermes doesn't use common config snippets
-            AppType::Pi
-            | AppType::Mcode
-            | AppType::Kimi
-            | AppType::Dsh
-            | AppType::Agy
-            | AppType::Omp
-            | AppType::Copilot
-            | AppType::WorkBuddy
-            | AppType::Codebuddy => Ok(String::new()),
-            AppType::ZCode | AppType::Qoder => Ok(String::new()),
+            AppType::ClaudeDesktop | AppType::Agy | AppType::Copilot => Ok(String::new()),
         }
     }
 
@@ -8460,302 +5842,6 @@ impl ProviderService {
         Ok(cleaned.trim().to_string())
     }
 
-    /// Extract common config for Gemini (JSON format)
-    ///
-    /// Extracts `.env` values while excluding provider-specific credentials:
-    /// - GOOGLE_GEMINI_BASE_URL
-    /// - GEMINI_API_KEY
-    fn extract_gemini_common_config(settings: &Value) -> Result<String, AppError> {
-        let env = settings.get("env").and_then(|v| v.as_object());
-
-        let mut snippet = serde_json::Map::new();
-        if let Some(env) = env {
-            for (key, value) in env {
-                // 关键字段（地址、凭据、模型名、Vertex 选择器）归供应商，不进片段：
-                // 片段已冻结，新版不再合并它，收进去的值会从行里被迁移剥掉、再也写不回
-                // live（首启导入的 `GEMINI_MODEL` 就是这样丢的）。凭据另交给
-                // `is_sensitive_config_key` 统一模式匹配（与 Claude 提取器一致），
-                // 兜住关键字段清单以外的 `*_API_KEY`、`*_TOKEN`。
-                if crate::live::floor::gemini_floor_env(key) || Self::is_sensitive_config_key(key) {
-                    continue;
-                }
-                let Value::String(v) = value else {
-                    continue;
-                };
-                let trimmed = v.trim();
-                if !trimmed.is_empty() {
-                    snippet.insert(key.to_string(), Value::String(trimmed.to_string()));
-                }
-            }
-        }
-
-        if snippet.is_empty() {
-            return Ok("{}".to_string());
-        }
-
-        serde_json::to_string_pretty(&Value::Object(snippet))
-            .map_err(|e| AppError::Message(format!("Serialization failed: {e}")))
-    }
-
-    /// 一次性清理：把历史泄漏进 Gemini 共享片段的凭据从所有存储位置抹掉。
-    ///
-    /// 背景：`extract_gemini_common_config` 曾只剥离两个固定键名，`GOOGLE_API_KEY`
-    /// 等一等凭据会进入共享片段，再在切换时被深合并进
-    /// **其它** Gemini 供应商的 env，随请求发往对方的 base_url。
-    ///
-    /// 光修提取器不够：Gemini 的片段一旦生成就**永不自动重提取**（启动期
-    /// auto-extract 与导入后补提取都要求 `snippet.is_none()`，切换时的回写又只对
-    /// Claude / Codex 生效），所以存量片段会一直带着密钥继续注入。
-    ///
-    /// 两个关键约束：
-    ///
-    /// 1. **不能只清片段**。合并与剥离是一对靠「值相等」严格抵消的操作：切走供应商时
-    ///    `remove_common_config_from_settings` 依据片段内容把注入的键删掉。片段里一旦
-    ///    没了这个键，backfill 就会把 live 中残留的密钥原样写进受害供应商的
-    ///    `settings_config`——泄漏从瞬时污染变成永久污染。所以片段、各供应商配置、
-    ///    live 文件必须一起清。
-    /// 2. **按值相等定向删除，不按键名一刀切**。复用 `remove_common_config_from_settings`
-    ///    可以只清掉扩散出去的那一份，保留某个供应商自己写的、值不同的同名键。
-    ///
-    /// 步骤顺序本身是安全属性的一部分：**清片段必须排在最后**。片段是
-    /// `remove_common_config_from_settings` 唯一的"该剥哪些键"来源，一旦清空，任何
-    /// 残留（live 文件里的、下一轮重试要处理的）都再也无法被识别和剥离。所以所有
-    /// 可能失败的步骤都排在它前面，失败即带错返回，让下次启动能原样重来。
-    ///
-    /// 清理后部分供应商会显示缺少 API Key，需用户重填——这是正确行为：那把密钥本就
-    /// 不属于它们。（受害者原有的同名键在合并时已被覆盖，无法恢复。）动手前会往
-    /// settings 的 `gemini_common_config_scrub_audit_v1` 写一条审计记录，内容是
-    /// **键名与受影响的供应商 id，不含值**：`settings` 会随 WebDAV/S3 同步上传，
-    /// 而这里处理的正是必须销毁的凭据，留值等于把一次清除换成一份跨设备扩散、
-    /// 没有界面入口、永不过期的明文副本。
-    pub async fn scrub_leaked_gemini_common_config(state: &AppState) -> Result<(), AppError> {
-        const FLAG: &str = "gemini_common_config_credentials_scrubbed_v1";
-        const AUDIT_KEY: &str = "gemini_common_config_scrub_audit_v1";
-        let app = AppType::Gemini;
-
-        if state.db.get_bool_flag(FLAG).unwrap_or(false) {
-            return Ok(());
-        }
-
-        let Some(snippet_text) = state.db.get_config_snippet(&app)? else {
-            state.db.set_setting(FLAG, "true")?;
-            return Ok(());
-        };
-
-        // 片段解析不了就不动它，只标记完成——乱改用户数据比留着更糟
-        let Ok(Value::Object(entries)) = serde_json::from_str::<Value>(&snippet_text) else {
-            state.db.set_setting(FLAG, "true")?;
-            return Ok(());
-        };
-
-        let mut poison = serde_json::Map::new();
-        let mut clean = serde_json::Map::new();
-        for (key, value) in entries {
-            if Self::is_sensitive_config_key(&key) {
-                poison.insert(key, value);
-            } else {
-                clean.insert(key, value);
-            }
-        }
-
-        if poison.is_empty() {
-            state.db.set_setting(FLAG, "true")?;
-            return Ok(());
-        }
-
-        log::warn!(
-            "检测到 {} 个凭据键残留在 Gemini 通用配置片段中，开始一次性清理",
-            poison.len()
-        );
-
-        let poison_keys: Vec<String> = poison.keys().cloned().collect();
-        let poison_value = Value::Object(poison);
-        let poison_text = serde_json::to_string(&poison_value)
-            .map_err(|e| AppError::Message(format!("Serialization failed: {e}")))?;
-
-        // 1) 先算出各供应商清理后的配置，但**先不落库**
-        let providers = state.db.get_all_providers(&app)?;
-        let mut pending: Vec<(String, Provider, Value)> = Vec::new();
-        for (id, provider) in providers {
-            let cleaned = match live::remove_common_config_from_settings(
-                &app,
-                &provider.settings_config,
-                &poison_text,
-            ) {
-                Ok(cleaned) => cleaned,
-                Err(err) => {
-                    log::warn!("清理供应商 '{id}' 的泄漏凭据失败: {err}");
-                    continue;
-                }
-            };
-            if cleaned != provider.settings_config {
-                pending.push((id, provider, cleaned));
-            }
-        }
-
-        // 2) 落库前留一份审计记录：**只记键名与受影响的供应商，不记值**。
-        //
-        //    「按值相等定向删除」在一种合法场景下也会命中：用户有意在多个供应商里
-        //    复用同一把 key。所以必须留下"删了什么、从哪删的"，否则用户只能靠翻
-        //    日志。但不能留值——`settings` 表不在 `SYNC_SKIP_TABLES` 里，会随
-        //    WebDAV/S3 同步上传，而这里处理的恰恰是必须销毁的泄漏凭据：留值等于
-        //    把一次清除换成一份没有界面入口、永不过期、还会跨设备扩散的明文副本。
-        //    密钥本来就该轮换，可恢复性不值这个代价。
-        let removed_env_keys = |before: &Value, after: &Value| -> Vec<String> {
-            let before_env = before.get("env").and_then(Value::as_object);
-            let after_env = after.get("env").and_then(Value::as_object);
-            match (before_env, after_env) {
-                (Some(before_env), Some(after_env)) => before_env
-                    .keys()
-                    .filter(|key| !after_env.contains_key(*key))
-                    .cloned()
-                    .collect(),
-                (Some(before_env), None) => before_env.keys().cloned().collect(),
-                _ => Vec::new(),
-            }
-        };
-        let audit = serde_json::json!({
-            "removedFromSnippet": poison_keys,
-            "providers": pending
-                .iter()
-                .map(|(id, provider, cleaned)| serde_json::json!({
-                    "id": id,
-                    "removedKeys": removed_env_keys(&provider.settings_config, cleaned),
-                }))
-                .collect::<Vec<_>>(),
-        });
-        let audit_text = serde_json::to_string(&audit)
-            .map_err(|e| AppError::Message(format!("Serialization failed: {e}")))?;
-        // 只在没有记录时写。provider 的写入不是一个事务（每次 save_provider 各自
-        // 提交），上一轮可能改到一半就中止；此时完成标记没置位，下次启动会重跑，
-        // 而重跑看到的"原始状态"已经残缺。无条件 INSERT OR REPLACE 会拿这份残缺
-        // 记录盖掉第一轮那份完整的。
-        if state.db.get_setting(AUDIT_KEY)?.is_none() {
-            state.db.set_setting(AUDIT_KEY, &audit_text)?;
-        }
-
-        // 3) 各供应商 settings_config：按值相等定向删除扩散出去的副本
-        for (id, provider, cleaned) in pending {
-            let mut updated = provider;
-            updated.settings_config = cleaned;
-            state.db.save_provider(&app, &updated)?;
-            log::info!("已从 Gemini 供应商 '{id}' 中清除泄漏的共享凭据");
-        }
-
-        // 4) 旧版接管留下的 live 快照（备份行）里也可能有一份副本。这一步的失败**必须
-        //    传播**：
-        //
-        //    新版启动时不回放这份快照（转存到本机文件后删除），但同一次启动里它排在
-        //    这里之后；在那之前降级的话，旧版停代理时会把快照原样写回 `~/.gemini/.env`。
-        //    若它仍带毒而我们照样清了片段、置了完成标记，凭据就会复活，而一次性标记又
-        //    保证不会再清第二次。
-        //
-        //    带错返回是安全的失败方式：调用方（lib.rs:1189）只记 warn 不中断启动，
-        //    片段和标记都原样留着，下次启动照原样重来。
-        if let Some(backup) = state.db.get_live_backup(&app).await? {
-            let original: Value = serde_json::from_str(&backup.original_config)
-                .map_err(|e| AppError::Message(format!("解析 Gemini 代理接管备份失败: {e}")))?;
-            let cleaned = live::remove_common_config_from_settings(&app, &original, &poison_text)?;
-            if cleaned != original {
-                let text = serde_json::to_string(&cleaned)
-                    .map_err(|e| AppError::Message(format!("Serialization failed: {e}")))?;
-                state.db.save_live_backup(&app, &text).await?;
-                log::info!("已从 Gemini 代理接管备份中清除泄漏的共享凭据");
-            }
-        }
-
-        // 5) `~/.gemini/.env`：**定向**删除，且必须在清片段之前做，失败即中止。
-        //
-        //    为什么不用 `sync_current_provider_for_app` 重投影：它在没有当前供应商
-        //    时直接返回 Ok 而根本不写文件，泄漏值会原样留在 live 里；等片段被清空
-        //    之后，下次切换时 `remove_common_config_from_settings` 再也认不出这个
-        //    键，backfill 就把它永久写进受害供应商的配置——正是本函数开头说的那个
-        //    顺序陷阱，只是由"没修"变成"修了一半更糟"。定向删除还顺带保住了只存在
-        //    于 live、与供应商无关的手工 env（重投影会把它们抹掉）。
-        //
-        //    删除走 `remove_gemini_env_entries` 的**保序**实现而不是 read→HashMap→
-        //    write 往返：后者会顺手抹掉注释、空行和无法识别的行，并按键名重排整个
-        //    文件。全量投影时那无所谓，但这里是一次用户没主动触发的启动期清理，不该
-        //    连带改写与泄漏无关的内容。
-        //
-        //    失败就带着错误返回：片段此刻还留着毒键，完成标记也没置位，下次启动能
-        //    照原样重来。清片段是不可逆的一步，必须排在所有会失败的步骤之后。
-        let poison_env: HashMap<String, String> = poison_value
-            .as_object()
-            .map(|map| {
-                map.iter()
-                    .filter_map(|(key, value)| {
-                        value.as_str().map(|text| (key.clone(), text.to_string()))
-                    })
-                    .collect()
-            })
-            .unwrap_or_default();
-        if crate::gemini_config::remove_gemini_env_entries(&poison_env)? {
-            log::info!("已从 ~/.gemini/.env 中清除泄漏的共享凭据");
-        }
-
-        // 6) 片段本身：保留可共享的部分。全部清空时删行而不是写 "{}"——留着空行会让
-        //    should_auto_extract_config_snippet 永远为 false，用户的合法共享配置再也
-        //    重建不回来。同理绝不置 cleared 标记。
-        if clean.is_empty() {
-            state.db.set_config_snippet(&app, None)?;
-        } else {
-            let cleaned_snippet = serde_json::to_string_pretty(&Value::Object(clean))
-                .map_err(|e| AppError::Message(format!("Serialization failed: {e}")))?;
-            state.db.set_config_snippet(&app, Some(cleaned_snippet))?;
-        }
-
-        state.db.set_setting(FLAG, "true")?;
-        log::info!("Gemini 通用配置凭据清理完成");
-        Ok(())
-    }
-
-    /// Extract common config for OpenCode (JSON format)
-    fn extract_opencode_common_config(settings: &Value) -> Result<String, AppError> {
-        // OpenCode uses a different config structure with npm, options, models
-        // For common config, we exclude provider-specific fields like apiKey
-        let mut config = settings.clone();
-
-        // Remove provider-specific fields
-        if let Some(obj) = config.as_object_mut() {
-            for key in ["options", "settings"] {
-                if let Some(options) = obj.get_mut(key).and_then(|v| v.as_object_mut()) {
-                    options.remove("apiKey");
-                    options.remove("baseURL");
-                }
-            }
-            // Keep npm and models as they might be common
-        }
-
-        if config.is_null() || (config.is_object() && config.as_object().unwrap().is_empty()) {
-            return Ok("{}".to_string());
-        }
-
-        serde_json::to_string_pretty(&config)
-            .map_err(|e| AppError::Message(format!("Serialization failed: {e}")))
-    }
-
-    /// Extract common config for OpenClaw (JSON format)
-    fn extract_openclaw_common_config(settings: &Value) -> Result<String, AppError> {
-        // OpenClaw uses a different config structure with baseUrl, apiKey, api, models
-        // For common config, we exclude provider-specific fields like apiKey
-        let mut config = settings.clone();
-
-        // Remove provider-specific fields
-        if let Some(obj) = config.as_object_mut() {
-            obj.remove("apiKey");
-            obj.remove("baseUrl");
-            // Keep api and models as they might be common
-        }
-
-        if config.is_null() || (config.is_object() && config.as_object().unwrap().is_empty()) {
-            return Ok("{}".to_string());
-        }
-
-        serde_json::to_string_pretty(&config)
-            .map_err(|e| AppError::Message(format!("Serialization failed: {e}")))
-    }
-
     /// Import default configuration from live files (re-export)
     ///
     /// Returns `Ok(true)` if imported, `Ok(false)` if skipped.
@@ -8856,19 +5942,6 @@ impl ProviderService {
         .await
     }
 
-    /// CodeBuddy 官方登录卡：绑定一个托管账号，切的是 CodeBuddy 的全局登录，不进 models.json。
-    fn is_codebuddy_official(app_type: &AppType, provider: &Provider) -> bool {
-        *app_type == AppType::Codebuddy && crate::codebuddy_config::is_official_provider(provider)
-    }
-
-    fn codebuddy_official_not_a_model() -> AppError {
-        AppError::localized(
-            "codebuddy.official.not_a_model",
-            "CodeBuddy 官方登录卡不会写进 models.json，请在供应商列表里点这张卡的「添加」切换到它的账号",
-            "CodeBuddy official sign-in cards are not written to models.json; click Add on the card in the provider list to sign in with its account",
-        )
-    }
-
     fn validate_provider_settings(app_type: &AppType, provider: &Provider) -> Result<(), AppError> {
         if let Some(raw) = provider
             .meta
@@ -8931,129 +6004,11 @@ impl ProviderService {
                     }
                 }
             }
-            AppType::Gemini => {
-                use crate::gemini_config::validate_gemini_settings;
-                validate_gemini_settings(&provider.settings_config)?
-            }
             AppType::Agy => {
-                use crate::gemini_config::validate_gemini_settings;
-                validate_gemini_settings(&provider.settings_config)?
+                crate::agy_config::validate_agy_settings(&provider.settings_config)?
             }
             AppType::Copilot => {
                 crate::copilot_config::validate_provider(&provider.id, &provider.settings_config)?
-            }
-            AppType::GrokBuild => {
-                let settings = provider.settings_config.as_object().ok_or_else(|| {
-                    AppError::localized(
-                        "provider.grokbuild.settings.not_object",
-                        "Grok Build 配置必须是 JSON 对象",
-                        "Grok Build configuration must be a JSON object",
-                    )
-                })?;
-                let config = settings
-                    .get("config")
-                    .and_then(Value::as_str)
-                    .ok_or_else(|| {
-                        AppError::localized(
-                            "provider.grokbuild.config.missing",
-                            "Grok Build 配置缺少 config 字段",
-                            "Grok Build configuration is missing the config field",
-                        )
-                    })?;
-                if provider.has_official_category() {
-                    // 官方条目走 Grok CLI 自带 OAuth：空 config 合法，
-                    // 其余内容只要求 TOML 语法合法。
-                    crate::grok_config::validate_config_toml_syntax(config)?;
-                } else {
-                    crate::grok_config::validate_config_toml(config)?;
-                }
-            }
-            AppType::OpenCode => {
-                // OpenCode uses a different config structure: { npm, options, models }
-                // Basic validation - must be an object
-                if !provider.settings_config.is_object() {
-                    return Err(AppError::localized(
-                        "provider.opencode.settings.not_object",
-                        "OpenCode 配置必须是 JSON 对象",
-                        "OpenCode configuration must be a JSON object",
-                    ));
-                }
-                // The row is saved before the live write, which would refuse an invalid
-                // native declaration only after the database already holds it.
-                if !matches!(provider.category.as_deref(), Some("omo") | Some("omo-slim")) {
-                    let (fragment, format) = crate::opencode_config::provider_fragment(
-                        &provider.id,
-                        &provider.settings_config,
-                        provider.opencode_config_format(),
-                    )?;
-                    if format == crate::provider::OpenCodeConfigFormat::V2 {
-                        crate::opencode_config::validate_native_provider(&provider.id, fragment)?;
-                    }
-                }
-            }
-            AppType::OpenClaw => {
-                // OpenClaw uses config structure: { baseUrl, apiKey, api, models }
-                // Basic validation - must be an object
-                if !provider.settings_config.is_object() {
-                    return Err(AppError::localized(
-                        "provider.openclaw.settings.not_object",
-                        "OpenClaw 配置必须是 JSON 对象",
-                        "OpenClaw configuration must be a JSON object",
-                    ));
-                }
-            }
-            AppType::Hermes => {
-                // Hermes: accept any JSON object for now
-                if !provider.settings_config.is_object() {
-                    return Err(AppError::localized(
-                        "provider.hermes.settings.not_object",
-                        "Hermes 配置必须是 JSON 对象",
-                        "Hermes configuration must be a JSON object",
-                    ));
-                }
-            }
-            AppType::Dsh => {
-                crate::dsh_config::validate_provider(&provider.id, &provider.settings_config)?;
-            }
-            AppType::Kimi => {
-                crate::kimi_config::validate_provider(&provider.id, &provider.settings_config)?
-            }
-            AppType::Mcode => {
-                crate::mcode_config::validate_provider(&provider.id, &provider.settings_config)?
-            }
-            // 官方登录卡只存账号绑定，没有模型配置
-            AppType::WorkBuddy if crate::workbuddy_config::is_official_provider(provider) => {
-                if !provider.settings_config.is_object() {
-                    return Err(AppError::InvalidInput(
-                        "WorkBuddy configuration must be a JSON object".into(),
-                    ));
-                }
-            }
-            AppType::WorkBuddy => {
-                crate::workbuddy_config::validate_provider(&provider.settings_config)?
-            }
-            // 官方登录卡没有模型配置，只绑定账号
-            AppType::Codebuddy if crate::codebuddy_config::is_official_provider(provider) => {}
-            AppType::Codebuddy => {
-                crate::codebuddy_config::validate_provider(&provider.id, &provider.settings_config)?
-            }
-            AppType::Pi => {
-                crate::pi_config::validate_provider_node(&provider.id, &provider.settings_config)?;
-            }
-            AppType::Omp => {
-                crate::omp_config::validate_provider(&provider.id, &provider.settings_config)?;
-            }
-            AppType::ZCode => {
-                if !provider.settings_config.is_object() {
-                    return Err(AppError::InvalidInput(
-                        "ZCode configuration must be a JSON object".into(),
-                    ));
-                }
-            }
-            // 官方账号卡只绑定账号，不写进 settings.json
-            AppType::Qoder if qoder::is_official(provider) => {}
-            AppType::Qoder => {
-                crate::qoder_models::validate_provider(&provider.id, &provider.settings_config)?
             }
         }
 
@@ -9194,10 +6149,6 @@ impl ProviderService {
                 let codex_id = format!("universal-codex-{id}");
                 let _ = state.db.delete_provider(&AppType::Codex, &codex_id);
             }
-            if p.apps.gemini {
-                let gemini_id = format!("universal-gemini-{id}");
-                let _ = state.db.delete_provider(&AppType::Gemini, &gemini_id);
-            }
         }
 
         Ok(true)
@@ -9270,33 +6221,6 @@ impl ProviderService {
         } else {
             let codex_id = format!("universal-codex-{id}");
             let _ = state.db.delete_provider(&AppType::Codex, &codex_id);
-        }
-
-        // 同步到 Gemini
-        if let Some(mut gemini_provider) = provider.to_gemini_provider() {
-            // 合并已有配置
-            if let Some(existing) = state
-                .db
-                .get_provider_by_id(&gemini_provider.id, &AppType::Gemini)?
-            {
-                let mut merged = existing.settings_config.clone();
-                Self::merge_json(&mut merged, &gemini_provider.settings_config);
-                gemini_provider.settings_config = merged;
-                // 已有子供应商的应用专属配置与排序不属于统一供应商管理的字段。
-                gemini_provider.meta = existing.meta;
-                gemini_provider.created_at = existing.created_at;
-                gemini_provider.sort_index = existing.sort_index;
-            }
-            state.db.save_provider(&AppType::Gemini, &gemini_provider)?;
-            Self::project_universal_child_to_live(
-                state,
-                AppType::Gemini,
-                &gemini_provider.id,
-                &mut live_failures,
-            );
-        } else {
-            let gemini_id = format!("universal-gemini-{id}");
-            let _ = state.db.delete_provider(&AppType::Gemini, &gemini_id);
         }
 
         if live_failures.is_empty() {

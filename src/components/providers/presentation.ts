@@ -2,19 +2,12 @@ import type { TFunction } from "i18next";
 import type { Provider } from "@/types";
 import type { AppId } from "@/lib/api";
 import type { AppMode } from "@/types/proxy";
-import { resolveManagedAccountId } from "@/lib/authBinding";
-import {
-  boundWorkBuddyAccountId,
-  isWorkBuddyOfficial,
-  type WorkBuddyOfficialState,
-} from "@/components/providers/workbuddyOfficial";
 import {
   isOfficialAccount,
   providerNeedsRouting,
   supportsFailover,
   supportsOfficialProxyTakeover,
 } from "@/utils/providerCapabilities";
-import { appHas } from "@/config/appSpecs";
 
 /**
  * 供应商卡片怎么画（v7）：当前那张的模式色、状态文字或按钮、徽标。由列表按应用和正在查看的
@@ -757,417 +750,20 @@ function buildSwitchSectionsByView(input: SwitchModeInput): ProviderSection[] {
   ];
 }
 
-// ─── 共存式应用（OpenCode / OpenClaw / Hermes / Pi / MiniMax Code / Kimi）─────
+// ─── 共存式应用（Copilot CLI）──────────────────────────────────────────────────
 
 export interface AdditiveInput {
   app: AppId;
   t: TFunction;
   providers: Provider[];
   isInConfig: (provider: Provider) => boolean;
-  /** OpenCode：当前启用的 OMO / OMO Slim */
-  currentOmoId?: string | null;
-  currentOmoSlimId?: string | null;
-  /** OpenClaw / OpenCode：默认模型属于哪家、它的模型名 */
-  defaultModel?: { providerId: string; model: string } | null;
-  /** OpenClaw / OpenCode：每家可选的模型 */
-  defaultModelOptions?: (provider: Provider) => { id: string; name?: string }[];
-  /** Hermes：model.provider 指向的那家 */
-  hermesCurrentId?: string | null;
-  isHermesManaged?: (provider: Provider) => boolean;
-  /** Pi / Oh My Pi：读不到当前配置时一律不能改 */
-  piStateUnavailable?: boolean;
-  /** Kimi：原生 default_model 别名所属的供应商。 */
-  kimiCurrentId?: string | null;
-  /** WorkBuddy 官方登录卡：已收录账号、当前登录、是否在运行 */
-  workbuddyOfficial?: WorkBuddyOfficialState;
-  /** CodeBuddy：官方登录卡绑定账号的状态（授权中心收录的账号 + CodeBuddy 现在登着的号） */
-  codebuddyAccounts?: CodebuddyAccountsState;
-  /** Qoder：settings.json 的 `model.name` 所属的卡（`auto` 时是当前登录账号的官方卡）。 */
-  qoderCurrentId?: string | null;
-  /** Qoder 官方账号卡：收录的账号、Qoder 现在登着的号 */
-  qoderAccounts?: QoderAccountsState;
   /** Copilot CLI：settings.json 的 `model`（`<卡片 id>/<模型>`）所属的自带模型卡。 */
   copilotDefaultId?: string | null;
-  /** 「已添加」里列表外另画的卡（DSH 的 DeepSeek 账号卡），计入标题数字 */
-  extraAdded?: number;
   actions: {
     add: (provider: Provider) => void;
     remove: (provider: Provider) => void;
-    disableOmo: (provider: Provider) => void;
-    setDefault: (provider: Provider, modelId?: string) => void;
-    /** WorkBuddy 官方登录卡的「添加」：把 WorkBuddy 的登录切到卡片绑定的账号 */
-    /** CodeBuddy 官方登录卡的「添加」：把 CodeBuddy 的登录换成卡片绑定的账号 */
-    switchAccount?: (provider: Provider) => void;
     /** Copilot CLI 官方卡的主按钮 */
     openTerminal?: (provider: Provider) => void;
-  };
-}
-
-export interface QoderAccountsState {
-  status: "loading" | "error" | "ready";
-  /** Qoder 现在登着的号 */
-  currentAccountId: string | null;
-  accountIds: string[];
-  /** Qoder 里登着、还没收录的号：切号会覆盖它，先收录 */
-  uncollectedLogin: string | null;
-  /** 正在添加（切号）的卡 */
-  switchingId?: string | null;
-}
-
-export interface CodebuddyAccountsState {
-  status: "loading" | "error" | "ready";
-  /** CodeBuddy 现在登着的号 */
-  currentAccountId: string | null;
-  accounts: { id: string; requiresReauth: boolean }[];
-  /** 正在添加（切号）的卡 */
-  switchingId?: string | null;
-}
-
-/**
- * CodeBuddy 官方登录卡：和模型卡一样分在「已添加 / 可添加」，但不进 models.json。
- * CodeBuddy 同时只能登录一个号，所以「已添加」最多一张：绑定的号就是 CodeBuddy 现在登着的号。
- * 「添加」把 CodeBuddy 的登录换成卡片绑定的账号（原来那张自动回到「可添加」）；
- * 已添加那张的「移除」不可用（不替 CodeBuddy 登出），说明添加另一张即可切换。
- */
-function codebuddyOfficialItem(
-  t: TFunction,
-  p: Provider,
-  state: CodebuddyAccountsState | undefined,
-  switchAccount: ((provider: Provider) => void) | undefined,
-): { added: boolean; item: ProviderSection["items"][number] } {
-  const chips: CardChip[] = [
-    {
-      key: "official",
-      label: t("providerCard.chip.official"),
-      tone: "outline",
-    },
-  ];
-  const accountId = resolveManagedAccountId(p.meta, "codebuddy_oauth");
-  const account = state?.accounts.find((item) => item.id === accountId);
-  const inUse = Boolean(
-    account &&
-      state?.status === "ready" &&
-      state.currentAccountId === account.id,
-  );
-  if (inUse) {
-    return {
-      added: true,
-      item: {
-        provider: p,
-        presentation: {
-          chips,
-          buttons: [
-            {
-              key: "remove",
-              label: t("providerCard.action.remove"),
-              onClick: () => {},
-              disabledReason: t("codebuddy.official.removeHint", {
-                defaultValue:
-                  "CodeBuddy 同时只能登录一个账号，添加另一张官方卡即可切换",
-              }),
-            },
-          ],
-        },
-      },
-    };
-  }
-  let disabledReason: string | undefined;
-  if (!accountId) {
-    disabledReason = t("codebuddy.official.unbound", {
-      defaultValue: "还没有选择账号，请编辑卡片选择一个",
-    });
-  } else if (!state || state.status === "loading") {
-    disabledReason = t("codebuddy.official.statusLoading", {
-      defaultValue: "正在读取账号…",
-    });
-  } else if (state.status === "error") {
-    disabledReason = t("authCenter.codebuddy.statusLoadFailed", {
-      defaultValue: "无法读取 CodeBuddy 账号，请重试。",
-    });
-  } else if (!account) {
-    disabledReason = t("codebuddy.official.accountDeleted", {
-      defaultValue: "账号已删除，请重新选择",
-    });
-    chips.push({
-      key: "accountDeleted",
-      label: t("codebuddy.official.accountDeletedChip", {
-        defaultValue: "账号已删除",
-      }),
-      tone: "warning",
-    });
-  } else if (account.requiresReauth) {
-    disabledReason = t("codebuddy.official.expired", {
-      defaultValue: "这个账号的登录已过期，请在授权中心重新登录后再添加",
-    });
-  } else if (state.switchingId) {
-    disabledReason = t("codebuddy.official.adding", {
-      defaultValue: "正在添加…",
-    });
-  }
-  return {
-    added: false,
-    item: {
-      provider: p,
-      presentation: {
-        chips,
-        buttons: [
-          {
-            key: "add",
-            label: t("providerCard.action.add"),
-            onClick: () => switchAccount?.(p),
-            disabledReason,
-          },
-        ],
-      },
-    },
-  };
-}
-
-/** Qoder 每家可选的模型（settings.json 里这家的 `models`），给「设为默认」的子菜单。 */
-function qoderModelOptions(p: Provider): { id: string; name?: string }[] {
-  const models = (p.settingsConfig as { models?: unknown })?.models;
-  if (!Array.isArray(models)) return [];
-  return models.flatMap((model) => {
-    const id = (model as { model?: unknown })?.model;
-    const name = (model as { displayName?: unknown })?.displayName;
-    return typeof id === "string" && id.trim()
-      ? [{ id, name: typeof name === "string" ? name : undefined }]
-      : [];
-  });
-}
-
-function setDefaultMenuItem(
-  t: TFunction,
-  p: Provider,
-  models: { id: string; name?: string }[],
-  setDefault: (provider: Provider, modelId?: string) => void,
-): CardMenuItem {
-  return {
-    key: "setDefault",
-    label: t("providerCard.action.setDefault"),
-    onSelect: () => setDefault(p, models[0]?.id),
-    submenu:
-      models.length > 1
-        ? {
-            title: t("openclaw.selectDefaultModel"),
-            options: models.map((model) => ({
-              key: model.id,
-              label: model.name?.trim() || model.id,
-              detail:
-                model.name?.trim() && model.name.trim() !== model.id
-                  ? model.id
-                  : undefined,
-              onSelect: () => setDefault(p, model.id),
-            })),
-          }
-        : undefined,
-  };
-}
-
-/**
- * Qoder 的卡：模型卡和 Kimi 一样「添加」写进当前版本的 settings.json、「移除」拿掉条目留着卡；
- * 官方账号卡和 CodeBuddy 一样每个收录的号一张，Qoder 登着的那个号在「已添加」，「添加」别的号就是切号。
- * 「设为默认」改 `model.name`（官方卡是 `auto`），收在「更多」菜单里；默认那家不能移除、不能删。
- */
-function qoderItem(
-  input: AdditiveInput,
-  p: Provider,
-): { added: boolean; item: ProviderSection["items"][number] } {
-  const { t, actions } = input;
-  const isDefault = p.id === input.qoderCurrentId;
-  const status = isDefault
-    ? { label: t("providerCard.status.default"), dot: "direct" as const }
-    : undefined;
-  const tone = isDefault ? ("direct" as const) : undefined;
-  if (p.category === "official") {
-    const chips: CardChip[] = [
-      {
-        key: "official",
-        label: t("providerCard.chip.official"),
-        tone: "outline",
-      },
-    ];
-    const state = input.qoderAccounts;
-    const accountId = resolveManagedAccountId(p.meta, "qoder_oauth");
-    const ready = state?.status === "ready";
-    const known = Boolean(accountId && state?.accountIds.includes(accountId));
-    const deleteDisabledReason = t("qoder.accountManagedByQoder");
-    if (ready && known && state.currentAccountId === accountId) {
-      return {
-        added: true,
-        item: {
-          provider: p,
-          presentation: {
-            tone,
-            status,
-            chips,
-            buttons: [
-              {
-                key: "remove",
-                label: t("providerCard.action.remove"),
-                onClick: () => {},
-                disabledReason: t("qoder.official.removeHint"),
-              },
-            ],
-            menuItems: isDefault
-              ? undefined
-              : [
-                  {
-                    key: "setDefault",
-                    label: t("providerCard.action.setDefault"),
-                    onSelect: () => actions.setDefault(p),
-                  },
-                ],
-            deleteDisabledReason,
-          },
-        },
-      };
-    }
-    const disabledReason =
-      !state || state.status === "loading"
-        ? t("qoder.official.statusLoading")
-        : state.status === "error"
-          ? t("qoder.statusFailed")
-          : !known
-            ? t("qoder.official.accountMissing")
-            : state.uncollectedLogin
-              ? t("qoder.official.collectFirst", {
-                  name: state.uncollectedLogin,
-                })
-              : state.switchingId
-                ? t("qoder.official.adding")
-                : undefined;
-    return {
-      added: false,
-      item: {
-        provider: p,
-        presentation: {
-          chips,
-          buttons: [
-            {
-              key: "add",
-              label: t("providerCard.action.add"),
-              onClick: () => actions.switchAccount?.(p),
-              disabledReason,
-            },
-          ],
-          deleteDisabledReason,
-        },
-      },
-    };
-  }
-  const live = input.isInConfig(p);
-  const buttons: CardButton[] = [];
-  const menuItems: CardMenuItem[] = [];
-  if (!live) {
-    buttons.push({
-      key: "add",
-      label: t("providerCard.action.add"),
-      onClick: () => actions.add(p),
-    });
-  } else {
-    if (!isDefault) {
-      const models = qoderModelOptions(p);
-      if (models.length > 0)
-        menuItems.push(setDefaultMenuItem(t, p, models, actions.setDefault));
-    }
-    buttons.push({
-      key: "remove",
-      label: t("providerCard.action.remove"),
-      disabledReason: isDefault
-        ? t("providerCard.reason.defaultCannotRemove")
-        : undefined,
-      onClick: () => actions.remove(p),
-    });
-  }
-  return {
-    added: live,
-    item: {
-      provider: p,
-      presentation: {
-        tone: live ? tone : undefined,
-        status: live ? status : undefined,
-        chips: [],
-        buttons,
-        menuItems: menuItems.length ? menuItems : undefined,
-        deleteDisabledReason:
-          live && isDefault
-            ? t("providerCard.reason.inUseCannotDelete")
-            : undefined,
-      },
-    },
-  };
-}
-
-/**
- * WorkBuddy 官方登录卡：和模型卡一样分进「已添加 / 可添加」，但同一时间只有一张在「已添加」——
- * 绑定的账号就是 WorkBuddy 现在登着的号。「添加」= 把 WorkBuddy 的登录切到这张卡的账号（要先退出
- * WorkBuddy），原来那张自动回到「可添加」。WorkBuddy 只能登一个号，在用的那张不能单独「移除」
- * （不登出、不改凭据），按钮禁用并说明添加另一张即可切换。官方卡从不写进 models.json。
- */
-function workbuddyOfficialCard(
-  input: AdditiveInput,
-  p: Provider,
-): { added: boolean; presentation: CardPresentation } {
-  const { t } = input;
-  const state = input.workbuddyOfficial;
-  const bound = boundWorkBuddyAccountId(p);
-  const missing =
-    !bound || (state?.accountIds != null && !state.accountIds.has(bound));
-  const current = !missing && bound === state?.currentAccountId;
-  const chips: CardChip[] = [
-    {
-      key: "official",
-      label: t("providerCard.chip.official"),
-      tone: "outline",
-    },
-  ];
-  if (missing) {
-    chips.push({
-      key: "accountMissing",
-      label: bound
-        ? t("workbuddy.official.accountDeletedChip")
-        : t("workbuddy.official.accountUnsetChip"),
-      tone: "warning",
-    });
-  }
-  if (current) {
-    return {
-      added: true,
-      presentation: {
-        chips,
-        buttons: [
-          {
-            key: "remove",
-            label: t("providerCard.action.remove"),
-            onClick: () => undefined,
-            disabledReason: t("workbuddy.official.onlyOne"),
-          },
-        ],
-      },
-    };
-  }
-  return {
-    added: false,
-    presentation: {
-      chips,
-      buttons: [
-        {
-          key: "add",
-          label: t("providerCard.action.add"),
-          onClick: () => input.actions.switchAccount?.(p),
-          disabledReason: missing
-            ? bound
-              ? t("workbuddy.official.accountDeleted")
-              : t("workbuddy.official.accountUnset")
-            : state?.running
-              ? t("workbuddy.official.quitFirst")
-              : state?.switching
-                ? t("workbuddy.official.switching")
-                : undefined,
-        },
-      ],
-    },
   };
 }
 
@@ -1177,36 +773,9 @@ export function buildAdditiveSections(input: AdditiveInput): ProviderSection[] {
   const available: ProviderSection["items"] = [];
   // Copilot CLI 的官方卡：仍是启动式（只有「打开终端」），并进「已添加」排在最前
   const official: ProviderSection["items"] = [];
-  const piBlocked =
-    appHas(app, "piFamily") && input.piStateUnavailable
-      ? t(`${app}.current.stateUnavailableHint`)
-      : undefined;
 
   for (const p of providers) {
     const chips: CardChip[] = [];
-    if (app === "codebuddy" && p.category === "official") {
-      const { added: isAdded, item } = codebuddyOfficialItem(
-        t,
-        p,
-        input.codebuddyAccounts,
-        actions.switchAccount,
-      );
-      (isAdded ? added : available).push(item);
-      continue;
-    }
-    if (app === "qoder") {
-      const { added: isAdded, item } = qoderItem(input, p);
-      (isAdded ? added : available).push(item);
-      continue;
-    }
-    if (app === "workbuddy" && isWorkBuddyOfficial(p)) {
-      const card = workbuddyOfficialCard(input, p);
-      (card.added ? added : available).push({
-        provider: p,
-        presentation: card.presentation,
-      });
-      continue;
-    }
     if (app === "copilot") {
       if (isOfficialAccount(app, p)) {
         // 官方卡用 Copilot CLI 自己的 GitHub 登录，不写任何文件：没有添加 / 移除，
@@ -1267,137 +836,17 @@ export function buildAdditiveSections(input: AdditiveInput): ProviderSection[] {
       });
       continue;
     }
-    if (app === "kimi") {
-      const official = isOfficialAccount(app, p);
-      const live = input.isInConfig(p);
-      // 官方卡可以编辑模型、可以移出 config.toml（登录留着，能再添加）；仍在 Kimi 里的
-      // 官方卡不能直接删，删号在授权中心（连登录一起删）
-      const deleteProtectedReason =
-        official && live ? t("kimi.oauth.managedHint") : undefined;
-      if (official) {
-        chips.push({
-          key: "official",
-          label: t("providerCard.chip.official"),
-          tone: "outline",
-        });
-      }
-      const current = live && p.id === input.kimiCurrentId;
-      // 「添加」只写进 config.toml（模型出现在 Kimi 的 /model 列表），「移除」从 config.toml
-      // 拿掉、卡片留着；改 default_model 的「设为默认」和 OpenCode 一样收在「更多」菜单里
-      const buttons: CardButton[] = [];
-      const menuItems: CardMenuItem[] = [];
-      if (!live) {
-        buttons.push({
-          key: "add",
-          label: t("providerCard.action.add"),
-          onClick: () => actions.add(p),
-        });
-      } else {
-        if (!current) {
-          menuItems.push({
-            key: "setDefault",
-            label: t("providerCard.action.setDefault"),
-            onSelect: () => actions.setDefault(p),
-          });
-        }
-        buttons.push({
-          key: "remove",
-          label: t("providerCard.action.remove"),
-          disabledReason: current
-            ? t("providerCard.reason.defaultCannotRemove")
-            : undefined,
-          onClick: () => actions.remove(p),
-        });
-      }
-      (live ? added : available).push({
-        provider: p,
-        presentation: {
-          tone: current ? "direct" : undefined,
-          status: current
-            ? { label: t("providerCard.status.default"), dot: "direct" }
-            : undefined,
-          chips,
-          buttons,
-          menuItems: menuItems.length ? menuItems : undefined,
-          deleteDisabledReason:
-            deleteProtectedReason ??
-            (current ? t("providerCard.reason.inUseCannotDelete") : undefined),
-        },
-      });
-      continue;
-    }
-    const isOmo = p.category === "omo";
-    const isOmoSlim = p.category === "omo-slim";
-    if (isOmo) chips.push({ key: "omo", label: "OMO", tone: "outline" });
-    if (isOmoSlim) chips.push({ key: "slim", label: "Slim", tone: "outline" });
-
-    // OMO / Slim：插件配置，同一时间只启用一个
-    if (isOmo || isOmoSlim) {
-      const enabled = isOmo
-        ? p.id === input.currentOmoId
-        : p.id === input.currentOmoSlimId;
-      if (enabled) {
-        // 分组标题已经写了「已添加」，按钮是「停用」，卡上不再重复写状态
-        added.push({
-          provider: p,
-          presentation: {
-            chips,
-            buttons: [
-              {
-                key: "disable",
-                label: t("providerCard.action.disable"),
-                onClick: () => actions.disableOmo(p),
-              },
-            ],
-          },
-        });
-      } else {
-        available.push({
-          provider: p,
-          presentation: {
-            chips,
-            buttons: [
-              {
-                key: "enable",
-                label: t("providerCard.action.enable"),
-                onClick: () => actions.add(p),
-              },
-            ],
-          },
-        });
-      }
-      continue;
-    }
-
-    const managed = app === "hermes" && (input.isHermesManaged?.(p) ?? false);
-    if (managed) {
-      chips.push({
-        key: "managed",
-        label: t("providerCard.chip.hermesManaged"),
-        tone: "outline",
-        title: t("provider.managedByHermesHint"),
-      });
-    }
-    const readOnlyReason = managed
-      ? t("provider.managedByHermesHint")
-      : undefined;
 
     if (!input.isInConfig(p)) {
       available.push({
         provider: p,
         presentation: {
           chips,
-          dim: managed,
-          editDisabledReason: readOnlyReason,
-          deleteDisabledReason: readOnlyReason ?? piBlocked,
           buttons: [
             {
               key: "add",
-              label: appHas(app, "piFamily")
-                ? t("providerCard.action.enable")
-                : t("providerCard.action.add"),
+              label: t("providerCard.action.add"),
               onClick: () => actions.add(p),
-              disabledReason: piBlocked,
             },
           ],
         },
@@ -1405,73 +854,17 @@ export function buildAdditiveSections(input: AdditiveInput): ProviderSection[] {
       continue;
     }
 
-    // 已添加：白底、不写「● 已添加」（分组标题和「移除」已经说清楚）；蓝底只给默认那一家
-    const buttons: CardButton[] = [];
-    const menuItems: CardMenuItem[] = [];
-    let status: CardPresentation["status"];
-    let isDefault = false;
-    let removeReason: string | undefined = piBlocked;
-
-    // OpenCode 的顶层 model 一直允许移走所指的那家，这里不改；OpenClaw 不能
-    if (app === "openclaw" || app === "opencode") {
-      isDefault = input.defaultModel?.providerId === p.id;
-      if (isDefault) {
-        status = { label: t("providerCard.status.default"), dot: "direct" };
-        chips.push({
-          key: "defaultModel",
-          label: t("providerCard.chip.defaultModel", {
-            model: input.defaultModel?.model ?? "",
-          }),
-          tone: "outline",
-        });
-        if (app === "openclaw") {
-          removeReason = t("providerCard.reason.defaultCannotRemove");
-        }
-      } else {
-        const models = input.defaultModelOptions?.(p) ?? [];
-        // 「设为默认」放「更多」菜单，不占卡片上的主操作位；多个模型时展开子菜单选。
-        // OpenCode 内置供应商可以不列模型（运行时才有），给不出选项就不显示
-        if (app === "openclaw" || models.length > 0) {
-          menuItems.push(setDefaultMenuItem(t, p, models, actions.setDefault));
-        }
-      }
-    }
-
-    // Hermes 跟 OpenClaw / OpenCode 一样是累加式：model.provider 只是默认那家，
-    // 「设为默认」收在「更多」菜单里，主操作位只留「移除」
-    if (app === "hermes") {
-      if (p.id === input.hermesCurrentId) {
-        isDefault = true;
-        status = { label: t("providerCard.status.default"), dot: "direct" };
-        removeReason = t("providerCard.reason.defaultCannotRemove");
-      } else {
-        menuItems.push({
-          key: "setDefault",
-          label: t("providerCard.action.setDefault"),
-          onSelect: () => actions.setDefault(p),
-          disabledReason: readOnlyReason,
-        });
-      }
-    }
-
-    buttons.push({
-      key: "remove",
-      label: t("providerCard.action.remove"),
-      onClick: () => actions.remove(p),
-      disabledReason: removeReason ?? readOnlyReason,
-    });
-
     added.push({
       provider: p,
       presentation: {
-        tone: isDefault ? "direct" : undefined,
-        status,
         chips,
-        dim: managed,
-        editDisabledReason: readOnlyReason,
-        deleteDisabledReason: readOnlyReason ?? piBlocked,
-        buttons,
-        menuItems: menuItems.length ? menuItems : undefined,
+        buttons: [
+          {
+            key: "remove",
+            label: t("providerCard.action.remove"),
+            onClick: () => actions.remove(p),
+          },
+        ],
       },
     });
   }
@@ -1480,19 +873,14 @@ export function buildAdditiveSections(input: AdditiveInput): ProviderSection[] {
     {
       key: "added",
       title: t("providerCard.section.added", {
-        count: official.length + added.length + (input.extraAdded ?? 0),
+        count: official.length + added.length,
       }),
       help: {
         title: t("providerCard.section.addedHelpTitle"),
-        // DSH 的供应商一起写进 Web 和 Desktop 两份配置，在这里说明
-        body:
-          app === "dsh"
-            ? t("dsh.sharedProviders")
-            : t("providerCard.section.addedHelp", {
-                app: t(`apps.${app}`),
-              }),
+        body: t("providerCard.section.addedHelp", {
+          app: t(`apps.${app}`),
+        }),
       },
-      note: app === "dsh" ? t("dsh.sharedProvidersNote") : undefined,
       emptyText: t("providerCard.section.addedEmpty"),
       items: [...official, ...added],
     },

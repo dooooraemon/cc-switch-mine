@@ -14,7 +14,6 @@ import {
   type DirectoryAppId,
   sanitizeDir,
 } from "@/config/directoryApps";
-import { qoderEdition } from "@/config/qoder";
 import { CodexAuthSettings } from "@/components/settings/CodexAuthSettings";
 import { CopilotVscodeSettings } from "@/components/settings/CopilotVscodeSettings";
 import { APP_DISPLAY_NAME, AppGlyph } from "@/components/shell/AppGlyph";
@@ -52,23 +51,15 @@ export function AppConfigSection({
   onResetDirectory,
   onSaveDirectories,
 }: AppConfigSectionProps) {
-  const { t, i18n } = useTranslation();
-
-  const fieldForApp = (app: DirectoryAppId) =>
-    directoryFieldForApp(app, settings, i18n?.language);
+  const { t } = useTranslation();
 
   const isDirty = (app: DirectoryAppId) => {
-    const field = fieldForApp(app);
+    const field = directoryFieldForApp(app);
     return sanitizeDir(settings[field]) !== sanitizeDir(savedSettings?.[field]);
   };
 
-  const placeholderForApp = (app: DirectoryAppId) => {
-    const text = t(DIRECTORY_APP[app].placeholderKey);
-    if (app === "qoder" && qoderEdition(settings, i18n?.language) === "cn") {
-      return text.replace(/\.qoder\b/, ".qoder-cn");
-    }
-    return text;
-  };
+  const placeholderForApp = (app: DirectoryAppId) =>
+    t(DIRECTORY_APP[app].placeholderKey);
 
   const directoryRow = (app: DirectoryAppId) => (
     <SettingsRow
@@ -80,7 +71,7 @@ export function AppConfigSection({
     >
       <DirectoryInput
         label=""
-        value={settings[fieldForApp(app)]}
+        value={settings[directoryFieldForApp(app)]}
         resolvedValue={resolvedDirs[app]}
         placeholder={placeholderForApp(app)}
         onChange={(value) => onDirectoryChange(app, value)}

@@ -2,14 +2,8 @@ import { useEffect, useMemo, useRef, type ReactNode } from "react";
 import { useTranslation } from "react-i18next";
 import { CopilotAuthSection } from "@/components/providers/forms/CopilotAuthSection";
 import { CodexOAuthSection } from "@/components/providers/forms/CodexOAuthSection";
-import { XaiOAuthSection } from "@/components/providers/forms/XaiOAuthSection";
 import { AgyOAuthSection } from "@/components/providers/forms/AgyOAuthSection";
 import { ClaudeOfficialSection } from "@/components/providers/forms/ClaudeOfficialSection";
-import { CodebuddyAccountSection } from "@/components/providers/forms/CodebuddyAccountSection";
-import { KimiAccountLogin } from "@/components/providers/KimiAccountLogin";
-import { DshAccountLogin } from "@/components/providers/DshAccount";
-import { WorkBuddyAccountSection } from "@/components/settings/auth/WorkBuddyAccountSection";
-import { QoderAuthSection } from "@/components/providers/QoderAuthSection";
 import { canSwitchAgyAccount } from "@/lib/authBinding";
 import { useAuthOpenBrowser, writeAuthOpenBrowser } from "@/lib/authLoginLink";
 import type { AuthCenterTarget } from "@/lib/api";
@@ -99,40 +93,10 @@ const AUTH_CARDS: readonly AuthCard[] = [
     ),
   },
   {
-    target: "xai_oauth",
-    apps: ["grokbuild", "claude", "claude-desktop", "codex"],
-    render: (helpSide) => <XaiOAuthSection mode="manage" helpSide={helpSide} />,
-  },
-  {
-    target: "kimi_oauth",
-    apps: ["kimi"],
-    render: (helpSide) => <KimiAccountLogin helpSide={helpSide} />,
-  },
-  {
-    target: "dsh_account",
-    apps: ["dsh"],
-    render: (helpSide) => <DshAccountLogin helpSide={helpSide} />,
-  },
-  {
     target: "agy_oauth",
     apps: ["agy"],
     render: (helpSide) => <AgyOAuthSection helpSide={helpSide} />,
     available: canSwitchAgyAccount,
-  },
-  {
-    target: "workbuddy_account",
-    apps: ["workbuddy"],
-    render: (helpSide) => <WorkBuddyAccountSection helpSide={helpSide} />,
-  },
-  {
-    target: "codebuddy_oauth",
-    apps: ["codebuddy"],
-    render: (helpSide) => <CodebuddyAccountSection helpSide={helpSide} />,
-  },
-  {
-    target: "qoder_oauth",
-    apps: ["qoder"],
-    render: () => <QoderAuthSection />,
   },
 ];
 
@@ -168,9 +132,8 @@ function useOrderedAuthCards(
 }
 
 /**
- * 授权中心：Claude 官方账号、GitHub Copilot、ChatGPT、xAI、Kimi Code、DeepSeek Harness、WorkBuddy、CodeBuddy、Qoder，一组一张卡片；
- * macOS、Windows 上另有 Antigravity 一组（切 agy 的官方登录：macOS 钥匙串、Windows 凭据管理器）。
- * WorkBuddy 收录桌面端登录的快照再切换（macOS 已确认路径，Windows / Linux 按推断路径）。
+ * 授权中心：Claude 官方账号、GitHub Copilot、ChatGPT，一组一张卡片；
+ * macOS、Windows、Linux 上另有 Antigravity 一组（切 agy 的官方登录）。
  * 卡片的顺序和显示跟侧栏的应用设置走（见 `useOrderedAuthCards`）。
  * 侧栏的「授权中心」页和供应商表单里「管理账号」打开的全屏页共用。
  */

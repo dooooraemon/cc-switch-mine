@@ -1,8 +1,8 @@
 /**
  * 统一供应商（Universal Provider）预设配置
  *
- * 统一供应商是跨应用共享的配置，修改后会自动同步到 Claude、Codex、Gemini 三个应用。
- * 适用于 NewAPI 等支持多种协议的 API 网关。
+ * 统一供应商是跨应用共享的配置，修改后会自动同步到 Claude、Codex 两个应用。
+ * 适用于支持多种协议的自定义 API 网关。
  */
 
 import type {
@@ -37,9 +37,9 @@ export interface UniversalProviderPreset {
 }
 
 /**
- * NewAPI 默认模型配置
+ * 默认模型配置
  */
-const NEWAPI_DEFAULT_MODELS: UniversalProviderModels = {
+const DEFAULT_UNIVERSAL_MODELS: UniversalProviderModels = {
   claude: {
     model: "claude-sonnet-5",
     haikuModel: "claude-haiku-4-5-20251001",
@@ -50,9 +50,6 @@ const NEWAPI_DEFAULT_MODELS: UniversalProviderModels = {
     model: "gpt-5.6-sol",
     reasoningEffort: "high",
   },
-  gemini: {
-    model: "gemini-3.6-flash",
-  },
 };
 
 /**
@@ -60,29 +57,13 @@ const NEWAPI_DEFAULT_MODELS: UniversalProviderModels = {
  */
 export const universalProviderPresets: UniversalProviderPreset[] = [
   {
-    name: "NewAPI",
-    providerType: "newapi",
-    defaultApps: {
-      claude: true,
-      codex: true,
-      gemini: true,
-    },
-    defaultModels: NEWAPI_DEFAULT_MODELS,
-    websiteUrl: "https://www.newapi.pro",
-    icon: "newapi",
-    iconColor: "#00A67E",
-    description:
-      "NewAPI 是一个可自部署的 API 网关，支持 Anthropic、OpenAI、Gemini 等多种协议",
-  },
-  {
     name: "自定义网关",
     providerType: "custom_gateway",
     defaultApps: {
       claude: true,
       codex: true,
-      gemini: true,
     },
-    defaultModels: NEWAPI_DEFAULT_MODELS,
+    defaultModels: DEFAULT_UNIVERSAL_MODELS,
     icon: "openai",
     iconColor: "#6366F1",
     description: "自定义配置的 API 网关",

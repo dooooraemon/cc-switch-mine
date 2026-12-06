@@ -6,26 +6,12 @@ import type { SessionMeta, SessionTextRange } from "@/types";
 
 export const UNKNOWN_PROJECT_DIR_KEY = "__unknown_project_dir__";
 
-/** 会话来源：18 个应用（Claude Desktop 没有自己的会话记录，用 Claude Code 的）。 */
+/** 会话来源：4 个应用（Claude Desktop 没有自己的会话记录，用 Claude Code 的）。 */
 export const SESSION_APP_IDS = [
   "claude",
   "codex",
-  "opencode",
-  "hermes",
-  "gemini",
-  "pi",
-  "omp",
-  "grokbuild",
-  "openclaw",
-  "mcode",
-  "kimi",
-  "codebuddy",
-  "dsh",
   "agy",
   "copilot",
-  "workbuddy",
-  "zcode",
-  "qoder",
 ] as const satisfies readonly AppId[];
 
 export type SessionAppId = (typeof SESSION_APP_IDS)[number];
@@ -37,21 +23,6 @@ export const isSessionAppId = (value: string): value is SessionAppId =>
 export const SESSION_SOURCE_PATHS: Record<SessionAppId, string[]> = {
   claude: ["~/.claude/projects"],
   codex: ["~/.codex/sessions", "~/.codex/archived_sessions"],
-  gemini: ["~/.gemini/tmp/<project>/chats"],
-  grokbuild: ["~/.grok/sessions", "~/.grok/archived_sessions"],
-  opencode: ["~/.local/share/opencode"],
-  openclaw: ["~/.openclaw/agents/<agent>/sessions"],
-  hermes: ["~/.hermes/state.db", "~/.hermes/sessions"],
-  pi: ["~/.pi/agent/sessions"],
-  omp: ["~/.omp/agent/sessions"],
-  mcode: ["~/.minimax"],
-  kimi: ["~/.kimi-code/sessions"],
-  codebuddy: ["~/.codebuddy/projects"],
-  dsh: ["~/.dsh/sessions/<project>/<session>/session.v*.jsonl[.zstd]"],
-  workbuddy: ["~/.workbuddy/projects"],
-  zcode: ["~/.zcode/cli/db/db.sqlite"],
-  // 国际版和国内版的会话都列出来
-  qoder: ["~/.qoder/projects", "~/.qoder-cn/projects"],
   agy: [
     "~/.gemini/antigravity-cli/brain/<conversation>/.system_generated/logs",
     "~/.gemini/antigravity/brain/<conversation>/.system_generated/logs",
@@ -64,13 +35,7 @@ export const SESSION_SOURCE_PATHS: Record<SessionAppId, string[]> = {
 
 /** 这些应用的会话只能在原软件里删（后端也会拒绝）：只删文件会让它们自己的索引失效。 */
 const NATIVE_DELETE_HINT_KEYS: Record<string, string> = {
-  mcode: "sessionManager.mcodeDeleteHint",
-  dsh: "dsh.deleteSessionHint",
   copilot: "sessionManager.copilotDeleteHint",
-  workbuddy: "workbuddy.deleteSessionHint",
-  codebuddy: "sessionManager.codebuddyDeleteHint",
-  zcode: "sessionManager.zcodeDeleteHint",
-  qoder: "qoder.deleteSessionHint",
 };
 
 /** Antigravity 只有 CLI 的会话（`antigravity-cli/brain`）能在这里删（后端连索引一起清）；
@@ -118,9 +83,9 @@ export const getSessionTime = (session: SessionMeta) =>
 export const sortSessionsByTime = (sessions: SessionMeta[]) =>
   [...sessions].sort((a, b) => getSessionTime(b) - getSessionTime(a));
 
-/** Codex / Grok Build 把归档的会话放在 archived_sessions 目录下。 */
+/** Codex 把归档的会话放在 archived_sessions 目录下。 */
 export const isArchivedSession = (session: SessionMeta) =>
-  (session.providerId === "codex" || session.providerId === "grokbuild") &&
+  session.providerId === "codex" &&
   /[\\/]archived_sessions[\\/]/.test(session.sourcePath ?? "");
 
 export const getBaseName = (value?: string | null) => {

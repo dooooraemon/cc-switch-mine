@@ -9,7 +9,6 @@
 //!
 
 mod codex_link;
-mod grok_link;
 mod icon_fetch;
 mod mcp;
 mod parser;

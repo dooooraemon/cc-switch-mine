@@ -19,7 +19,6 @@ import {
 } from "@/lib/api/copilot";
 import {
   fetchModelsForConfig,
-  fetchXaiOauthModels,
   showFetchModelsError,
   type FetchedModel,
 } from "@/lib/api/model-fetch";
@@ -30,7 +29,6 @@ vi.mock("@/lib/api/copilot", () => ({
 }));
 vi.mock("@/lib/api/model-fetch", () => ({
   fetchModelsForConfig: vi.fn(),
-  fetchXaiOauthModels: vi.fn(),
   modelFetchRequestHeaders: vi.fn(),
   showFetchModelsError: vi.fn(),
 }));
@@ -39,9 +37,6 @@ vi.mock("sonner", () => ({
 }));
 vi.mock("@/components/providers/forms/CopilotAuthSection", () => ({
   CopilotAuthSection: () => null,
-}));
-vi.mock("@/components/providers/forms/XaiOAuthSection", () => ({
-  XaiOAuthSection: () => null,
 }));
 vi.mock("@/components/providers/forms/shared", async (importOriginal) => {
   const actual =
@@ -59,7 +54,7 @@ vi.mock("@/components/providers/forms/shared", async (importOriginal) => {
 });
 
 type Props = ComponentProps<typeof CodexFormFields>;
-type ProviderKind = "copilot" | "xai" | "config";
+type ProviderKind = "copilot" | "config";
 
 function modelOptions(
   models: CopilotModel[],
@@ -99,9 +94,6 @@ function makeProps(kind: ProviderKind): Props {
     isCopilotPreset: kind === "copilot",
     isCopilotAuthenticated: true,
     selectedGitHubAccountId: "github-account",
-    isXaiOauthPreset: kind === "xai",
-    isXaiOauthAuthenticated: true,
-    selectedXaiAccountId: "xai-account",
     codexApiKey: "test-key",
     onApiKeyChange: vi.fn(),
     category: "third_party",
@@ -152,9 +144,7 @@ function Harness(props: Props) {
 const fetchMockFor = (kind: ProviderKind) =>
   kind === "copilot"
     ? vi.mocked(copilotGetModelsForAccount)
-    : kind === "xai"
-      ? vi.mocked(fetchXaiOauthModels)
-      : vi.mocked(fetchModelsForConfig);
+    : vi.mocked(fetchModelsForConfig);
 
 // 拉到列表后按钮改叫「选择模型」并自动打开选择弹窗（弹窗外的元素被设为 aria-hidden）。
 const fetchButton = () =>
@@ -162,7 +152,7 @@ const fetchButton = () =>
     name: /^providerForm\.(fetchModels|modelPicker\.title)$/,
     hidden: true,
   })[0];
-const providerKinds: ProviderKind[] = ["copilot", "xai", "config"];
+const providerKinds: ProviderKind[] = ["copilot", "config"];
 
 describe("Codex model-fetch lifecycle", () => {
   beforeEach(() => {
@@ -245,8 +235,6 @@ describe("Codex model-fetch lifecycle", () => {
         vi.mocked(copilotGetModelsForAccount).mockReturnValue(
           copilotPending.promise,
         );
-      } else if (kind === "xai") {
-        vi.mocked(fetchXaiOauthModels).mockReturnValue(otherPromise);
       } else {
         vi.mocked(fetchModelsForConfig).mockReturnValue(otherPromise);
       }
@@ -260,8 +248,6 @@ describe("Codex model-fetch lifecycle", () => {
         expect(copilotGetModelsForAccount).toHaveBeenCalledWith(
           "github-account",
         );
-      } else if (kind === "xai") {
-        expect(fetchXaiOauthModels).toHaveBeenCalledWith("xai-account");
       } else {
         expect(fetchModelsForConfig).toHaveBeenCalledWith(
           props.codexBaseUrl,
@@ -301,8 +287,7 @@ describe("Codex model-fetch lifecycle", () => {
   it.each(providerKinds.filter((kind) => kind !== "copilot"))(
     "keeps the empty-list notification for %s",
     async (kind) => {
-      if (kind === "xai") vi.mocked(fetchXaiOauthModels).mockResolvedValue([]);
-      else vi.mocked(fetchModelsForConfig).mockResolvedValue([]);
+      vi.mocked(fetchModelsForConfig).mockResolvedValue([]);
       render(<Harness {...makeProps(kind)} />);
       fireEvent.click(fetchButton());
 
@@ -408,9 +393,7 @@ describe("Codex model-fetch lifecycle", () => {
       expect(console.warn).toHaveBeenCalledWith(
         kind === "copilot"
           ? "[Copilot] Failed to fetch models:"
-          : kind === "xai"
-            ? "[XaiOAuth] Failed to fetch models:"
-            : "[ModelFetch] Failed:",
+          : "[ModelFetch] Failed:",
         error,
       );
     },
@@ -428,8 +411,6 @@ describe("Codex model-fetch lifecycle", () => {
         vi.mocked(copilotGetModelsForAccount).mockReturnValue(
           copilotPending.promise,
         );
-      } else if (kind === "xai") {
-        vi.mocked(fetchXaiOauthModels).mockReturnValue(otherPromise);
       } else {
         vi.mocked(fetchModelsForConfig).mockReturnValue(otherPromise);
       }
@@ -440,7 +421,6 @@ describe("Codex model-fetch lifecycle", () => {
         <Harness
           {...props}
           selectedGitHubAccountId="another-github-account"
-          selectedXaiAccountId="another-xai-account"
           codexBaseUrl="https://other.example/v1"
         />,
       );
@@ -674,7 +654,6 @@ describe("Codex model-fetch lifecycle", () => {
       <Harness
         {...makeProps(kind)}
         isCopilotAuthenticated={false}
-        isXaiOauthAuthenticated={false}
         codexApiKey=""
         codexBaseUrl=""
       />,

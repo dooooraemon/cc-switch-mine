@@ -3,13 +3,11 @@ import { act, renderHook } from "@testing-library/react";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { useAddProviderMutation } from "@/lib/query/mutations";
-import { GROKBUILD_OFFICIAL_PROVIDER_ID } from "@/utils/providerCapabilities";
 import type { Provider } from "@/types";
 
 const apiMocks = vi.hoisted(() => ({
   add: vi.fn(),
   ensureClaudeDesktopOfficialProvider: vi.fn(),
-  ensureGrokBuildOfficialProvider: vi.fn(),
   getAll: vi.fn(),
   updateTrayMenu: vi.fn(),
 }));
@@ -30,8 +28,6 @@ vi.mock("@/lib/api", () => ({
     add: (...args: unknown[]) => apiMocks.add(...args),
     ensureClaudeDesktopOfficialProvider: (...args: unknown[]) =>
       apiMocks.ensureClaudeDesktopOfficialProvider(...args),
-    ensureGrokBuildOfficialProvider: (...args: unknown[]) =>
-      apiMocks.ensureGrokBuildOfficialProvider(...args),
     getAll: (...args: unknown[]) => apiMocks.getAll(...args),
     updateTrayMenu: (...args: unknown[]) => apiMocks.updateTrayMenu(...args),
   },
@@ -67,7 +63,6 @@ beforeEach(() => {
   apiMocks.ensureClaudeDesktopOfficialProvider
     .mockReset()
     .mockResolvedValue(true);
-  apiMocks.ensureGrokBuildOfficialProvider.mockReset().mockResolvedValue(true);
   apiMocks.getAll.mockReset().mockResolvedValue({});
   apiMocks.updateTrayMenu.mockReset().mockResolvedValue(true);
   uuidMocks.generateUUID.mockReset().mockReturnValue("generated-uuid");
@@ -209,39 +204,6 @@ describe("useAddProviderMutation", () => {
     expect(toastMocks.info).toHaveBeenCalledTimes(1);
   });
 
-  it("reports the existing Grok Build official provider instead of a false 'added'", async () => {
-    apiMocks.ensureGrokBuildOfficialProvider.mockResolvedValueOnce(false);
-    const seedProvider: Provider = {
-      id: GROKBUILD_OFFICIAL_PROVIDER_ID,
-      name: "Grok Build Official",
-      settingsConfig: {},
-      category: "official",
-    };
-    apiMocks.getAll.mockResolvedValueOnce({
-      [GROKBUILD_OFFICIAL_PROVIDER_ID]: seedProvider,
-    });
-    const { wrapper } = createWrapper();
-    const { result } = renderHook(() => useAddProviderMutation("grokbuild"), {
-      wrapper,
-    });
-
-    const added = await act(async () =>
-      result.current.mutateAsync({
-        name: "Grok Build Official",
-        settingsConfig: {},
-        category: "official",
-        ensureGrokBuildOfficialSeed: true,
-      }),
-    );
-
-    expect(apiMocks.ensureGrokBuildOfficialProvider).toHaveBeenCalledTimes(1);
-    expect(apiMocks.add).not.toHaveBeenCalled();
-    expect(added.provider).toEqual(seedProvider);
-    expect(added.alreadyExisted).toBe(true);
-    expect(toastMocks.success).not.toHaveBeenCalled();
-    expect(toastMocks.info).toHaveBeenCalledTimes(1);
-  });
-
   it("adds a managed Codex account as a separate official card", async () => {
     const { wrapper } = createWrapper();
     const { result } = renderHook(() => useAddProviderMutation("codex"), {
@@ -347,54 +309,54 @@ describe("useAddProviderMutation", () => {
     expect(second.provider.id).toBe("unbound-official-2");
   });
 
-  it("adds a Pi provider without a separate default-model command", async () => {
+  it("adds a Copilot BYOK provider using providerKey as its id", async () => {
     const { wrapper } = createWrapper();
-    const { result } = renderHook(() => useAddProviderMutation("pi"), {
+    const { result } = renderHook(() => useAddProviderMutation("copilot"), {
       wrapper,
     });
 
     const added = await act(async () =>
       result.current.mutateAsync({
-        name: "Pi Provider",
-        providerKey: "pi-provider",
+        name: "Copilot BYOK",
+        providerKey: "custom-byok",
         settingsConfig: {
-          api: "openai-responses",
           baseUrl: "https://example.com/v1",
           apiKey: "secret",
-          models: [{ id: "model-a" }],
         },
       }),
     );
 
     expect(apiMocks.add).toHaveBeenCalledWith(
-      expect.objectContaining({ id: "pi-provider" }),
-      "pi",
+      expect.objectContaining({ id: "custom-byok" }),
+      "copilot",
       undefined,
       undefined,
     );
-    expect(added.provider.id).toBe("pi-provider");
+    expect(added.provider.id).toBe("custom-byok");
   });
 
-  it("reports a Pi provider add failure", async () => {
+  it("reports a Copilot BYOK provider add failure", async () => {
     apiMocks.add.mockRejectedValueOnce(new Error("provider add failed"));
     const { wrapper } = createWrapper();
-    const { result } = renderHook(() => useAddProviderMutation("pi"), {
+    const { result } = renderHook(() => useAddProviderMutation("copilot"), {
       wrapper,
     });
 
     await act(async () => {
       await expect(
         result.current.mutateAsync({
-          name: "Pi Provider",
-          providerKey: "pi-provider",
-          settingsConfig: { models: [{ id: "model-a" }] },
+          name: "Copilot BYOK",
+          providerKey: "custom-byok",
+          settingsConfig: {
+            baseUrl: "https://example.com/v1",
+          },
         }),
       ).rejects.toThrow("provider add failed");
     });
 
     expect(apiMocks.add).toHaveBeenCalledWith(
-      expect.objectContaining({ id: "pi-provider" }),
-      "pi",
+      expect.objectContaining({ id: "custom-byok" }),
+      "copilot",
       undefined,
       undefined,
     );

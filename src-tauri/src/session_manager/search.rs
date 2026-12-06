@@ -1130,12 +1130,11 @@ fn run_sync(on_status: &dyn Fn(IndexStatus)) {
     }
 
     let mut changed = 0;
-    let mut revisions = super::search_revision::SqliteRevisions::default();
     for (provider_id, source_path) in &sources {
         if !enabled() {
             break;
         }
-        if index_source(provider_id, source_path, &mut revisions) {
+        if index_source(provider_id, source_path) {
             changed += 1;
         }
         status.processed += 1;
@@ -1163,21 +1162,11 @@ fn should_compact(initially_empty: bool, changed: usize) -> bool {
 }
 
 /// 指纹没变就跳过；变了（或从没收录过）就重新解析并替换。返回是否重建过
-fn index_source(
-    provider_id: &str,
-    source_path: &str,
-    revisions: &mut super::search_revision::SqliteRevisions,
-) -> bool {
+fn index_source(provider_id: &str, source_path: &str) -> bool {
     let Ok(source) = content::validate_source(provider_id, source_path) else {
         return false;
     };
-    let fingerprint = match &source.location {
-        content::SourceLocation::Sqlite { .. } => revisions.fingerprint(&source),
-        _ => cache::source_fingerprint(&source)
-            .map(StoredFingerprint::from)
-            .map_err(|e| e.to_string()),
-    };
-    let Ok(fingerprint) = fingerprint else {
+    let Ok(fingerprint) = cache::source_fingerprint(&source).map(StoredFingerprint::from) else {
         return false;
     };
     let stored = with_index(|index| index.stored_fingerprint(provider_id, source_path))
@@ -1253,100 +1242,6 @@ mod tests {
                 .replace_source("codex", "/a.jsonl", fingerprint, rows)
                 .map_err(|e| e.to_string())
         })
-    }
-
-    #[test]
-    fn sqlite_sync_only_rebuilds_the_changed_session() {
-        if crate::config::sqlite_unsupported_in_temp_dir() {
-            return;
-        }
-        for (provider, table) in [
-            ("opencode", "part"),
-            ("hermes", "messages"),
-            ("mcode", "local_runtime_messages"),
-        ] {
-            let dir = tempfile::tempdir().unwrap();
-            let db = dir.path().join("sessions.db");
-            let conn = Connection::open(&db).unwrap();
-            conn.execute_batch(&format!(
-                "PRAGMA journal_mode=WAL;
-                 CREATE TABLE {table}(session_id TEXT, content TEXT, timestamp INTEGER);"
-            ))
-            .unwrap();
-            for i in 0..50 {
-                conn.execute(
-                    &format!("INSERT INTO {table} VALUES (?1, 'original', NULL)"),
-                    [i.to_string()],
-                )
-                .unwrap();
-            }
-            let mut index = SessionIndex::open_in_memory().unwrap();
-            for (pass, expected) in [50, 0, 1, 0].into_iter().enumerate() {
-                if pass == 2 {
-                    // The source DB/WAL fingerprint changes for all 50 sessions,
-                    // but only one session changed; no activity timestamp changes.
-                    conn.execute(
-                        &format!("UPDATE {table} SET content='edited' WHERE session_id='7'"),
-                        [],
-                    )
-                    .unwrap();
-                }
-                let mut revisions = super::super::search_revision::SqliteRevisions::default();
-                let mut loads = 0;
-                let mut changed = 0;
-                for i in 0..50 {
-                    let id = i.to_string();
-                    let source = content::ValidatedSource {
-                        provider_id: provider.into(),
-                        raw: id.clone(),
-                        location: content::SourceLocation::Sqlite {
-                            db: db.clone(),
-                            session_id: id.clone(),
-                        },
-                    };
-                    let fingerprint = revisions.fingerprint(&source).unwrap();
-                    let stored = index.stored_fingerprint(provider, &id).unwrap();
-                    changed += usize::from(index_changed_source(
-                        stored,
-                        fingerprint,
-                        || {
-                            loads += 1;
-                            let body: String = conn
-                                .query_row(
-                                    &format!("SELECT content FROM {table} WHERE session_id=?1"),
-                                    [&id],
-                                    |row| row.get(0),
-                                )
-                                .unwrap();
-                            Ok(vec![SessionMessage::from_blocks(
-                                "user",
-                                None,
-                                vec![SessionBlock::text(body)],
-                            )])
-                        },
-                        |rows| {
-                            index
-                                .replace_source(provider, &id, fingerprint, rows)
-                                .map_err(|e| e.to_string())
-                        },
-                    ));
-                }
-                assert_eq!(
-                    (loads, changed),
-                    (expected, expected),
-                    "{provider} pass {pass}"
-                );
-                assert_eq!(
-                    revisions.opened_databases(),
-                    usize::from(pass == 0 || pass == 2),
-                    "unchanged databases must not be opened or rehashed"
-                );
-                assert_eq!(should_compact(pass == 0, changed), pass == 0);
-            }
-            assert_eq!(index.search("edited", None, 10).unwrap().len(), 1);
-        }
-        assert!(!should_compact(false, 50));
-        assert!(!should_compact(true, 49));
     }
 
     fn retain_scanned_claude(index: &mut SessionIndex, root: &Path) -> (usize, bool) {
@@ -1885,7 +1780,7 @@ mod tests {
             assert_eq!(hits.len(), 1, "query {query}");
             assert_eq!(hits[0].provider_id, "codex", "query {query}");
         }
-        let nobody: HashSet<String> = ["gemini".to_string()].into_iter().collect();
+        let nobody: HashSet<String> = ["copilot".to_string()].into_iter().collect();
         assert!(index
             .search("needle", Some(&nobody), 10)
             .unwrap()

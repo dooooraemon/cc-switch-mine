@@ -9,9 +9,6 @@ import {
 const MAX_ITEMS = 4;
 const MAX_LENGTH: Record<WhatsNewLanguage, number> = {
   zh: 40,
-  "zh-TW": 40,
-  ja: 50,
-  en: 100,
 };
 
 const files = import.meta.glob<unknown>("../../src/whats-new/*.json", {
@@ -79,15 +76,12 @@ describe("what's new entries", () => {
     expect(
       problemsOf("x/4.0.2.json", {
         version: "4.0.3",
-        items: [{ type: "news", zh: "", en: "x".repeat(101) }],
+        items: [{ type: "news", zh: "" }],
       }),
     ).toEqual([
       '4.0.2.json: "version" must match the file name',
       "4.0.2.json items[0]: unknown type news",
       "4.0.2.json items[0]: missing zh",
-      "4.0.2.json items[0]: missing zh-TW",
-      "4.0.2.json items[0]: en is longer than 100 characters",
-      "4.0.2.json items[0]: missing ja",
     ]);
   });
 

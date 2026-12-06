@@ -27,7 +27,6 @@ import {
 import { BasicFormFields } from "./BasicFormFields";
 import { CodexOAuthSection } from "./CodexOAuthSection";
 import { CopilotAuthSection } from "./CopilotAuthSection";
-import { XaiOAuthSection } from "./XaiOAuthSection";
 import { ApiKeySection } from "./shared/ApiKeySection";
 import { EndpointField } from "./shared/EndpointField";
 import { FullUrlToggle } from "./shared/FullUrlToggle";
@@ -41,7 +40,6 @@ import type {
   ProviderCategory,
   ProviderMeta,
 } from "@/types";
-import type { OpenClawSuggestedDefaults } from "@/config/openclawProviderPresets";
 import {
   CLAUDE_DESKTOP_ROLE_ROUTE_IDS,
   claudeDesktopProviderPresets,
@@ -52,7 +50,6 @@ import {
   fetchCodexOauthModels,
   claudeModelFetchApiFormat,
   fetchModelsForConfig,
-  fetchXaiOauthModels,
   showFetchModelsError,
   type FetchedModel,
 } from "@/lib/api/model-fetch";
@@ -67,7 +64,7 @@ import {
 } from "@/lib/api/providers";
 import { resolveManagedAccountId } from "@/lib/authBinding";
 import type { ManagedAuthProvider } from "@/lib/api";
-import { useCopilotAuth, useCodexOauth, useXaiOauth } from "./hooks";
+import { useCopilotAuth, useCodexOauth } from "./hooks";
 import { isOAuthProviderType } from "@/config/constants";
 import {
   ClaudeReasoningEffortField,
@@ -82,7 +79,6 @@ export type ClaudeDesktopProviderFormValues = ProviderFormData & {
   partnerPromotionKey?: string;
   meta?: ProviderMeta;
   providerKey?: string;
-  suggestedDefaults?: OpenClawSuggestedDefaults;
 };
 
 type ApiKeyField = "ANTHROPIC_AUTH_TOKEN" | "ANTHROPIC_API_KEY";
@@ -296,9 +292,6 @@ export function ClaudeDesktopProviderForm({
   const [selectedCodexAccountId, setSelectedCodexAccountId] = useState<
     string | null
   >(() => resolveManagedAccountId(initialData?.meta, "codex_oauth"));
-  const [selectedXaiAccountId, setSelectedXaiAccountId] = useState<
-    string | null
-  >(() => resolveManagedAccountId(initialData?.meta, "xai_oauth"));
   const [codexFastMode, setCodexFastMode] = useState<boolean>(
     () => initialData?.meta?.codexFastMode ?? false,
   );
@@ -401,11 +394,10 @@ export function ClaudeDesktopProviderForm({
   );
   const activeProviderType =
     activePreset?.providerType ?? initialData?.meta?.providerType;
-  // Codex/xAI OAuth ignore editable URLs and use fixed backend endpoints.
+  // Codex OAuth ignores editable URLs and uses fixed backend endpoints.
   const usesAutomaticCopilotFormat =
     activeProviderType === "github_copilot" ||
     (activeProviderType !== "codex_oauth" &&
-      activeProviderType !== "xai_oauth" &&
       baseUrl.includes("githubcopilot.com"));
   // Copilot 卡的模型下拉统一把虚拟模型作为普通选项带上（上游目录不含它）；
   // 某一档或全部档选它都按该请求的有效模型走 /auto，其余档照常走具体模型。
@@ -419,10 +411,6 @@ export function ClaudeDesktopProviderForm({
     defaultAccountId: codexOauthDefaultAccountId,
     accounts: codexOauthAccounts,
   } = useCodexOauth();
-  const {
-    isAuthenticated: isXaiOauthAuthenticated,
-    accounts: xaiOauthAccounts,
-  } = useXaiOauth();
   const isOfficial =
     initialData?.category === "official" ||
     activePreset?.category === "official";
@@ -620,7 +608,6 @@ export function ClaudeDesktopProviderForm({
     activeProviderType,
     selectedGitHubAccountId,
     selectedCodexAccountId,
-    selectedXaiAccountId,
   ]);
 
   const handleFetchManagedModels = async () => {
@@ -654,16 +641,6 @@ export function ClaudeDesktopProviderForm({
         return;
       }
       request = fetchCodexOauthModels(selectedCodexAccountId);
-    } else if (activeProviderType === "xai_oauth") {
-      if (!isXaiOauthAuthenticated) {
-        toast.error(
-          t("xaiOauth.loginRequired", {
-            defaultValue: "请先登录 xAI 账号",
-          }),
-        );
-        return;
-      }
-      request = fetchXaiOauthModels(selectedXaiAccountId);
     } else {
       return;
     }
@@ -807,11 +784,6 @@ export function ClaudeDesktopProviderForm({
         )
       );
     };
-    const selectedXaiAccountIsUsable = (accountId: string | null) =>
-      accountId === null ||
-      xaiOauthAccounts.some(
-        (account) => account.id === accountId && !account.requires_reauth,
-      );
     const managedAuthState =
       activeProviderType === "github_copilot"
         ? {
@@ -831,16 +803,7 @@ export function ClaudeDesktopProviderForm({
                 defaultValue: "请先登录 ChatGPT 账号",
               }),
             }
-          : activeProviderType === "xai_oauth"
-            ? {
-                authenticated: isXaiOauthAuthenticated,
-                accountId: selectedXaiAccountId,
-                accounts: xaiOauthAccounts,
-                loginMessage: t("xaiOauth.loginRequired", {
-                  defaultValue: "请先登录 xAI 账号",
-                }),
-              }
-            : null;
+          : null;
     if (managedAuthState && !managedAuthState.authenticated) {
       toast.error(managedAuthState.loginMessage);
       return;
@@ -848,14 +811,12 @@ export function ClaudeDesktopProviderForm({
     const selectedManagedAccountIsUsable =
       activeProviderType === "codex_oauth"
         ? selectedCodexAccountIsUsable(selectedCodexAccountId)
-        : activeProviderType === "xai_oauth"
-          ? selectedXaiAccountIsUsable(selectedXaiAccountId)
-          : managedAuthState
-            ? selectedAccountExists(
-                managedAuthState.accountId,
-                managedAuthState.accounts,
-              )
-            : true;
+        : managedAuthState
+          ? selectedAccountExists(
+              managedAuthState.accountId,
+              managedAuthState.accounts,
+            )
+          : true;
     if (managedAuthState && !selectedManagedAccountIsUsable) {
       toast.error(
         t("managedAuth.selectedAccountUnavailable", {
@@ -962,12 +923,7 @@ export function ClaudeDesktopProviderForm({
     const meta: ProviderMeta = {
       ...(initialData?.meta ?? {}),
       claudeDesktopMode: effectiveMode,
-      apiFormat:
-        activeProviderType === "xai_oauth"
-          ? "openai_responses"
-          : effectiveMode === "proxy"
-            ? savedApiFormat
-            : "anthropic",
+      apiFormat: effectiveMode === "proxy" ? savedApiFormat : "anthropic",
       // 仅在开启时写入；托管 OAuth 与直连模式下不留标记（与 ProviderForm 同款惯例）。
       isFullUrl: isFullUrl || undefined,
     };
@@ -999,13 +955,7 @@ export function ClaudeDesktopProviderForm({
               authProvider: "codex_oauth",
               accountId: selectedCodexAccountId ?? undefined,
             }
-          : activeProviderType === "xai_oauth"
-            ? {
-                source: "managed_account",
-                authProvider: "xai_oauth",
-                accountId: selectedXaiAccountId ?? undefined,
-              }
-            : undefined;
+          : undefined;
     meta.codexFastMode =
       activeProviderType === "codex_oauth" ? codexFastMode : undefined;
 
@@ -1098,7 +1048,7 @@ export function ClaudeDesktopProviderForm({
                         : undefined
                     }
                   />
-                ) : activeProviderType === "codex_oauth" ? (
+                ) : (
                   <CodexOAuthSection
                     mode="select"
                     selectedAccountId={selectedCodexAccountId}
@@ -1110,11 +1060,6 @@ export function ClaudeDesktopProviderForm({
                     }
                     fastModeEnabled={codexFastMode}
                     onFastModeChange={setCodexFastMode}
-                  />
-                ) : (
-                  <XaiOAuthSection
-                    selectedAccountId={selectedXaiAccountId}
-                    onAccountSelect={setSelectedXaiAccountId}
                   />
                 )}
               </div>
@@ -1217,65 +1162,61 @@ export function ClaudeDesktopProviderForm({
 
               {needsModelMapping && (
                 <div className="space-y-4 border-t border-border pt-4">
-                  {activeProviderType !== "xai_oauth" && (
-                    <div className="space-y-2">
-                      <Label>
-                        {t("providerForm.apiFormat", {
-                          defaultValue: "上游格式",
-                        })}
-                      </Label>
-                      <Select
-                        value={apiFormat}
-                        disabled={usesAutomaticCopilotFormat}
-                        onValueChange={(value) =>
-                          setApiFormat(value as ClaudeApiFormat)
-                        }
-                      >
-                        <SelectTrigger className="w-full">
-                          <SelectValue
-                            key={
-                              usesAutomaticCopilotFormat
-                                ? "automatic"
-                                : "manual"
-                            }
-                          >
-                            {usesAutomaticCopilotFormat
-                              ? t("copilot.automaticFormat")
-                              : undefined}
-                          </SelectValue>
-                        </SelectTrigger>
-                        <SelectContent>
-                          <SelectItem value="anthropic">
-                            {t("providerForm.apiFormatAnthropic", {
-                              defaultValue: "Anthropic Messages (原生)",
-                            })}
-                          </SelectItem>
-                          <SelectItem value="openai_chat">
-                            {t("providerForm.apiFormatOpenAIChat", {
-                              defaultValue:
-                                "OpenAI Chat Completions (需开启路由)",
-                            })}
-                          </SelectItem>
-                          <SelectItem value="openai_responses">
-                            {t("providerForm.apiFormatOpenAIResponses", {
-                              defaultValue: "OpenAI Responses API (需开启路由)",
-                            })}
-                          </SelectItem>
-                          <SelectItem value="gemini_native">
-                            {t("providerForm.apiFormatGeminiNative", {
-                              defaultValue:
-                                "Gemini Native generateContent (需开启路由)",
-                            })}
-                          </SelectItem>
-                        </SelectContent>
-                      </Select>
-                      {usesAutomaticCopilotFormat && (
-                        <p className="text-xs leading-relaxed text-fg-2">
-                          {t("copilot.automaticFormatHint")}
-                        </p>
-                      )}
-                    </div>
-                  )}
+                  <div className="space-y-2">
+                    <Label>
+                      {t("providerForm.apiFormat", {
+                        defaultValue: "上游格式",
+                      })}
+                    </Label>
+                    <Select
+                      value={apiFormat}
+                      disabled={usesAutomaticCopilotFormat}
+                      onValueChange={(value) =>
+                        setApiFormat(value as ClaudeApiFormat)
+                      }
+                    >
+                      <SelectTrigger className="w-full">
+                        <SelectValue
+                          key={
+                            usesAutomaticCopilotFormat ? "automatic" : "manual"
+                          }
+                        >
+                          {usesAutomaticCopilotFormat
+                            ? t("copilot.automaticFormat")
+                            : undefined}
+                        </SelectValue>
+                      </SelectTrigger>
+                      <SelectContent>
+                        <SelectItem value="anthropic">
+                          {t("providerForm.apiFormatAnthropic", {
+                            defaultValue: "Anthropic Messages (原生)",
+                          })}
+                        </SelectItem>
+                        <SelectItem value="openai_chat">
+                          {t("providerForm.apiFormatOpenAIChat", {
+                            defaultValue:
+                              "OpenAI Chat Completions (需开启路由)",
+                          })}
+                        </SelectItem>
+                        <SelectItem value="openai_responses">
+                          {t("providerForm.apiFormatOpenAIResponses", {
+                            defaultValue: "OpenAI Responses API (需开启路由)",
+                          })}
+                        </SelectItem>
+                        <SelectItem value="gemini_native">
+                          {t("providerForm.apiFormatGeminiNative", {
+                            defaultValue:
+                              "Gemini Native generateContent (需开启路由)",
+                          })}
+                        </SelectItem>
+                      </SelectContent>
+                    </Select>
+                    {usesAutomaticCopilotFormat && (
+                      <p className="text-xs leading-relaxed text-fg-2">
+                        {t("copilot.automaticFormatHint")}
+                      </p>
+                    )}
+                  </div>
 
                   {!isOAuthProviderType(activeProviderType) &&
                     !usesAutomaticCopilotFormat &&

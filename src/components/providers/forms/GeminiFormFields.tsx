@@ -20,7 +20,7 @@ interface EndpointCandidate {
 }
 
 interface GeminiFormFieldsProps {
-  appId?: "gemini" | "agy";
+  appId?: "agy";
   providerId?: string;
   // API Key
   shouldShowApiKey: boolean;
@@ -52,7 +52,7 @@ interface GeminiFormFieldsProps {
 }
 
 export function GeminiFormFields({
-  appId = "gemini",
+  appId = "agy",
   providerId,
   shouldShowApiKey,
   apiKey,

@@ -176,7 +176,7 @@ describe("ClaudeDesktopProviderForm", () => {
     );
   });
 
-  it.each(["github_copilot", "codex_oauth", "xai_oauth"])(
+  it.each(["github_copilot", "codex_oauth"])(
     "托管 OAuth %s 即使旧数据是 direct 也强制开启模型映射",
     (providerType) => {
       renderForm({
@@ -212,50 +212,37 @@ describe("ClaudeDesktopProviderForm", () => {
     },
   );
 
-  it.each(["codex_oauth", "xai_oauth"])(
-    "%s 忽略 Copilot 地址并保留自身协议与认证方式",
-    (providerType) => {
-      renderForm({
-        name: "Managed OAuth Provider",
-        settingsConfig: {
-          env: { ANTHROPIC_BASE_URL: "https://api.githubcopilot.com" },
-        },
-        meta: {
-          providerType,
-          claudeDesktopMode: "proxy",
-          apiFormat: "openai_responses",
-        },
-      });
+  it("codex_oauth 忽略 Copilot 地址并保留自身协议与认证方式", () => {
+    renderForm({
+      name: "Managed OAuth Provider",
+      settingsConfig: {
+        env: { ANTHROPIC_BASE_URL: "https://api.githubcopilot.com" },
+      },
+      meta: {
+        providerType: "codex_oauth",
+        claudeDesktopMode: "proxy",
+        apiFormat: "openai_responses",
+      },
+    });
 
-      expect(
-        screen.queryByText("copilot.automaticFormat"),
-      ).not.toBeInTheDocument();
-      expect(
-        screen.queryByText("copilot.automaticFormatHint"),
-      ).not.toBeInTheDocument();
-      expect(
-        screen.queryByTestId("copilot-auth-section"),
-      ).not.toBeInTheDocument();
-      expect(
-        screen.getByTestId(
-          providerType === "codex_oauth"
-            ? "codex-oauth-section"
-            : "xai-oauth-section",
+    expect(
+      screen.queryByText("copilot.automaticFormat"),
+    ).not.toBeInTheDocument();
+    expect(
+      screen.queryByText("copilot.automaticFormatHint"),
+    ).not.toBeInTheDocument();
+    expect(
+      screen.queryByTestId("copilot-auth-section"),
+    ).not.toBeInTheDocument();
+    expect(screen.getByTestId("codex-oauth-section")).toBeVisible();
+    expect(
+      screen
+        .getAllByRole("combobox")
+        .find((control) =>
+          control.textContent?.includes("OpenAI Responses API (需开启路由)"),
         ),
-      ).toBeVisible();
-      if (providerType === "codex_oauth") {
-        expect(
-          screen
-            .getAllByRole("combobox")
-            .find((control) =>
-              control.textContent?.includes(
-                "OpenAI Responses API (需开启路由)",
-              ),
-            ),
-        ).toBeEnabled();
-      }
-    },
-  );
+    ).toBeEnabled();
+  });
 
   it.each([
     "anthropic",
@@ -389,33 +376,6 @@ describe("ClaudeDesktopProviderForm", () => {
     ).toHaveTextContent("直连");
     expect(screen.getByText("模型列表")).toBeInTheDocument();
     expect(screen.queryByText("模型角色")).not.toBeInTheDocument();
-  });
-
-  it("直连预设保留预设模型列表", async () => {
-    const user = userEvent.setup();
-    const onSubmit = vi.fn();
-    renderForm(undefined, onSubmit);
-
-    await user.click(screen.getByRole("button", { name: /PackyCode/ }));
-
-    expect(screen.getByDisplayValue("claude-sonnet-5")).toBeInTheDocument();
-    expect(screen.getByDisplayValue("claude-opus-5")).toBeInTheDocument();
-    expect(screen.getByDisplayValue("claude-haiku-4-5")).toBeInTheDocument();
-
-    await user.clear(screen.getByDisplayValue("claude-sonnet-5"));
-    await user.type(screen.getByLabelText("API Key"), "sk-test");
-    await user.click(screen.getByRole("button", { name: "保存" }));
-
-    await waitFor(() => expect(onSubmit).toHaveBeenCalled());
-    expect(
-      onSubmit.mock.calls[0][0].meta.claudeDesktopModelRoutes,
-    ).toMatchObject({
-      "claude-opus-5": { model: "claude-opus-5" },
-      "claude-haiku-4-5": { model: "claude-haiku-4-5" },
-    });
-    expect(
-      onSubmit.mock.calls[0][0].meta.claudeDesktopModelRoutes,
-    ).not.toHaveProperty("claude-sonnet-5");
   });
 
   it("直连与模型映射分别保留自己的模型列表", async () => {

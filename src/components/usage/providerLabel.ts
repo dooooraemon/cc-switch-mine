@@ -10,30 +10,11 @@ import type { AppId } from "@/lib/api";
 const SESSION_PROVIDER_APPS: Record<string, AppId> = {
   "Claude (Session)": "claude",
   "Codex (Session)": "codex",
-  "Gemini (Session)": "gemini",
-  "OpenCode (Session)": "opencode",
-  "Grok Build (Session)": "grokbuild",
-  "MiniMax Code (Session)": "mcode",
-  "Kimi Code (Session)": "kimi",
-  "WorkBuddy (Session)": "workbuddy",
-  "CodeBuddy (Session)": "codebuddy",
-  "Pi (Session)": "pi",
-  "Oh My Pi (Session)": "omp",
   "Antigravity (Session)": "agy",
   "Copilot CLI (Session)": "copilot",
-  "DeepSeek Harness (Session)": "dsh",
-  "ZCode (Session)": "zcode",
-  "Qoder CLI (Session)": "qoder",
-  "Qoder CLI CN (Session)": "qoder",
 };
 
-/**
- * 同样来自会话日志、但能认出走的是官方账号登录（OAuth）的占位名。
- * DeepSeek Harness 的 Web 与 Desktop 共用一份 DeepSeek 账号登录，用量合并记在 dsh 下。
- */
-const SESSION_ACCOUNT_PROVIDER_APPS: Record<string, AppId> = {
-  "DeepSeek Harness (OAuth)": "dsh",
-};
+const SESSION_ACCOUNT_PROVIDER_APPS: Record<string, AppId> = {};
 
 export interface UsageProviderLabel {
   label: string;

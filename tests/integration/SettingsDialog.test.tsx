@@ -41,9 +41,6 @@ vi.mock("@/components/theme-provider", () => ({
 vi.mock("@/components/settings/BackupListSection", () => ({
   BackupListSection: () => <div>backup-list-section</div>,
 }));
-vi.mock("@/components/settings/WebdavSyncSection", () => ({
-  WebdavSyncSection: () => <div>webdav-sync-section</div>,
-}));
 vi.mock("@/components/settings/LogConfigPanel", () => ({
   LogConfigPanel: () => <div>log-config-panel</div>,
 }));
@@ -131,7 +128,7 @@ describe("SettingsPage integration", () => {
     await waitFor(() => expect(onImportSuccess).toHaveBeenCalled(), {
       timeout: 4000,
     });
-    expect(getSettings().language).toBe("en");
+    expect(getSettings().language).toBe("zh");
   });
 
   it("saves settings and handles restart prompt", async () => {
@@ -334,66 +331,12 @@ describe("SettingsPage integration", () => {
       "/env/claude-desktop",
     ],
     ["codex", "codexConfigDir", "settings.browsePlaceholderCodex", "/env/x"],
-    ["gemini", "geminiConfigDir", "settings.browsePlaceholderGemini", "/env/g"],
-    ["grokbuild", "grokConfigDir", "settings.browsePlaceholderGrok", "/env/k"],
-    [
-      "opencode",
-      "opencodeConfigDir",
-      "settings.browsePlaceholderOpencode",
-      "/env/o",
-    ],
-    [
-      "openclaw",
-      "openclawConfigDir",
-      "settings.browsePlaceholderOpenclaw",
-      "/env/w",
-    ],
-    [
-      "hermes",
-      "hermesConfigDir",
-      "settings.browsePlaceholderHermes",
-      "/env/hermes-home",
-    ],
-    ["pi", "piConfigDir", "settings.browsePlaceholderPi", "/env/pi-agent"],
-    [
-      "mcode",
-      "mcodeConfigDir",
-      "settings.browsePlaceholderMcode",
-      "/env/mcode",
-    ],
-    ["kimi", "kimiConfigDir", "settings.browsePlaceholderKimi", "/env/kimi"],
-    ["dsh", "dshConfigDir", "settings.browsePlaceholderDsh", "/env/dsh-home"],
     ["agy", "agyConfigDir", "settings.browsePlaceholderAgy", "/env/agy"],
-    ["omp", "ompConfigDir", "settings.browsePlaceholderOmp", "/env/omp-agent"],
     [
       "copilot",
       "copilotConfigDir",
       "settings.browsePlaceholderCopilot",
       "/env/copilot",
-    ],
-    [
-      "workbuddy",
-      "workbuddyConfigDir",
-      "settings.browsePlaceholderWorkbuddy",
-      "/env/workbuddy",
-    ],
-    [
-      "codebuddy",
-      "codebuddyConfigDir",
-      "settings.browsePlaceholderCodebuddy",
-      "/env/codebuddy",
-    ],
-    [
-      "zcode",
-      "zcodeConfigDir",
-      "settings.browsePlaceholderZcode",
-      "/env/zcode",
-    ],
-    [
-      "qoder",
-      "qoderCnConfigDir",
-      "settings.browsePlaceholderQoder",
-      "/env/qoder",
     ],
   ] as const)(
     "restores backend-resolved %s default after draft discard",

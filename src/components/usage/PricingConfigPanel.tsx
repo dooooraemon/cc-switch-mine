@@ -48,8 +48,6 @@ type SourceState = Record<AppIdWith<"localProxy">, PricingModelSource>;
 const DEFAULT_SOURCES: SourceState = {
   claude: "response",
   codex: "response",
-  gemini: "response",
-  grokbuild: "response",
   agy: "response",
 };
 

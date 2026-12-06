@@ -25,10 +25,6 @@ import {
 
 const mocks = vi.hoisted(() => ({
   getToolVersions: vi.fn(),
-  getConfigStatus: vi.fn(async () => ({
-    exists: true,
-    path: "/home/me/.workbuddy",
-  })),
   getAgyDesktopStatus: vi.fn(async () => ({
     supported: true,
     installed: false,
@@ -144,7 +140,7 @@ describe("AppsPage layout, grouping and diagnostics", () => {
       }),
     ).toBeEnabled();
     expect(
-      card("OpenCode").getByRole("button", {
+      card("Antigravity CLI").getByRole("button", {
         name: "appPage.moreActions",
       }),
     ).toBeEnabled();
@@ -198,31 +194,30 @@ describe("AppsPage layout, grouping and diagnostics", () => {
   });
 
   it("orders rows by the saved app order within each section", async () => {
-    missing.add("codex").add("hermes");
+    missing.add("codex").add("copilot");
     mocks.settings = {
       appOrder: [
-        "hermes",
-        "gemini",
+        "copilot",
+        "agy",
         "claude",
         "claude-desktop",
         "codex",
         ...APP_IDS.filter(
           (app) =>
-            !["hermes", "gemini", "claude", "claude-desktop", "codex"].includes(
+            !["copilot", "agy", "claude", "claude-desktop", "codex"].includes(
               app,
             ),
         ),
       ],
     };
     await renderApps();
-    expect(rowApps("appsPage.sectionInstalled").slice(0, 4)).toEqual([
-      "gemini",
+    expect(rowApps("appsPage.sectionInstalled")).toEqual([
+      "agy",
       "claude",
       "claude-desktop",
-      "grokbuild",
     ]);
     expect(rowApps("appsPage.sectionNotInstalled")).toEqual([
-      "hermes",
+      "copilot",
       "codex",
     ]);
     // 只有已安装的能拖
@@ -285,45 +280,43 @@ describe("AppsPage layout, grouping and diagnostics", () => {
     ).toBeEnabled();
   });
 
-  it("lists CodeBuddy after WorkBuddy, like the sidebar, and upgrades it on its own", async () => {
-    outdated.add("codebuddy");
+  it("lists Antigravity CLI after Codex and upgrades it on its own", async () => {
+    outdated.add("agy");
     const view = await renderApps();
     const names = Array.from(
       view.container.querySelectorAll("[data-tool-row]"),
       (row) => row.textContent ?? "",
     );
-    const codebuddy = names.findIndex((name) => name.includes("CodeBuddy"));
-    expect(names[codebuddy - 1]).toContain("WorkBuddy");
-    expect(names[codebuddy + 1]).toContain("ZCode");
-    expect(names[codebuddy + 2]).toContain("Qoder");
-    expect(codebuddy + 2).toBe(names.length - 1);
-    expect(card("CodeBuddy").getByText("1.0.0")).toBeInTheDocument();
+    const agy = names.findIndex((name) => name.includes("Antigravity CLI"));
+    expect(names[agy - 1]).toContain("Codex");
+    expect(names[agy + 1]).toContain("GitHub Copilot CLI");
+    expect(card("Antigravity CLI").getByText("1.0.0")).toBeInTheDocument();
 
-    fireEvent.click(updateButton("CodeBuddy"));
-    await waitFor(() => expect(isReady("CodeBuddy")).toBe(true));
-    expect(mocks.probeToolInstallations).toHaveBeenCalledWith(["codebuddy"]);
+    fireEvent.click(updateButton("Antigravity CLI"));
+    await waitFor(() => expect(isReady("Antigravity CLI")).toBe(true));
+    expect(mocks.probeToolInstallations).toHaveBeenCalledWith(["agy"]);
     expect(
       mocks.runToolLifecycleAction.mock.calls.map(([tools]) => tools),
-    ).toEqual([["codebuddy"]]);
+    ).toEqual([["agy"]]);
   });
 
-  it("offers to install CodeBuddy when it is missing", async () => {
-    missing.add("codebuddy");
+  it("offers to install Copilot CLI when it is missing", async () => {
+    missing.add("copilot");
     await renderApps();
     expect(
-      card("CodeBuddy").queryByRole("button", {
+      card("GitHub Copilot CLI").queryByRole("button", {
         name: "appPage.moreActions",
       }),
     ).toBeNull();
     fireEvent.click(
-      card("CodeBuddy").getByRole("button", {
+      card("GitHub Copilot CLI").getByRole("button", {
         name: "settings.toolInstall",
       }),
     );
     await waitFor(() =>
       expect(
         mocks.runToolLifecycleAction.mock.calls.map(([tools]) => tools),
-      ).toEqual([["codebuddy"]]),
+      ).toEqual([["copilot"]]),
     );
   });
 
@@ -353,10 +346,10 @@ describe("AppsPage layout, grouping and diagnostics", () => {
     ).toBeNull();
     fireEvent.click(updateAllButton());
     await waitFor(() => expect(isReady("Codex")).toBe(true));
-    expect(isReady("Gemini CLI")).toBe(true);
+    expect(isReady("Antigravity CLI")).toBe(true);
     expect(
       mocks.runToolLifecycleAction.mock.calls.map(([tools]) => tools),
-    ).toEqual([["codex"], ["gemini"]]);
+    ).toEqual([["codex"], ["agy"]]);
   });
 
   it("shows diagnosed conflicts on the row, refreshes the install report and says so", async () => {
@@ -585,13 +578,13 @@ describe("AppsPage layout, grouping and diagnostics", () => {
       return getVersions(tools);
     });
     mocks.listToolInstallations.mockImplementation(async (tools: string[]) =>
-      tools.map((tool) => ({ tool, installs: [], is_wsl: tool === "gemini" })),
+      tools.map((tool) => ({ tool, installs: [], is_wsl: tool === "agy" })),
     );
     const { AppsPage } = await import("@/components/apps/AppsPage");
     mountApps(AppsPage);
-    // 本机清单说明不了 WSL 里装没装：不把 gemini 归进「未安装」，但 shell 选择先出来
+    // 本机清单说明不了 WSL 里装没装：不把 agy 归进「未安装」，但 shell 选择先出来
     expect(
-      await card("Gemini CLI").findByText("appsPage.wslFlag"),
+      await card("Antigravity CLI").findByText("appsPage.wslFlag"),
     ).toBeInTheDocument();
     expect(
       screen.queryByRole("region", { name: "appsPage.sectionNotInstalled" }),
@@ -600,7 +593,7 @@ describe("AppsPage layout, grouping and diagnostics", () => {
       pending.resolve();
     });
     await waitFor(() =>
-      expect(rowApps("appsPage.sectionInstalled")).toContain("gemini"),
+      expect(rowApps("appsPage.sectionInstalled")).toContain("agy"),
     );
   });
 
@@ -636,78 +629,35 @@ describe("AppsPage visibility column", () => {
     }
   });
 
-  it("gives WorkBuddy only the sidebar switch, like Claude Desktop", async () => {
-    vi.resetModules();
-    await renderApps();
-    const row = screen
-      .getByText("WorkBuddy", { selector: "span" })
-      .closest("[data-tool-row]") as HTMLElement;
-    expect(row).not.toBeNull();
-    expect(within(row).getByRole("switch")).toBeInTheDocument();
-    // 和 Claude Desktop 一样：接入状态 + 说明，没有操作按钮
-    expect(
-      await within(row).findByText("appsPage.desktopConnected"),
-    ).toBeInTheDocument();
-    expect(mocks.getConfigStatus).toHaveBeenCalledWith("workbuddy");
-    // 除了「已安装」组的拖动把手，唯一的按钮是说明的问号
-    expect(
-      within(row)
-        .getAllByRole("button")
-        .filter(
-          (button) =>
-            button.getAttribute("aria-label") !== "appsPage.dragHandle",
-        ),
-    ).toEqual([within(row).getByRole("button", { name: "WorkBuddy" })]);
-  });
-
-  it("hides CodeBuddy from the sidebar with its own switch", async () => {
+  it("hides Codex from the sidebar with its own switch", async () => {
     vi.resetModules();
     mocks.updateSettings.mockReset();
     mocks.autoSaveSettings.mockReset().mockResolvedValue(null);
     await renderApps();
-    const toggle = card("CodeBuddy").getByRole("switch", {
+    const toggle = card("Codex").getByRole("switch", {
       name: /appsPage\.showInSidebar/,
     });
     expect(toggle).toBeChecked();
     fireEvent.click(toggle);
     expect(mocks.updateSettings).toHaveBeenCalledWith({
-      visibleApps: expect.objectContaining({ codebuddy: false, kimi: true }),
+      visibleApps: expect.objectContaining({ codex: false, agy: true }),
     });
     expect(mocks.autoSaveSettings).toHaveBeenCalledWith({
-      visibleApps: expect.objectContaining({ codebuddy: false }),
+      visibleApps: expect.objectContaining({ codex: false }),
     });
   });
 
-  it("keeps CodeBuddy on when it is the last visible app", async () => {
+  it("keeps Copilot on when it is the last visible app", async () => {
     vi.resetModules();
     mocks.updateSettings.mockReset();
     mocks.settings = {
       visibleApps: Object.fromEntries(
-        [
-          "claude",
-          "claude-desktop",
-          "codex",
-          "gemini",
-          "grokbuild",
-          "opencode",
-          "openclaw",
-          "hermes",
-          "pi",
-          "mcode",
-          "kimi",
-          "dsh",
-          "agy",
-          "omp",
-          "copilot",
-          "workbuddy",
-          "zcode",
-          "qoder",
-        ].map((app) => [app, false]),
+        ["claude", "claude-desktop", "codex", "agy"].map((app) => [app, false]),
       ),
     };
     try {
       await renderApps();
-      const toggle = card("CodeBuddy").getByRole("switch", {
+      const toggle = card("GitHub Copilot CLI").getByRole("switch", {
         name: /appsPage\.showInSidebar/,
       });
       expect(toggle).toBeChecked();
@@ -826,42 +776,5 @@ describe("AppsPage visibility column", () => {
         callsBefore,
       ),
     );
-  });
-});
-
-describe("AppsPage Qoder edition", () => {
-  it("shows the CLI of the edition chosen in settings and saves a switch", async () => {
-    mocks.settings = { qoderEdition: "global" } as typeof mocks.settings;
-    try {
-      const view = await renderApps();
-      const names = Array.from(
-        view.container.querySelectorAll("[data-tool-row]"),
-        (row) => row.textContent ?? "",
-      );
-      expect(names.some((name) => name.includes("Qoder CLI CN"))).toBe(false);
-      const row = card("Qoder CLI");
-      const edition = row.getByRole("group", { name: "qoder.edition" });
-      expect(
-        within(edition).getByRole("button", { name: "qoder.globalEdition" }),
-      ).toHaveAttribute("aria-pressed", "true");
-      fireEvent.click(
-        within(edition).getByRole("button", { name: "qoder.chinaEdition" }),
-      );
-      await waitFor(() =>
-        expect(mocks.autoSaveSettings).toHaveBeenCalledWith({
-          qoderEdition: "cn",
-        }),
-      );
-      expect(mocks.updateSettings).toHaveBeenCalledWith({
-        qoderEdition: "cn",
-      });
-    } finally {
-      mocks.settings = {};
-    }
-  });
-
-  it("defaults to the China edition for a Chinese interface", async () => {
-    await renderApps();
-    expect(card("Qoder CLI CN").getByRole("group")).toBeInTheDocument();
   });
 });

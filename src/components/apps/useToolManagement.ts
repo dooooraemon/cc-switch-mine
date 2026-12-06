@@ -40,32 +40,9 @@ export interface ToolVersion {
   update_blocked_by_node: NodeRequirementGap | null;
 }
 
-export const TOOL_NAMES = [
-  "claude",
-  "codex",
-  "gemini",
-  "grok",
-  "opencode",
-  "openclaw",
-  "hermes",
-  "pi",
-  "mcode",
-  "kimi",
-  "dsh",
-  "agy",
-  "omp",
-  "copilot",
-  "codebuddy",
-  // Qoder CLI 的国际版 / 国内版：应用页只显示设置里选的那一个
-  "qoder",
-  "qodercn",
-] as const;
+export const TOOL_NAMES = ["claude", "codex", "agy", "copilot"] as const;
 export type ToolName = (typeof TOOL_NAMES)[number];
 export type ToolLifecycleAction = "install" | "update" | "uninstall";
-
-export function hermesUninstallMayLeaveFiles(plan: ToolUninstallPlan) {
-  return isWindows() && plan.tool === "hermes" && !plan.wsl_distro;
-}
 
 /**
  * npm 全局安装在链接可执行文件时撞到不归它管的同名文件会以 EEXIST 退出（#9173），
@@ -123,9 +100,6 @@ export const ENV_BADGE_CONFIG: Record<
 const posixScriptInstallCommand = (url: string) =>
   `bash -c 'tmp=$(mktemp) && curl -fsSL ${url} -o $tmp && bash $tmp; status=$?; rm -f $tmp; exit $status'`;
 
-const HERMES_WINDOWS_INSTALL_SCRIPT =
-  "irm https://raw.githubusercontent.com/NousResearch/hermes-agent/main/scripts/install.ps1 | iex";
-
 const powershellEncodedCommand = (script: string): string => {
   let binary = "";
   for (let i = 0; i < script.length; i += 1) {
@@ -134,18 +108,6 @@ const powershellEncodedCommand = (script: string): string => {
   }
   return btoa(binary);
 };
-
-const HERMES_WINDOWS_INSTALL_COMMAND = `powershell -NoProfile -ExecutionPolicy Bypass -EncodedCommand ${powershellEncodedCommand(
-  HERMES_WINDOWS_INSTALL_SCRIPT,
-)}`;
-
-const MCODE_WINDOWS_INSTALL_COMMAND = `powershell -NoProfile -ExecutionPolicy Bypass -EncodedCommand ${powershellEncodedCommand(
-  "irm https://filecdn.minimax.chat/public/install.ps1 | iex",
-)}`;
-
-const KIMI_WINDOWS_INSTALL_COMMAND = `powershell -NoProfile -NonInteractive -ExecutionPolicy Bypass -EncodedCommand ${powershellEncodedCommand(
-  "irm https://code.kimi.com/kimi-code/install.ps1 | iex",
-)}`;
 
 const AGY_WINDOWS_INSTALL_COMMAND = `powershell -NoProfile -ExecutionPolicy Bypass -EncodedCommand ${powershellEncodedCommand(
   "irm https://antigravity.google/cli/install.ps1 | iex",
@@ -156,125 +118,35 @@ const AGY_WINDOWS_INSTALL_COMMAND = `powershell -NoProfile -ExecutionPolicy Bypa
 const CLAUDE_NPM_INSTALL_COMMAND =
   "npm i -g @anthropic-ai/claude-code@latest --ignore-scripts=false --include=optional --allow-scripts=@anthropic-ai/claude-code";
 
-// 与后端 npm_install_command_for("mcode") 保持一致：npm 12 默认拦截依赖的 install
-// 脚本，不放行 better-sqlite3 时 SQLite 不可用。
-const MCODE_NPM_INSTALL_COMMAND =
-  'npm i -g @minimax-ai/code@latest --ignore-scripts=false --include=optional "--allow-scripts=@minimax-ai/code,better-sqlite3"';
-
-// 与后端 npm_install_command_for("opencode") 保持一致：postinstall 负责把平台二进制
-// 铺到 bin/opencode.exe，npm 12 拦截后只剩文本占位文件。
-const OPENCODE_NPM_INSTALL_COMMAND =
-  "npm i -g opencode-ai@latest --ignore-scripts=false --include=optional --allow-scripts=opencode-ai";
-
-// 与后端 npm_install_command_for("grok") 保持一致：postinstall 负责把平台二进制解到
-// ~/.grok/bin 并 relink，npm 12 拦截后升级会一直跑旧版。
-const GROK_NPM_INSTALL_COMMAND =
-  "npm i -g @xai-official/grok@latest --ignore-scripts=false --include=optional --allow-scripts=@xai-official/grok";
-
 const POSIX_ONE_CLICK_INSTALL_COMMANDS = `# Claude Code
 ${posixScriptInstallCommand("https://claude.ai/install.sh")} || ${CLAUDE_NPM_INSTALL_COMMAND}
 # Codex
 npm i -g @openai/codex@latest
-# Gemini CLI
-npm i -g @google/gemini-cli@latest
-# Grok Build
-${GROK_NPM_INSTALL_COMMAND}
-# OpenCode
-${posixScriptInstallCommand("https://opencode.ai/install")} || ${OPENCODE_NPM_INSTALL_COMMAND}
-# OpenClaw
-npm i -g openclaw@latest
-# Hermes
-${posixScriptInstallCommand("https://raw.githubusercontent.com/NousResearch/hermes-agent/main/scripts/install.sh")}
-# Pi
-npm i -g @earendil-works/pi-coding-agent@latest
-# MiniMax Code
-${posixScriptInstallCommand("https://filecdn.minimax.chat/public/install.sh")} || ${MCODE_NPM_INSTALL_COMMAND}
-# DeepSeek Harness
-npm i -g @deepseek-ai/dsh@latest --engine-strict
-# Kimi Code
-${posixScriptInstallCommand("https://code.kimi.com/kimi-code/install.sh")}
 # Antigravity CLI
 ${posixScriptInstallCommand("https://antigravity.google/cli/install.sh")}
-# Oh My Pi
-bun install -g @oh-my-pi/pi-coding-agent@latest
 # GitHub Copilot CLI
-npm i -g @github/copilot@latest
-# CodeBuddy
-npm i -g @tencent-ai/codebuddy-code@latest`;
+npm i -g @github/copilot@latest`;
 
 const WINDOWS_ONE_CLICK_INSTALL_COMMANDS = `# Claude Code
 ${CLAUDE_NPM_INSTALL_COMMAND}
 # Codex
 npm i -g @openai/codex@latest
-# Gemini CLI
-npm i -g @google/gemini-cli@latest
-# Grok Build
-${GROK_NPM_INSTALL_COMMAND}
-# OpenCode
-${OPENCODE_NPM_INSTALL_COMMAND}
-# OpenClaw
-npm i -g openclaw@latest
-# Hermes
-${HERMES_WINDOWS_INSTALL_COMMAND}
-# Pi
-npm i -g @earendil-works/pi-coding-agent@latest
-# MiniMax Code
-${MCODE_WINDOWS_INSTALL_COMMAND}
-# DeepSeek Harness
-npm i -g @deepseek-ai/dsh@latest --engine-strict
-# Kimi Code
-${KIMI_WINDOWS_INSTALL_COMMAND}
 # Antigravity CLI
 ${AGY_WINDOWS_INSTALL_COMMAND}
-# Oh My Pi
-bun install -g @oh-my-pi/pi-coding-agent@latest
 # GitHub Copilot CLI
-npm i -g @github/copilot@latest
-# CodeBuddy
-npm i -g @tencent-ai/codebuddy-code@latest`;
+npm i -g @github/copilot@latest`;
 
-/** 一键安装命令：Qoder CLI 只装设置里选的那个版本（和后端 `qoder_install_url` 一致）。 */
-export function installCommandsFor(qoderTool: QoderTool): string {
-  const base = isWindows()
+export function installCommandsFor(): string {
+  return isWindows()
     ? WINDOWS_ONE_CLICK_INSTALL_COMMANDS
     : POSIX_ONE_CLICK_INSTALL_COMMANDS;
-  const url =
-    qoderTool === "qodercn"
-      ? "https://static.qoder.com.cn/qoder-cli-cn/install"
-      : "https://qoder.com/install";
-  const command = isWindows()
-    ? `powershell -NoProfile -NonInteractive -ExecutionPolicy Bypass -EncodedCommand ${powershellEncodedCommand(
-        `$ErrorActionPreference = 'Stop'; $env:PSModulePath = "$PSHOME\\Modules;$env:PSModulePath"; irm ${url}.ps1 | iex`,
-      )}`
-    : posixScriptInstallCommand(qoderTool === "qodercn" ? `${url}.sh` : url);
-  return `${base}\n# ${TOOL_DISPLAY_NAMES[qoderTool]}\n${command}`;
 }
-
-/** 国际版 qoder、国内版 qodercn */
-export type QoderTool = "qoder" | "qodercn";
-
-/** 没选中的那个 Qoder 版本 */
-const isOtherQoderEdition = (tool: ToolName, qoderTool: QoderTool) =>
-  (tool === "qoder" || tool === "qodercn") && tool !== qoderTool;
 
 export const TOOL_DISPLAY_NAMES: Record<ToolName, string> = {
   claude: "Claude Code",
   codex: "Codex",
-  gemini: "Gemini CLI",
-  grok: "Grok Build",
-  opencode: "OpenCode",
-  openclaw: "OpenClaw",
-  hermes: "Hermes",
-  pi: "Pi",
-  mcode: "MiniMax Code",
-  kimi: "Kimi Code",
-  dsh: "DeepSeek Harness",
   agy: "Antigravity CLI",
-  omp: "Oh My Pi",
   copilot: "GitHub Copilot CLI",
-  codebuddy: "CodeBuddy",
-  qoder: "Qoder CLI",
-  qodercn: "Qoder CLI CN",
 };
 
 // 后端返回的 tool 是 string；这里收敛唯一的 ToolName 断言与兜底，供升级确认
@@ -286,21 +158,8 @@ export function toolDisplayName(tool: string): string {
 export const TOOL_APP_IDS: Record<ToolName, AppId> = {
   claude: "claude",
   codex: "codex",
-  gemini: "gemini",
-  grok: "grokbuild",
-  opencode: "opencode",
-  openclaw: "openclaw",
-  hermes: "hermes",
-  pi: "pi",
-  mcode: "mcode",
-  kimi: "kimi",
-  dsh: "dsh",
   agy: "agy",
-  omp: "omp",
   copilot: "copilot",
-  codebuddy: "codebuddy",
-  qoder: "qoder",
-  qodercn: "qoder",
 };
 
 // 工具版本探测代价高：每个工具一次 `--version` 子进程 + 一次 npm/github/pypi 网络请求。
@@ -470,21 +329,6 @@ function loadInstallReports(options?: { force?: boolean }): Promise<void> {
   return load;
 }
 
-/**
- * OpenCode 命令行实际用的那处是 OpenCode Desktop 自带的：它随 Desktop 应用更新，
- * CC Switch 不给它升级（npm 升级只会另装一份），也不算进「全部更新」和侧栏圆点。
- */
-export function isDesktopManagedTool(
-  toolName: string,
-  reports: Partial<Record<ToolName, ToolInstallationOverview>> | null,
-): boolean {
-  if (toolName !== "opencode") return false;
-  const installs = reports?.opencode?.installs ?? [];
-  const defaultInstall =
-    installs.find((install) => install.is_path_default) ?? installs[0];
-  return defaultInstall?.source === "desktop";
-}
-
 // 进行中的后台检查或全量探测：同时或快速重挂打开「应用」页直接复用，不再重复起全量探测。
 let backgroundToolCheck: Promise<void> | null = null;
 let inflightToolVersionsLoad: Promise<void> | null = null;
@@ -514,17 +358,6 @@ async function runBackgroundToolCheck(): Promise<void> {
         const updated = await settingsApi.getToolVersions([toolName]);
         const committed = commitToolVersionResults(updated, requestId);
         if (committed.length > 0) anyCommitted = true;
-        // OpenCode 有新版时先弄清它是不是 Desktop 自带的，免得侧栏为一个这里升不了的
-        // 版本亮圆点。只定位、不跑命令，结果页面打开时直接复用。
-        if (
-          committed.some(
-            (tool) =>
-              tool.name === "opencode" &&
-              isUpdateAvailable(tool.version, tool.latest_version),
-          )
-        ) {
-          await loadInstallReports();
-        }
       } catch (error) {
         console.error(
           `[useToolManagement] Background update check failed for ${toolName}`,
@@ -545,24 +378,18 @@ async function runBackgroundToolCheck(): Promise<void> {
 
 /** 已检查过的命令行应用里有没有可升级的（不触发检查，只读缓存）。 */
 export function useToolUpdatesAvailable(): boolean {
-  const { toolVersionsCache, installReports } = useSyncExternalStore(
+  const { toolVersionsCache } = useSyncExternalStore(
     subscribeToolManagement,
     getToolManagementState,
   );
   return (
-    toolVersionsCache?.data.some(
-      (tool) =>
-        !isDesktopManagedTool(tool.name, installReports) &&
-        isUpdateAvailable(tool.version, tool.latest_version),
+    toolVersionsCache?.data.some((tool) =>
+      isUpdateAvailable(tool.version, tool.latest_version),
     ) ?? false
   );
 }
 
-/**
- * `qoderTool`：设置里选的 Qoder 版本对应的工具。另一个版本不在应用页显示，
- * 批量升级和一键安装也不算它。
- */
-export function useToolManagement(qoderTool: QoderTool = "qoder") {
+export function useToolManagement() {
   const { t } = useTranslation();
   const {
     toolVersionsCache,
@@ -611,17 +438,15 @@ export function useToolManagement(qoderTool: QoderTool = "qoder") {
   const updatableToolNames = useMemo(
     () =>
       TOOL_NAMES.filter((toolName) => {
-        if (isOtherQoderEdition(toolName, qoderTool)) return false;
         const tool = toolVersionByName.get(toolName);
         return (
           !busyTools.has(toolName) &&
           !loadingTools[toolName] &&
           !tool?.update_blocked_by_node &&
-          !isDesktopManagedTool(toolName, installReports) &&
           isUpdateAvailable(tool?.version, tool?.latest_version)
         );
       }),
-    [toolVersionByName, busyTools, loadingTools, installReports, qoderTool],
+    [toolVersionByName, busyTools, loadingTools],
   );
 
   const refreshToolVersions = useCallback(
@@ -773,7 +598,7 @@ export function useToolManagement(qoderTool: QoderTool = "qoder") {
 
   const handleCopyInstallCommands = useCallback(async () => {
     try {
-      await navigator.clipboard.writeText(installCommandsFor(qoderTool));
+      await navigator.clipboard.writeText(installCommandsFor());
       toast.success(t("settings.installCommandsCopied"), { closeButton: true });
     } catch (error) {
       console.error(
@@ -782,7 +607,7 @@ export function useToolManagement(qoderTool: QoderTool = "qoder") {
       );
       toast.error(t("settings.installCommandsCopyFailed"));
     }
-  }, [t, qoderTool]);
+  }, [t]);
 
   // 升级后自动补诊单个工具：静默后台执行。有冲突写入结果；无冲突则清掉该工具可能残留
   // 的过期冲突展示（外部卸载/修复后冲突可能已消失，不清会一直显示旧列表）。不弹 toast、
@@ -924,12 +749,6 @@ export function useToolManagement(qoderTool: QoderTool = "qoder") {
               const warnings: string[] = [];
               if (!tool || !diagnosed) {
                 warnings.push(t("settings.toolUninstallCheckFailed"));
-              }
-              if (
-                uninstallPlan &&
-                hermesUninstallMayLeaveFiles(uninstallPlan)
-              ) {
-                warnings.push(t("settings.toolUninstallHermesWindowsHint"));
               }
               if (tool?.version || tool?.installed_but_broken) {
                 toast.info(t("settings.toolUninstallRemaining"), {

@@ -11,17 +11,6 @@ use std::{collections::HashSet, sync::LazyLock};
 #[path = "providers_tests.rs"]
 mod tests;
 
-type OmoProviderRow = (
-    String,
-    String,
-    String,
-    Option<String>,
-    Option<i64>,
-    Option<usize>,
-    Option<String>,
-    String,
-);
-
 const PROVIDER_SELECT: &str = "SELECT id, name, settings_config, website_url, category, created_at, sort_index, notes, icon, icon_color, meta, in_failover_queue FROM providers";
 
 /// 按 [`PROVIDER_SELECT`] 的列序（`id, name, settings_config, website_url, category, created_at, sort_index, notes, icon,
@@ -623,183 +612,6 @@ impl Database {
         Ok(())
     }
 
-    pub fn set_omo_provider_current(
-        &self,
-        app_type: &AppType,
-        provider_id: &str,
-        category: &str,
-    ) -> Result<(), AppError> {
-        let mut conn = lock_conn!(self.conn);
-        let tx = conn
-            .transaction()
-            .map_err(|e| AppError::Database(e.to_string()))?;
-        tx.execute(
-            "UPDATE providers SET is_current = 0 WHERE app_type = ?1 AND category = ?2",
-            params![app_type, category],
-        )
-        .map_err(|e| AppError::Database(e.to_string()))?;
-        // OMO ↔ OMO Slim mutually exclusive: deactivate the opposite category
-        let opposite = match category {
-            "omo" => Some("omo-slim"),
-            "omo-slim" => Some("omo"),
-            _ => None,
-        };
-        if let Some(opp) = opposite {
-            tx.execute(
-                "UPDATE providers SET is_current = 0 WHERE app_type = ?1 AND category = ?2",
-                params![app_type, opp],
-            )
-            .map_err(|e| AppError::Database(e.to_string()))?;
-        }
-        let updated = tx
-            .execute(
-                "UPDATE providers SET is_current = 1 WHERE id = ?1 AND app_type = ?2 AND category = ?3",
-                params![provider_id, app_type, category],
-            )
-            .map_err(|e| AppError::Database(e.to_string()))?;
-        if updated != 1 {
-            return Err(AppError::Database(format!(
-                "Failed to set {category} provider current: provider '{provider_id}' not found in app '{app_type}'"
-            )));
-        }
-        tx.commit().map_err(|e| AppError::Database(e.to_string()))?;
-        Ok(())
-    }
-
-    pub fn is_omo_provider_current(
-        &self,
-        app_type: &AppType,
-        provider_id: &str,
-        category: &str,
-    ) -> Result<bool, AppError> {
-        let conn = lock_conn!(self.conn);
-        match conn.query_row(
-            "SELECT is_current FROM providers
-             WHERE id = ?1 AND app_type = ?2 AND category = ?3",
-            params![provider_id, app_type, category],
-            |row| row.get(0),
-        ) {
-            Ok(is_current) => Ok(is_current),
-            Err(rusqlite::Error::QueryReturnedNoRows) => Ok(false),
-            Err(e) => Err(AppError::Database(e.to_string())),
-        }
-    }
-
-    pub fn clear_omo_provider_current(
-        &self,
-        app_type: &AppType,
-        provider_id: &str,
-        category: &str,
-    ) -> Result<(), AppError> {
-        let conn = lock_conn!(self.conn);
-        conn.execute(
-            "UPDATE providers SET is_current = 0
-             WHERE id = ?1 AND app_type = ?2 AND category = ?3",
-            params![provider_id, app_type, category],
-        )
-        .map_err(|e| AppError::Database(e.to_string()))?;
-        Ok(())
-    }
-
-    /// 这一类（`omo` / `omo-slim`）全部取消启用。只改 `is_current`，不读各行存的 JSON。
-    pub fn clear_omo_category_current(
-        &self,
-        app_type: &AppType,
-        category: &str,
-    ) -> Result<(), AppError> {
-        let conn = lock_conn!(self.conn);
-        conn.execute(
-            "UPDATE providers SET is_current = 0 WHERE app_type = ?1 AND category = ?2",
-            params![app_type, category],
-        )
-        .map_err(|e| AppError::Database(e.to_string()))?;
-        Ok(())
-    }
-
-    /// 这一类（`omo` / `omo-slim`）当前项的 id。只读 id，不解析各行存的 JSON。
-    pub fn get_current_omo_provider_id(
-        &self,
-        app_type: &AppType,
-        category: &str,
-    ) -> Result<Option<String>, AppError> {
-        let conn = lock_conn!(self.conn);
-        match conn.query_row(
-            "SELECT id FROM providers
-             WHERE app_type = ?1 AND category = ?2 AND is_current = 1
-             LIMIT 1",
-            params![app_type, category],
-            |row| row.get(0),
-        ) {
-            Ok(id) => Ok(Some(id)),
-            Err(rusqlite::Error::QueryReturnedNoRows) => Ok(None),
-            Err(e) => Err(AppError::Database(e.to_string())),
-        }
-    }
-
-    pub fn get_current_omo_provider(
-        &self,
-        app_type: &AppType,
-        category: &str,
-    ) -> Result<Option<Provider>, AppError> {
-        let conn = lock_conn!(self.conn);
-        let row_data: Result<OmoProviderRow, rusqlite::Error> = conn.query_row(
-            "SELECT id, name, settings_config, category, created_at, sort_index, notes, meta
-             FROM providers
-             WHERE app_type = ?1 AND category = ?2 AND is_current = 1
-             LIMIT 1",
-            params![app_type, category],
-            |row| {
-                Ok((
-                    row.get(0)?,
-                    row.get(1)?,
-                    row.get(2)?,
-                    row.get(3)?,
-                    row.get(4)?,
-                    row.get(5)?,
-                    row.get(6)?,
-                    row.get(7)?,
-                ))
-            },
-        );
-
-        let (id, name, settings_config_str, _row_category, created_at, sort_index, notes, meta_str) =
-            match row_data {
-                Ok(v) => v,
-                Err(rusqlite::Error::QueryReturnedNoRows) => return Ok(None),
-                Err(e) => return Err(AppError::Database(e.to_string())),
-            };
-
-        let settings_config = serde_json::from_str(&settings_config_str).map_err(|e| {
-            AppError::Database(format!(
-                "Failed to parse {category} provider settings_config (provider_id={id}): {e}"
-            ))
-        })?;
-        let meta: crate::provider::ProviderMeta = if meta_str.trim().is_empty() {
-            crate::provider::ProviderMeta::default()
-        } else {
-            serde_json::from_str(&meta_str).map_err(|e| {
-                AppError::Database(format!(
-                    "Failed to parse {category} provider meta (provider_id={id}): {e}"
-                ))
-            })?
-        };
-
-        Ok(Some(Provider {
-            id,
-            name,
-            settings_config,
-            website_url: None,
-            category: Some(category.to_string()),
-            created_at,
-            sort_index,
-            notes,
-            meta: Some(meta),
-            icon: None,
-            icon_color: None,
-            in_failover_queue: false,
-        }))
-    }
-
     /// 判断 providers 表是否为空（全 app_type 一起算）。
     ///
     /// 用于区分"全新安装"和"升级用户"：在启动流程 import/seed 之前调用。
@@ -1003,7 +815,6 @@ mod ensure_official_seed_tests {
     use crate::app_config::AppType;
     use crate::database::{
         Database, CLAUDE_DESKTOP_OFFICIAL_PROVIDER_ID, CODEX_OFFICIAL_PROVIDER_ID,
-        GROKBUILD_OFFICIAL_PROVIDER_ID,
     };
 
     #[test]
@@ -1071,26 +882,6 @@ mod ensure_official_seed_tests {
             .expect("Codex official restored");
         assert_eq!(provider.category.as_deref(), Some("official"));
         assert_eq!(provider.settings_config["auth"], serde_json::json!({}));
-    }
-
-    #[test]
-    fn ensure_recreates_grokbuild_official_seed_after_deletion() {
-        let db = Database::memory().expect("memory db");
-        db.init_default_official_providers().expect("seed");
-        db.delete_provider(&AppType::GrokBuild, GROKBUILD_OFFICIAL_PROVIDER_ID)
-            .expect("delete Grok Build official");
-
-        let inserted = db
-            .ensure_official_seed_by_id(GROKBUILD_OFFICIAL_PROVIDER_ID, AppType::GrokBuild)
-            .expect("ensure Grok Build official");
-        assert!(inserted);
-        let provider = db
-            .get_provider_by_id(GROKBUILD_OFFICIAL_PROVIDER_ID, &AppType::GrokBuild)
-            .expect("query")
-            .expect("Grok Build official restored");
-        assert_eq!(provider.category.as_deref(), Some("official"));
-        // 空 config：切换时不注入自定义模型表，Grok CLI 回落到自带 OAuth 登录
-        assert_eq!(provider.settings_config["config"], serde_json::json!(""));
     }
 
     #[test]

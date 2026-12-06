@@ -1,14 +1,10 @@
 use super::*;
 use crate::provider::{UsageData, UsageResult};
 use crate::services::subscription::{
-    CredentialStatus, QuotaTier, SubscriptionQuota, TIER_FIVE_HOUR, TIER_GEMINI_FLASH,
-    TIER_GEMINI_FLASH_LITE, TIER_GEMINI_PRO, TIER_MONTHLY, TIER_SEVEN_DAY, TIER_SEVEN_DAY_FABLE,
-    TIER_SEVEN_DAY_OPUS, TIER_SEVEN_DAY_SONNET, TIER_THIRTY_DAY, TIER_WEEKLY_LIMIT,
+    CredentialStatus, QuotaTier, SubscriptionQuota, TIER_FIVE_HOUR, TIER_MONTHLY, TIER_SEVEN_DAY,
+    TIER_SEVEN_DAY_FABLE, TIER_SEVEN_DAY_OPUS, TIER_SEVEN_DAY_SONNET, TIER_THIRTY_DAY,
+    TIER_WEEKLY_LIMIT,
 };
-
-fn en() -> TrayTexts {
-    TrayTexts::from_language("en")
-}
 
 fn zh() -> TrayTexts {
     TrayTexts::from_language("zh")
@@ -44,11 +40,9 @@ fn an_unreadable_provider_is_left_out_of_the_tray_instead_of_breaking_it() {
 
     let snapshot = collect_app_snapshot(
         &state,
-        &en(),
-        &crate::settings::AppSettings::default(),
+        &zh(),
         &AppType::Codex,
         None,
-        &[],
         &TrayAccountLabels::default(),
     )
     .expect("the tray still builds");
@@ -88,11 +82,9 @@ fn the_tray_still_builds_when_the_provider_in_use_is_unreadable() {
     let snapshot = || {
         collect_app_snapshot(
             &state,
-            &en(),
-            &crate::settings::AppSettings::default(),
+            &zh(),
             &AppType::Codex,
             None,
-            &[],
             &TrayAccountLabels::default(),
         )
         .expect("the tray still builds")
@@ -135,22 +127,8 @@ fn tray_lists_every_app_in_sidebar_order() {
             "Claude Code",
             "Claude Desktop",
             "Codex",
-            "Gemini CLI",
-            "Grok Build",
-            "OpenCode",
-            "OpenClaw",
-            "Hermes",
-            "Pi",
-            "MiniMax Code",
-            "Kimi Code",
-            "DeepSeek Harness",
             "Antigravity",
-            "Oh My Pi",
             "Copilot CLI",
-            "WorkBuddy",
-            "CodeBuddy",
-            "ZCode",
-            "Qoder CLI",
         ]
     );
     // 新应用接进来时别再漏掉托盘。
@@ -160,7 +138,7 @@ fn tray_lists_every_app_in_sidebar_order() {
 #[test]
 fn apps_without_a_current_provider_are_additive() {
     assert!(has_current_provider(&AppType::Claude));
-    assert!(!has_current_provider(&AppType::OpenCode));
+    assert!(!has_current_provider(&AppType::Copilot));
     assert!(has_current_provider(&AppType::Agy));
 }
 
@@ -234,24 +212,6 @@ fn languages_match_shared_fixture() {
 }
 
 #[test]
-fn locale_maps_traditional_chinese_variants_to_zh_tw() {
-    for locale in [
-        "zh-TW",
-        "zh-HK",
-        "zh-MO",
-        "zh-Hant",
-        "zh-Hant-TW",
-        "zh-hant-hk",
-    ] {
-        assert_eq!(
-            map_locale_to_tray_language(locale),
-            "zh-TW",
-            "expected {locale} -> zh-TW"
-        );
-    }
-}
-
-#[test]
 fn locale_maps_simplified_chinese_variants_to_zh() {
     for locale in ["zh", "zh-CN", "zh-SG", "zh-Hans", "zh-Hans-CN"] {
         assert_eq!(
@@ -263,86 +223,6 @@ fn locale_maps_simplified_chinese_variants_to_zh() {
 }
 
 #[test]
-fn locale_matches_language_and_chinese_region_boundaries() {
-    for locale in ["zha", "zhb-CN", "jam", "trv-TW"] {
-        assert_eq!(map_locale_to_tray_language(locale), "en", "{locale}");
-    }
-    for locale in ["zh-TW-u-nu-hanidec", "zh-Hant-TW", "zh-HK"] {
-        assert_eq!(map_locale_to_tray_language(locale), "zh-TW", "{locale}");
-    }
-    for locale in ["zh-hantx", "zh-hkx"] {
-        assert_eq!(map_locale_to_tray_language(locale), "zh", "{locale}");
-    }
-}
-
-#[test]
-fn locale_maps_without_matching_other_language_subtags() {
-    let cases: [(&str, &str, &[&str], &[&str]); 3] = [
-        (
-            "locale_maps_korean_without_matching_other_language_subtags",
-            "ko",
-            &["ko", "ko-KR", "ko-KP", "KO-kr"],
-            &["kok", "kok-IN", "kos"],
-        ),
-        // 卢森尼亚语 rue、Rupuni 等以 ru 开头但不是俄语，按不支持的语言回落英文
-        (
-            "locale_maps_russian_without_matching_other_language_subtags",
-            "ru",
-            &["ru", "ru-RU", "ru-UA", "RU-ru"],
-            &["rue", "rue-UA", "rup"],
-        ),
-        // 下索布语 dsb、Delaware 语 del 等不是德语，按不支持的语言回落英文
-        (
-            "locale_maps_german_without_matching_other_language_subtags",
-            "de",
-            &["de", "de-DE", "de-AT", "de-CH", "DE-de"],
-            &["dsb", "del", "den-CA"],
-        ),
-    ];
-    for (case, language, locales, unrelated) in cases {
-        for locale in locales {
-            assert_eq!(
-                map_locale_to_tray_language(locale),
-                language,
-                "{case}: {locale}"
-            );
-        }
-        for locale in unrelated {
-            assert_eq!(
-                map_locale_to_tray_language(locale),
-                "en",
-                "{case}: {locale}"
-            );
-        }
-    }
-}
-
-#[test]
-fn locale_maps_japanese_and_english() {
-    assert_eq!(map_locale_to_tray_language("ko-KR"), "ko");
-    assert_eq!(map_locale_to_tray_language("ko"), "ko");
-    assert_eq!(map_locale_to_tray_language("tr-TR"), "tr");
-    assert_eq!(map_locale_to_tray_language("tr"), "tr");
-    assert_eq!(map_locale_to_tray_language("ja-JP"), "ja");
-    assert_eq!(map_locale_to_tray_language("ja"), "ja");
-    assert_eq!(map_locale_to_tray_language("en-US"), "en");
-    assert_eq!(map_locale_to_tray_language("en"), "en");
-}
-
-#[test]
-fn locale_unknown_falls_back_to_en() {
-    // 与前端 getInitialLanguage 保持一致：认不出的语言用英文，区域为空才用默认的 zh。
-    for locale in ["it-IT", "fr", "es-ES"] {
-        assert_eq!(
-            map_locale_to_tray_language(locale),
-            "en",
-            "expected {locale} -> en"
-        );
-    }
-    assert_eq!(map_locale_to_tray_language(""), "zh");
-}
-
-#[test]
 fn mode_names_follow_the_v7_terms_in_every_language() {
     let zh = zh();
     assert_eq!(
@@ -350,24 +230,13 @@ fn mode_names_follow_the_v7_terms_in_every_language() {
         ("直连", "路由", "聚合")
     );
     assert_eq!(zh.header_failover, "路由 · 故障转移开启中");
-    let tw = TrayTexts::from_language("zh-TW");
-    assert_eq!((tw.header_direct, tw.mode_stack), ("直連", "聚合"));
-    let en = en();
-    assert_eq!(
-        (en.header_direct, en.mode_route, en.mode_stack),
-        ("Direct", "Routing", "Aggregation")
-    );
-    let ja = TrayTexts::from_language("ja");
-    assert_eq!(ja.mode_route, "ルーティング");
-    for texts in [zh, tw, en, ja] {
-        // 托盘不用 emoji 表达状态（Windows 菜单里彩色 emoji 会变成单色轮廓）。
-        for text in [
-            texts.almost_out,
-            texts.needs_attention,
-            texts.official_blocked_suffix,
-        ] {
-            assert!(text.chars().all(|c| (c as u32) < 0x1F000), "{text}");
-        }
+    // 托盘不用 emoji 表达状态（Windows 菜单里彩色 emoji 会变成单色轮廓）。
+    for text in [
+        zh.almost_out,
+        zh.needs_attention,
+        zh.official_blocked_suffix,
+    ] {
+        assert!(text.chars().all(|c| (c as u32) < 0x1F000), "{text}");
     }
 }
 
@@ -402,7 +271,7 @@ fn copilot_proxy_without_usage_config_still_shows_quota_in_tray() {
         "meta": { "providerType": "github_copilot" }
     }))
     .unwrap();
-    for app in [AppType::Codex, AppType::Claude, AppType::GrokBuild] {
+    for app in [AppType::Codex, AppType::Claude] {
         assert_eq!(
             tray_usage_source(&app, &copilot),
             Some(TrayUsageSource::Script)
@@ -455,10 +324,9 @@ fn manual_only_quota_skips_official_accounts_but_not_third_party_scripts() {
         assert!(!auto_refresh_allowed(source, &any_provider, true));
     }
 
-    // 脚本路径里查官方账号的：Copilot 卡、xAI OAuth（官方订阅模板）。
+    // 脚本路径里查官方账号的：Copilot 卡。
     let copilot = script_provider("github_copilot", Some("github_copilot"));
-    let xai = script_provider("official_subscription", Some("xai_oauth"));
-    for provider in [&copilot, &xai] {
+    for provider in [&copilot] {
         assert_eq!(
             tray_usage_source(&AppType::Claude, provider),
             Some(TrayUsageSource::Script)
@@ -552,15 +420,6 @@ fn subscription_quota_is_written_as_what_is_left() {
         title(format_subscription_quota(&zh(), &quota)),
         Some(("5 小时剩余 69% · 每周剩余 5%".to_string(), true))
     );
-    assert_eq!(
-        title(format_subscription_quota(&en(), &quota)),
-        Some(("5-hour 69% left · Weekly 5% left".to_string(), true))
-    );
-    let tw = TrayTexts::from_language("zh-TW");
-    assert_eq!(
-        sub_title(&tw, &quota).as_deref(),
-        Some("5 小時剩餘 69% · 每週剩餘 5%")
-    );
 }
 
 #[test]
@@ -588,14 +447,6 @@ fn subscription_quota_is_written_as_what_is_used_when_chosen() {
         .as_deref(),
         Some("5 小时已用完")
     );
-    assert_eq!(
-        sub_title(
-            &used(en()),
-            &make_quota("gemini", true, vec![tier(TIER_GEMINI_PRO, 15.4)])
-        )
-        .as_deref(),
-        Some("Pro 15% used")
-    );
 }
 
 #[test]
@@ -616,30 +467,30 @@ fn almost_out_only_below_twenty_percent_left_and_not_when_used_up() {
 #[test]
 fn latin_labels_get_a_space_before_the_chinese_word() {
     let quota = make_quota(
-        "gemini",
+        "claude",
         true,
-        vec![tier(TIER_GEMINI_PRO, 15.0), tier(TIER_GEMINI_FLASH, 42.0)],
+        vec![tier(TIER_FIVE_HOUR, 42.0), tier(TIER_SEVEN_DAY_FABLE, 15.0)],
     );
     assert_eq!(
         sub_title(&zh(), &quota).as_deref(),
-        Some("Pro 剩余 85% · Flash 剩余 58%")
+        Some("5 小时剩余 58% · Fable 剩余 85%")
     );
 }
 
 #[test]
 fn title_writes_every_tier_in_original_order() {
     let quota = make_quota(
-        "gemini",
+        "claude",
         true,
         vec![
-            tier(TIER_GEMINI_PRO, 5.0),
-            tier(TIER_GEMINI_FLASH, 42.0),
-            tier(TIER_GEMINI_FLASH_LITE, 80.0),
+            tier(TIER_FIVE_HOUR, 5.0),
+            tier(TIER_SEVEN_DAY, 42.0),
+            tier(TIER_SEVEN_DAY_FABLE, 80.0),
         ],
     );
     assert_eq!(
-        sub_title(&en(), &quota).as_deref(),
-        Some("Pro 95% left · Flash 58% left · Flash Lite 20% left")
+        sub_title(&zh(), &quota).as_deref(),
+        Some("5 小时剩余 95% · 每周剩余 58% · Fable 剩余 20%")
     );
 }
 
@@ -655,13 +506,13 @@ fn fable_stays_separate_and_weekly_aliases_use_the_highest() {
             tier(TIER_SEVEN_DAY_FABLE, 30.0),
         ],
     );
-    let Some(QuotaView::Lines(lines)) = format_subscription_quota(&en(), &quota) else {
+    let Some(QuotaView::Lines(lines)) = format_subscription_quota(&zh(), &quota) else {
         panic!("expected lines");
     };
     let texts: Vec<&str> = lines.iter().map(|line| line.text.as_str()).collect();
     assert_eq!(
         texts,
-        ["5-hour 88% left", "Weekly 5% left", "Fable 70% left"]
+        ["5 小时剩余 88%", "每周剩余 5%", "Fable 剩余 70%"]
     );
 }
 
@@ -677,8 +528,8 @@ fn kimi_monthly_pools_stay_separate_in_the_tray() {
         ],
     );
     assert_eq!(
-        sub_title(&en(), &quota).as_deref(),
-        Some("5-hour 77% left · Monthly total 60% left · Monthly coding 65% left")
+        sub_title(&zh(), &quota).as_deref(),
+        Some("5 小时剩余 77% · 月总额度剩余 60% · 月编程额度剩余 65%")
     );
     let result = usage_result(
         true,
@@ -735,8 +586,8 @@ fn flattened_subscription_tiers_match_the_subscription_text() {
         ],
     );
     assert_eq!(
-        format_script_result(&en(), &result),
-        format_subscription_quota(&en(), &quota)
+        format_script_result(&zh(), &result),
+        format_subscription_quota(&zh(), &quota)
     );
 }
 
@@ -861,7 +712,7 @@ fn expired_plan_and_failed_queries() {
 #[test]
 fn unknown_tiers_alone_show_nothing() {
     let quota = make_quota("claude", true, vec![tier("one_hour", 80.0)]);
-    assert_eq!(format_subscription_quota(&en(), &quota), None);
+    assert_eq!(format_subscription_quota(&zh(), &quota), None);
 }
 
 #[test]
@@ -874,9 +725,6 @@ fn reset_note_appears_only_when_running_out() {
     let note = quota_note(&zh(), &view, now()).expect("note");
     assert!(note.starts_with("每周额度 "), "{note}");
     assert!(note.ends_with("日重置"), "{note}");
-    let en_view = format_subscription_quota(&en(), &quota).unwrap();
-    let en_note = quota_note(&en(), &en_view, now()).unwrap();
-    assert!(en_note.starts_with("Weekly quota resets "), "{en_note}");
 
     let mut calm = tier(TIER_SEVEN_DAY, 50.0);
     calm.resets_at = Some(later);
@@ -971,171 +819,6 @@ fn claude_bound_provider(account_id: Option<&str>, enabled: Option<bool>) -> Pro
     .unwrap()
 }
 
-fn grok_official_provider(account_id: Option<&str>, enabled: Option<bool>) -> Provider {
-    serde_json::from_value(serde_json::json!({
-        "id": "grok-bound",
-        "name": "Grok Official",
-        "settingsConfig": {"config": ""},
-        "category": "official",
-        "meta": {
-            "authBinding": account_id.map(|id| serde_json::json!({
-                "source": "managed_account",
-                "authProvider": "xai_oauth",
-                "accountId": id
-            })),
-            "usage_script": enabled.map(|enabled| serde_json::json!({
-                "enabled": enabled,
-                "language": "javascript",
-                "code": "",
-                "templateType": "official_subscription"
-            }))
-        }
-    }))
-    .unwrap()
-}
-
-#[test]
-fn grok_bound_card_tray_usage_defaults_on_and_reads_its_account() {
-    for enabled in [Some(true), None] {
-        assert_eq!(
-            tray_usage_source(
-                &AppType::GrokBuild,
-                &grok_official_provider(Some(" user-1 "), enabled)
-            ),
-            Some(TrayUsageSource::XaiAccount("user-1".to_string()))
-        );
-    }
-    assert_eq!(
-        tray_usage_source(
-            &AppType::GrokBuild,
-            &grok_official_provider(Some("user-1"), Some(false))
-        ),
-        None
-    );
-    // 没绑账号的官方卡照旧读 Grok CLI 登录的订阅缓存
-    assert_eq!(
-        tray_usage_source(
-            &AppType::GrokBuild,
-            &grok_official_provider(None, Some(true))
-        ),
-        Some(TrayUsageSource::Subscription)
-    );
-}
-
-#[test]
-fn grok_bound_card_tray_quota_comes_from_the_account_cache_only() {
-    let cache = UsageCache::new();
-    let texts = TrayTexts::from_language("zh");
-    let source = TrayUsageSource::XaiAccount("user-1".to_string());
-    // 应用级订阅缓存里有别人的额度，也不能拿来显示
-    let mut other = crate::services::subscription::SubscriptionQuota::not_found("grokbuild");
-    other.success = true;
-    cache.put_subscription(AppType::GrokBuild, other);
-    assert!(cached_usage_view(
-        &cache,
-        &texts,
-        &AppType::GrokBuild,
-        "grok-bound",
-        Some(&source)
-    )
-    .is_none());
-}
-
-fn xai_oauth_provider(account_id: Option<&str>, enabled: Option<bool>) -> Provider {
-    serde_json::from_value(serde_json::json!({
-        "id": "codex-xai",
-        "name": "xAI (Grok) OAuth",
-        "settingsConfig": {"auth": {}, "config": ""},
-        "category": "third_party",
-        "meta": {
-            "providerType": "xai_oauth",
-            "authBinding": account_id.map(|id| serde_json::json!({
-                "source": "managed_account",
-                "authProvider": "xai_oauth",
-                "accountId": id
-            })),
-            "usage_script": enabled.map(|enabled| serde_json::json!({
-                "enabled": enabled,
-                "language": "javascript",
-                "code": "",
-                "templateType": "official_subscription"
-            }))
-        }
-    }))
-    .unwrap()
-}
-
-/// #9899：Codex（含聚合成员）里的 xAI OAuth 卡，托盘按它的 xAI 账号读卡片查到的额度，
-/// 不再要求另开用量脚本。
-#[test]
-fn xai_oauth_card_tray_quota_reads_its_account_cache() {
-    for app in [AppType::Codex, AppType::Claude] {
-        for enabled in [None, Some(true)] {
-            assert_eq!(
-                tray_usage_source(&app, &xai_oauth_provider(Some(" xai-1 "), enabled)),
-                Some(TrayUsageSource::XaiAccount("xai-1".to_string()))
-            );
-        }
-        assert_eq!(
-            tray_usage_source(&app, &xai_oauth_provider(Some("xai-1"), Some(false))),
-            None
-        );
-    }
-
-    let cache = UsageCache::new();
-    let source = tray_usage_source(&AppType::Codex, &xai_oauth_provider(Some("xai-1"), None));
-    let view = || cached_usage_view(&cache, &en(), &AppType::Codex, "codex-xai", source.as_ref());
-    assert_eq!(view(), None);
-    cache.put_xai_account(
-        "xai-1".to_string(),
-        make_quota("xai_oauth", true, vec![tier(TIER_FIVE_HOUR, 25.0)]),
-    );
-    assert_eq!(
-        title(view()).map(|(text, _)| text).as_deref(),
-        Some("5-hour 75% left")
-    );
-}
-
-#[test]
-fn grok_official_card_hint_shows_only_its_bound_account() {
-    let accounts = TrayAccountLabels {
-        xai: ManagedAccountLabels::from_parts((
-            HashMap::from([
-                ("xai-default".to_string(), "default@x.ai".to_string()),
-                ("user-1".to_string(), "bound@x.ai".to_string()),
-            ]),
-            Some("xai-default".to_string()),
-        )),
-        ..Default::default()
-    };
-    let with_site = |mut provider: Provider| {
-        provider.website_url = Some("https://x.ai/grok".to_string());
-        provider
-    };
-
-    let mut bound = with_site(grok_official_provider(Some(" user-1 "), None));
-    assert_eq!(
-        provider_hint(&AppType::GrokBuild, &bound, &accounts).as_deref(),
-        Some("bound@x.ai")
-    );
-    bound.notes = Some("Personal".to_string());
-    assert_eq!(
-        provider_hint(&AppType::GrokBuild, &bound, &accounts).as_deref(),
-        Some("Personal")
-    );
-
-    // 绑定的账号已删除、或没绑账号（跟随 Grok CLI 登录）：不回落授权中心默认账号
-    for provider in [
-        grok_official_provider(Some("deleted"), None),
-        grok_official_provider(None, None),
-    ] {
-        assert_eq!(
-            provider_hint(&AppType::GrokBuild, &with_site(provider), &accounts).as_deref(),
-            Some("x.ai")
-        );
-    }
-}
-
 #[test]
 fn claude_bound_card_hint_shows_account_unless_noted() {
     let accounts = TrayAccountLabels {
@@ -1183,13 +866,6 @@ fn managed_oauth_card_hints_show_account_instead_of_website() {
                 ("gh-2".to_string(), "hubot".to_string()),
             ]),
             Some("gh-1".to_string()),
-        )),
-        xai: ManagedAccountLabels::from_parts((
-            HashMap::from([
-                ("xai-1".to_string(), "grok@x.ai".to_string()),
-                ("xai-2".to_string(), "work@x.ai".to_string()),
-            ]),
-            Some("xai-1".to_string()),
         )),
         ..Default::default()
     };
@@ -1330,37 +1006,6 @@ fn managed_oauth_card_hints_show_account_instead_of_website() {
         .as_deref(),
         Some("github.com")
     );
-
-    // xAI OAuth 反代卡
-    let xai_proxy = |account_id: Option<&str>| -> Provider {
-        serde_json::from_value(serde_json::json!({
-            "id": "claude-xai",
-            "name": "xAI (Grok)",
-            "websiteUrl": "https://x.ai/grok",
-            "settingsConfig": { "env": {} },
-            "meta": {
-                "providerType": "xai_oauth",
-                "authBinding": account_id.map(|id| serde_json::json!({
-                    "source": "managed_account",
-                    "authProvider": "xai_oauth",
-                    "accountId": id
-                }))
-            }
-        }))
-        .unwrap()
-    };
-    assert_eq!(
-        provider_hint(&AppType::Claude, &xai_proxy(None), &accounts).as_deref(),
-        Some("grok@x.ai")
-    );
-    assert_eq!(
-        provider_hint(&AppType::GrokBuild, &xai_proxy(Some("xai-2")), &accounts).as_deref(),
-        Some("work@x.ai")
-    );
-    assert_eq!(
-        provider_hint(&AppType::Claude, &xai_proxy(Some("deleted")), &accounts).as_deref(),
-        Some("x.ai")
-    );
 }
 
 #[test]
@@ -1406,22 +1051,6 @@ fn tray_account_labels_load_from_disk_reads_all_managed_stores() {
         .to_string(),
     )
     .unwrap();
-    std::fs::write(
-        dir.path().join("xai_oauth_auth.json"),
-        serde_json::json!({
-            "version": 1,
-            "accounts": {
-                "x1": {
-                    "account_id": "x1",
-                    "login": "grok@x.ai",
-                    "refresh_token": "rt",
-                    "authenticated_at": 100
-                }
-            }
-        })
-        .to_string(),
-    )
-    .unwrap();
 
     let loaded = TrayAccountLabels::load_from_disk(dir.path());
     assert_eq!(loaded.codex.resolve(None, true), Some("alice@openai.test"));
@@ -1430,7 +1059,6 @@ fn tray_account_labels_load_from_disk_reads_all_managed_stores() {
         Some("ChatGPT (ws-2)")
     );
     assert_eq!(loaded.copilot.resolve(None, true), Some("octocat"));
-    assert_eq!(loaded.xai.resolve(None, true), Some("grok@x.ai"));
 }
 
 #[test]
@@ -1464,7 +1092,7 @@ fn claude_bound_card_tray_usage_defaults_on_and_reads_its_account() {
 
     // 只读这个号的快照，不回落到默认登录的应用级缓存
     let cache = UsageCache::new();
-    let texts = en();
+    let texts = zh();
     let provider = claude_bound_provider(Some("acct-1"), None);
     let label = || {
         title(usage_view(
@@ -1485,7 +1113,7 @@ fn claude_bound_card_tray_usage_defaults_on_and_reads_its_account() {
         "acct-1".to_string(),
         make_quota("claude", true, vec![tier(TIER_FIVE_HOUR, 25.0)]),
     );
-    assert_eq!(label().as_deref(), Some("5-hour 75% left"));
+    assert_eq!(label().as_deref(), Some("5 小时剩余 75%"));
 }
 
 #[test]
@@ -1534,7 +1162,7 @@ fn managed_account_changes_invalidate_native_menu_status() {
     }
     let read_status = |store: &serde_json::Value| {
         std::fs::write(&path, store.to_string()).unwrap();
-        let (snapshots, mut status) = collect_status(&state, &en()).unwrap();
+        let (snapshots, mut status) = collect_status(&state, &zh()).unwrap();
         // Other tray tests exercise transient feedback concurrently.
         status.feedback = None;
         let claude = snapshots
@@ -1587,7 +1215,7 @@ fn managed_account_changes_invalidate_native_menu_status() {
 #[test]
 fn managed_codex_tray_uses_bound_account_after_switch_or_rebind() {
     let cache = UsageCache::new();
-    let texts = en();
+    let texts = zh();
     let first = codex_provider(Some("account-1"), Some(true));
     let mut second = codex_provider(Some("account-2"), Some(true));
     second.id = "second-provider".to_string();
@@ -1616,27 +1244,27 @@ fn managed_codex_tray_uses_bound_account_after_switch_or_rebind() {
         "account-1".to_string(),
         make_quota("codex_oauth", true, vec![tier(TIER_FIVE_HOUR, 12.0)]),
     );
-    assert_eq!(label(&first).as_deref(), Some("5-hour 88% left"));
+    assert_eq!(label(&first).as_deref(), Some("5 小时剩余 88%"));
     assert_eq!(label(&second), None);
     cache.put_codex_oauth(
         "account-2".to_string(),
         make_quota("codex_oauth", true, vec![tier(TIER_FIVE_HOUR, 25.0)]),
     );
-    assert_eq!(label(&second).as_deref(), Some("5-hour 75% left"));
+    assert_eq!(label(&second).as_deref(), Some("5 小时剩余 75%"));
     // Rebinding the same provider must select the new account's snapshot.
     second.id = first.id.clone();
-    assert_eq!(label(&second).as_deref(), Some("5-hour 75% left"));
+    assert_eq!(label(&second).as_deref(), Some("5 小时剩余 75%"));
     // A late response for the previous account cannot overwrite this label.
     cache.put_codex_oauth(
         "account-1".to_string(),
         make_quota("codex_oauth", true, vec![tier(TIER_FIVE_HOUR, 40.0)]),
     );
-    assert_eq!(label(&second).as_deref(), Some("5-hour 75% left"));
-    assert_eq!(label(&first).as_deref(), Some("5-hour 60% left"));
+    assert_eq!(label(&second).as_deref(), Some("5 小时剩余 75%"));
+    assert_eq!(label(&first).as_deref(), Some("5 小时剩余 60%"));
 
     let disabled = codex_provider(Some("account-2"), Some(false));
     assert_eq!(label(&disabled), None);
-    assert_eq!(label(&second).as_deref(), Some("5-hour 75% left"));
+    assert_eq!(label(&second).as_deref(), Some("5 小时剩余 75%"));
     cache.put_codex_oauth(
         "account-2".to_string(),
         SubscriptionQuota::error(
@@ -1650,7 +1278,7 @@ fn managed_codex_tray_uses_bound_account_after_switch_or_rebind() {
         usage_view(&cache, &texts, &AppType::Codex, &second, &second.id),
         Some(QuotaView::Failed(QuotaFailure::LoginExpired))
     );
-    assert_eq!(label(&first).as_deref(), Some("5-hour 60% left"));
+    assert_eq!(label(&first).as_deref(), Some("5 小时剩余 60%"));
 }
 
 #[test]
@@ -1669,14 +1297,14 @@ fn native_codex_tray_still_uses_cli_subscription() {
     assert_eq!(
         title(usage_view(
             &cache,
-            &en(),
+            &zh(),
             &AppType::Codex,
             &native,
             &native.id
         ))
         .map(|(text, _)| text)
         .as_deref(),
-        Some("5-hour 75% left")
+        Some("5 小时剩余 75%")
     );
 }
 
@@ -1688,7 +1316,7 @@ fn cli_subscription_tray_reads_the_cache_the_card_writes() {
         tray_usage_source(&AppType::Claude, &native),
         Some(TrayUsageSource::Subscription)
     );
-    let view = || usage_view(&cache, &en(), &AppType::Claude, &native, &native.id);
+    let view = || usage_view(&cache, &zh(), &AppType::Claude, &native, &native.id);
 
     // 脚本缓存里的同供应商结果不能盖住订阅缓存。
     cache.put_script(
@@ -1715,20 +1343,7 @@ fn cli_subscription_tray_reads_the_cache_the_card_writes() {
     );
     assert_eq!(
         title(view()).map(|(text, _)| text).as_deref(),
-        Some("5-hour 75% left")
-    );
-
-    // xAI OAuth 的额度属于 SuperGrok 账号：不沿用应用级订阅缓存（没绑账号时按授权中心的
-    // 默认账号取，一个账号都没有时退回脚本路径，取决于本机，这里不断言是哪一种）。
-    let mut xai = codex_provider(None, Some(true));
-    xai.meta.as_mut().unwrap().provider_type = Some("xai_oauth".to_string());
-    assert_ne!(
-        tray_usage_source(&AppType::Claude, &xai),
-        Some(TrayUsageSource::Subscription)
-    );
-    assert_eq!(
-        title(usage_view(&cache, &en(), &AppType::Claude, &xai, "xai")),
-        None
+        Some("5 小时剩余 75%")
     );
 }
 
@@ -1770,7 +1385,6 @@ fn snapshot(app: AppType, mode: TrayMode, providers: Vec<ProviderEntry>) -> AppS
         quota: None,
         service_down: false,
         needs_attention: false,
-        profiles: None,
     }
 }
 
@@ -1837,7 +1451,7 @@ fn top_level_order_is_open_apps_lightweight_website_quit() {
             TrayMode::Direct,
             vec![entry("kimi", "Kimi For Coding")],
         ),
-        snapshot(AppType::GrokBuild, TrayMode::Direct, vec![]),
+        snapshot(AppType::Codex, TrayMode::Direct, vec![]),
     ];
     let menu = model(&[], &apps);
     assert_eq!(
@@ -1846,7 +1460,7 @@ fn top_level_order_is_open_apps_lightweight_website_quit() {
             "打开 CC Switch",
             "---",
             "Claude Code · Kimi For Coding",
-            "Grok Build · 添加供应商…",
+            "Codex · 添加供应商…",
             "---",
             "轻量模式",
             "---",
@@ -1854,7 +1468,7 @@ fn top_level_order_is_open_apps_lightweight_website_quit() {
             "退出 CC Switch",
         ]
     );
-    assert!(matches!(&menu[3], TrayEntry::Item { id, .. } if id == "nav:add:grokbuild"));
+    assert!(matches!(&menu[3], TrayEntry::Item { id, .. } if id == "nav:add:codex"));
     assert!(matches!(&menu[8], TrayEntry::Item { id, .. } if id == "quit"));
 }
 
@@ -1943,21 +1557,21 @@ fn agy_route_submenu_explains_why_cards_cannot_route() {
 
 #[test]
 fn route_submenu_disables_official_plans_with_the_reason() {
-    let mut official = entry("xai", "xAI Official");
+    let mut official = entry("openai", "OpenAI Official");
     official.official = true;
     official.blocked_from_routing = true;
     let app = snapshot(
-        AppType::GrokBuild,
+        AppType::Codex,
         TrayMode::Route,
         vec![entry("or", "OpenRouter"), official],
     );
     let menu = model(&[], &[app]);
-    assert_eq!(text_of(&menu[2]), "Grok Build · 路由 · OpenRouter");
-    let children = children_of(&menu, &AppType::GrokBuild);
+    assert_eq!(text_of(&menu[2]), "Codex · 路由 · OpenRouter");
+    let children = children_of(&menu, &AppType::Codex);
     assert_eq!(text_of(&children[0]), "路由");
     assert!(
         matches!(&children[2], TrayEntry::Item { enabled: false, text, .. }
-        if text == "xAI Official（官方订阅不经过路由）")
+        if text == "OpenAI Official（官方订阅不经过路由）")
     );
 }
 
@@ -2169,44 +1783,6 @@ fn app_row_title_writes_every_tier_including_the_roomy_five_hour_one() {
 }
 
 #[test]
-fn projects_live_inside_the_app_submenu() {
-    let mut app = snapshot(
-        AppType::Codex,
-        TrayMode::Direct,
-        vec![entry("deepseek", "DeepSeek")],
-    );
-    app.profiles = Some(ProfileSection {
-        scope: "codex",
-        items: vec![
-            ("p1".to_string(), "个人项目".to_string()),
-            ("p2".to_string(), "公司项目".to_string()),
-        ],
-        current: Some("p2".to_string()),
-    });
-    let children = children_of(&model(&[], &[app]), &AppType::Codex);
-    assert_eq!(
-        texts_of(&children),
-        [
-            "直连",
-            "DeepSeek",
-            "---",
-            "项目",
-            "不使用项目",
-            "个人项目",
-            "公司项目",
-            "---",
-            "打开 Codex 页面"
-        ]
-    );
-    assert!(
-        matches!(&children[4], TrayEntry::Check { id, checked: false, .. } if id == "profile_none_codex")
-    );
-    assert!(
-        matches!(&children[6], TrayEntry::Check { id, checked: true, .. } if id == "profile_codex_p2")
-    );
-}
-
-#[test]
 fn long_and_duplicate_names_stay_readable() {
     let long = "An Extremely Long Provider Name That Keeps Going On";
     let mut first = entry("a", "OpenAI Official");
@@ -2222,10 +1798,10 @@ fn long_and_duplicate_names_stay_readable() {
 
 #[test]
 fn lightweight_mode_is_a_check_item() {
-    let menu = build_menu_model(&en(), &MenuStatus::default(), &[], true, now());
+    let menu = build_menu_model(&zh(), &MenuStatus::default(), &[], true, now());
     assert!(menu.iter().any(|entry| matches!(entry,
         TrayEntry::Check { id, checked: true, text, .. }
-            if id == "lightweight_mode" && text == "Lightweight mode")));
+            if id == "lightweight_mode" && text == "轻量模式")));
 }
 
 #[test]
@@ -2240,9 +1816,9 @@ fn stack_header_falls_back_to_the_generic_word_without_a_default() {
     let children = children_of(&model(&[], &[app.clone()]), &AppType::Claude);
     assert_eq!(text_of(&children[0]), "聚合 · 默认供应商");
     app.current_id = Some("deepseek".to_string());
-    let menu = build_menu_model(&en(), &MenuStatus::default(), &[app], false, now());
+    let menu = build_menu_model(&zh(), &MenuStatus::default(), &[app], false, now());
     let children = children_of(&menu, &AppType::Claude);
-    assert_eq!(text_of(&children[0]), "Aggregation · Default: DeepSeek");
+    assert_eq!(text_of(&children[0]), "聚合 · 默认 DeepSeek");
 }
 
 #[test]
@@ -2260,10 +1836,6 @@ fn quit_says_the_routing_service_stops_only_while_it_is_in_use() {
     };
     assert_eq!(quit_text(&zh(), false), "退出 CC Switch");
     assert_eq!(quit_text(&zh(), true), "退出 CC Switch（路由服务会停止）");
-    assert_eq!(
-        quit_text(&en(), true),
-        "Quit CC Switch (stops the routing service)"
-    );
     for &language in crate::settings::LANGUAGES {
         let texts = TrayTexts::from_language(language);
         assert_ne!(texts.quit, texts.quit_stops_routing, "{language}");
@@ -2273,11 +1845,7 @@ fn quit_says_the_routing_service_stops_only_while_it_is_in_use() {
         );
         assert!(texts.header_stack_default.contains("{name}"), "{language}");
         assert!(texts.tooltip_problem.contains("{problem}"), "{language}");
-        for template in [
-            texts.feedback_switched,
-            texts.feedback_stack_default,
-            texts.feedback_profile,
-        ] {
+        for template in [texts.feedback_switched, texts.feedback_stack_default] {
             assert!(
                 template.contains("{app}") && template.contains("{name}"),
                 "{language}: {template}"
@@ -2304,7 +1872,7 @@ fn tooltip_names_the_first_problem_and_is_plain_otherwise() {
         app: AppType::Codex,
         reason: "x".repeat(500),
     }];
-    assert!(tray_tooltip(&en(), &long).chars().count() <= MAX_TOOLTIP_CHARS);
+    assert!(tray_tooltip(&zh(), &long).chars().count() <= MAX_TOOLTIP_CHARS);
 }
 
 #[test]
@@ -2341,7 +1909,7 @@ fn problem_dot_sits_bottom_right_with_a_clear_ring() {
 #[test]
 fn feedback_only_for_switches_that_need_a_client_restart() {
     let name = || "DeepSeek".to_string();
-    for app in [AppType::Codex, AppType::Gemini, AppType::GrokBuild] {
+    for app in [AppType::Codex, AppType::Agy] {
         assert_eq!(
             switch_feedback(&app, TrayMode::Direct, name()),
             Some(TrayFeedback::Switched {
@@ -2415,22 +1983,12 @@ fn feedback_row_is_a_grey_line_after_the_problems() {
     assert_eq!(
         feedback_text(
             &zh(),
-            &TrayFeedback::ProfileApplied {
-                app: AppType::Claude,
-                name: "公司项目".to_string()
-            }
-        ),
-        "已把项目「公司项目」用到 Claude Code"
-    );
-    assert_eq!(
-        feedback_text(
-            &en(),
             &TrayFeedback::Switched {
                 app: AppType::ClaudeDesktop,
                 name: "DeepSeek".to_string()
             }
         ),
-        "Claude Desktop switched to DeepSeek. Restart Claude Desktop to apply"
+        "Claude Desktop 已切换到 DeepSeek，重启 Claude Desktop 后生效"
     );
 }
 
@@ -2480,9 +2038,9 @@ fn nav_ids_parse_into_navigation_requests() {
         })
     );
     assert_eq!(
-        parse_nav_id("nav:add:grokbuild"),
+        parse_nav_id("nav:add:agy"),
         Some(TrayNavigation {
-            app: Some("grokbuild".to_string()),
+            app: Some("agy".to_string()),
             intent: Some("add".to_string()),
             ..Default::default()
         })
@@ -2534,7 +2092,7 @@ fn problems_drop_attach_failures_once_the_app_routes_again() {
 
 fn additive(added: Option<Vec<&str>>) -> AppSnapshot {
     let mut snapshot = snapshot(
-        AppType::OpenCode,
+        AppType::Copilot,
         TrayMode::Additive,
         vec![entry("a", "Alpha"), entry("b", "Beta")],
     );
@@ -2555,7 +2113,7 @@ fn managed_flag_decides_what_is_added_for_apps_without_a_live_read() {
     let row = |id: &str, managed: serde_json::Value| {
         let mut row = provider(
             serde_json::json!({ "liveConfigManaged": managed }),
-            serde_json::json!({}),
+            serde_json::json!({ "provider": { "type": "openai", "baseUrl": "https://example.com" }, "models": [] }),
         );
         row.id = id.to_string();
         (id.to_string(), row)
@@ -2567,36 +2125,28 @@ fn managed_flag_decides_what_is_added_for_apps_without_a_live_read() {
     .into_iter()
     .collect();
 
-    for app in [
-        AppType::Mcode,
-        AppType::Kimi,
-        AppType::Dsh,
-        AppType::WorkBuddy,
-        AppType::Codebuddy,
-    ] {
-        assert_eq!(
-            added_provider_ids(&db, &app, &rows),
-            Some(vec!["in".to_string()]),
-            "{app:?}"
-        );
-    }
+    assert_eq!(
+        added_provider_ids(&db, &AppType::Copilot, &rows),
+        Some(vec!["in".to_string()]),
+        "Copilot"
+    );
 }
 
 #[test]
 fn additive_rows_check_what_is_added_and_click_to_add() {
     let snapshot = additive(Some(vec!["a"]));
-    assert_eq!(app_row_title(&zh(), &snapshot), "OpenCode · 已添加 1 家");
+    assert_eq!(app_row_title(&zh(), &snapshot), "Copilot CLI · 已添加 1 家");
     assert_eq!(
         provider_rows(&zh(), &snapshot),
         vec![
-            TrayEntry::check("prov:opencode:a", "Alpha", true, true),
-            TrayEntry::check("prov:opencode:b", "Beta", true, false),
+            TrayEntry::check("prov:copilot:a", "Alpha", true, true),
+            TrayEntry::check("prov:copilot:b", "Beta", true, false),
         ]
     );
     assert_eq!(
-        switch_feedback(&AppType::OpenCode, TrayMode::Additive, "Beta".into()),
+        switch_feedback(&AppType::Copilot, TrayMode::Additive, "Beta".into()),
         Some(TrayFeedback::Added {
-            app: AppType::OpenCode,
+            app: AppType::Copilot,
             name: "Beta".into()
         })
     );
@@ -2605,12 +2155,15 @@ fn additive_rows_check_what_is_added_and_click_to_add() {
 #[test]
 fn additive_rows_cannot_be_clicked_when_the_config_is_unreadable() {
     let snapshot = additive(None);
-    assert_eq!(app_row_title(&zh(), &snapshot), "OpenCode · 读不到配置文件");
+    assert_eq!(
+        app_row_title(&zh(), &snapshot),
+        "Copilot CLI · 读不到配置文件"
+    );
     assert_eq!(
         provider_rows(&zh(), &snapshot),
         vec![
-            TrayEntry::label("info:opencode:blocked:a", "Alpha"),
-            TrayEntry::label("info:opencode:blocked:b", "Beta"),
+            TrayEntry::label("info:copilot:blocked:a", "Alpha"),
+            TrayEntry::label("info:copilot:blocked:b", "Beta"),
         ]
     );
 }
@@ -2618,7 +2171,7 @@ fn additive_rows_cannot_be_clicked_when_the_config_is_unreadable() {
 #[test]
 fn official_cards_in_additive_apps_open_the_app_and_are_not_counted_as_models() {
     let db = crate::database::Database::memory().unwrap();
-    for app in [AppType::Copilot, AppType::WorkBuddy, AppType::Codebuddy] {
+    for app in [AppType::Copilot] {
         let mut official = provider(
             serde_json::json!({"liveConfigManaged": true}),
             serde_json::json!({}),
@@ -2637,7 +2190,7 @@ fn official_cards_in_additive_apps_open_the_app_and_are_not_counted_as_models() 
             vec![login, entry("custom", "Custom")],
         );
         snapshot.added = Some(vec!["custom".into()]);
-        let rows = provider_rows(&en(), &snapshot);
+        let rows = provider_rows(&zh(), &snapshot);
         let card_id = format!("nav:app:{app}:card:login");
         assert_eq!(rows[0], TrayEntry::item(card_id.clone(), "Official"));
         assert_eq!(
@@ -2653,7 +2206,7 @@ fn official_cards_in_additive_apps_open_the_app_and_are_not_counted_as_models() 
             TrayEntry::check(format!("prov:{app}:custom"), "Custom", true, true)
         );
         snapshot.added = None;
-        assert_eq!(provider_rows(&en(), &snapshot)[0], rows[0]);
+        assert_eq!(provider_rows(&zh(), &snapshot)[0], rows[0]);
     }
     // Legacy Copilot login cards need no explicit official category.
     assert!(provider_opens_app(
@@ -2670,10 +2223,8 @@ fn official_cards_in_additive_apps_open_the_app_and_are_not_counted_as_models() 
 }
 
 struct AdditiveTrayFixture {
-    previous_settings: crate::settings::AppSettings,
     _env: crate::test_support::EnvVars,
     state: AppState,
-    config: std::path::PathBuf,
     _home: tempfile::TempDir,
 }
 
@@ -2681,58 +2232,13 @@ impl AdditiveTrayFixture {
     fn new() -> Self {
         let home = tempfile::tempdir().unwrap();
         let env = crate::test_support::EnvVars::new().set("CC_SWITCH_TEST_HOME", home.path());
-        let previous_settings = crate::settings::get_settings();
-        let directory = home.path().join("opencode");
-        std::fs::create_dir_all(&directory).unwrap();
-        crate::settings::update_settings(crate::settings::AppSettings {
-            opencode_config_dir: Some(directory.to_string_lossy().into_owned()),
-            ..Default::default()
-        })
-        .unwrap();
         Self {
-            previous_settings,
             _env: env,
             state: AppState::new(std::sync::Arc::new(
                 crate::database::Database::memory().unwrap(),
             )),
-            config: directory.join("opencode.json"),
             _home: home,
         }
-    }
-
-    fn save(&self, id: &str, category: Option<&str>) {
-        let mut row = Provider::with_id(
-            id.into(),
-            id.into(),
-            serde_json::json!({
-                "npm": "@ai-sdk/openai-compatible", "models": {"test": {"name": "Test"}}
-            }),
-            None,
-        );
-        row.category = category.map(str::to_string);
-        self.state
-            .db
-            .save_provider(&AppType::OpenCode, &row)
-            .unwrap();
-    }
-
-    fn break_row(&self, id: &str) {
-        self.state
-            .db
-            .conn
-            .lock()
-            .unwrap()
-            .execute(
-                "UPDATE providers SET meta = '{' WHERE app_type = 'opencode' AND id = ?1",
-                [id],
-            )
-            .unwrap();
-    }
-}
-
-impl Drop for AdditiveTrayFixture {
-    fn drop(&mut self) {
-        crate::settings::update_settings(self.previous_settings.clone()).unwrap();
     }
 }
 
@@ -2776,172 +2282,6 @@ fn all_apps_include_antigravity_once_with_its_selected_provider_card() {
         .find(|row| row.id == "prov:agy:other")
         .unwrap();
     assert!(other.enabled && !other.checked);
-}
-
-#[test]
-#[serial_test::serial]
-fn tray_adds_readable_providers_even_when_another_row_is_broken_and_never_removes() {
-    let fixture = AdditiveTrayFixture::new();
-    fixture.save("good", None);
-    fixture.save("broken", None);
-    fixture.break_row("broken");
-    assert!(matches!(
-        add_provider_from_tray(&fixture.state, &AppType::OpenCode, "good").unwrap(),
-        ClickOutcome::Switched {
-            mode: TrayMode::Additive,
-            ..
-        }
-    ));
-    assert!(crate::opencode_config::get_providers()
-        .unwrap()
-        .contains_key("good"));
-    let saved = std::fs::read(&fixture.config).unwrap();
-    assert!(matches!(
-        add_provider_from_tray(&fixture.state, &AppType::OpenCode, "good").unwrap(),
-        ClickOutcome::Unchanged
-    ));
-    assert_eq!(std::fs::read(&fixture.config).unwrap(), saved);
-    assert!(add_provider_from_tray(&fixture.state, &AppType::OpenCode, "broken").is_err());
-}
-
-#[test]
-#[serial_test::serial]
-fn tray_add_does_not_overwrite_an_unreadable_live_config() {
-    let fixture = AdditiveTrayFixture::new();
-    fixture.save("good", None);
-    std::fs::write(&fixture.config, "{broken").unwrap();
-    assert!(matches!(
-        add_provider_from_tray(&fixture.state, &AppType::OpenCode, "good").unwrap(),
-        ClickOutcome::Unchanged
-    ));
-    assert_eq!(std::fs::read_to_string(&fixture.config).unwrap(), "{broken");
-}
-
-#[test]
-#[serial_test::serial]
-fn omo_membership_uses_its_category_and_ignores_unreadable_rows() {
-    let fixture = AdditiveTrayFixture::new();
-    fixture.save("model", None);
-    fixture.save("omo", Some("omo"));
-    fixture.save("broken", Some("omo-slim"));
-    fixture
-        .state
-        .db
-        .set_omo_provider_current(&AppType::OpenCode, "broken", "omo-slim")
-        .unwrap();
-    fixture.break_row("broken");
-    std::fs::write(&fixture.config, r#"{"provider":{"model":{},"omo":{}}}"#).unwrap();
-    let rows = fixture
-        .state
-        .db
-        .get_provider_rows(&AppType::OpenCode)
-        .unwrap()
-        .readable;
-    assert_eq!(
-        added_provider_ids(&fixture.state.db, &AppType::OpenCode, &rows),
-        Some(vec!["model".into()])
-    );
-    fixture
-        .state
-        .db
-        .set_omo_provider_current(&AppType::OpenCode, "omo", "omo")
-        .unwrap();
-    let ids = added_provider_ids(&fixture.state.db, &AppType::OpenCode, &rows).unwrap();
-    assert_eq!(ids.len(), 2);
-    assert!(ids.contains(&"model".into()));
-    assert!(ids.contains(&"omo".into()));
-}
-
-#[test]
-#[serial_test::serial]
-fn external_membership_changes_invalidate_the_native_menu_status() {
-    let fixture = AdditiveTrayFixture::new();
-    fixture.save("model", None);
-    std::fs::write(&fixture.config, r#"{"provider":{"model":{}}}"#).unwrap();
-    let (_, before) = collect_status(&fixture.state, &en()).unwrap();
-    assert_eq!(
-        collect_status(&fixture.state, &en()).unwrap().1,
-        before,
-        "unchanged configs must not keep rebuilding an open menu"
-    );
-    std::fs::write(&fixture.config, "{}").unwrap();
-    let (_, removed) = collect_status(&fixture.state, &en()).unwrap();
-    assert_ne!(before, removed);
-    std::fs::write(&fixture.config, "{broken").unwrap();
-    let (_, unreadable) = collect_status(&fixture.state, &en()).unwrap();
-    assert_ne!(removed, unreadable);
-    std::fs::write(&fixture.config, "{}").unwrap();
-    assert_eq!(collect_status(&fixture.state, &en()).unwrap().1, removed);
-}
-
-struct ZCodeTrayFixture {
-    previous_settings: crate::settings::AppSettings,
-    _env: crate::test_support::EnvVars,
-    db: crate::database::Database,
-    config: std::path::PathBuf,
-    _home: tempfile::TempDir,
-}
-
-impl ZCodeTrayFixture {
-    fn new() -> Self {
-        let home = tempfile::tempdir().unwrap();
-        let env = crate::test_support::EnvVars::new().set("CC_SWITCH_TEST_HOME", home.path());
-        let previous_settings = crate::settings::get_settings();
-        let zcode_dir = home.path().join("zcode");
-        let v2_dir = zcode_dir.join("v2");
-        std::fs::create_dir_all(&v2_dir).unwrap();
-        crate::settings::update_settings(crate::settings::AppSettings {
-            zcode_config_dir: Some(zcode_dir.to_string_lossy().into_owned()),
-            ..Default::default()
-        })
-        .unwrap();
-        Self {
-            previous_settings,
-            _env: env,
-            db: crate::database::Database::memory().unwrap(),
-            config: v2_dir.join("provider_config.json"),
-            _home: home,
-        }
-    }
-}
-
-impl Drop for ZCodeTrayFixture {
-    fn drop(&mut self) {
-        crate::settings::update_settings(self.previous_settings.clone()).unwrap();
-    }
-}
-
-#[test]
-#[serial_test::serial]
-fn zcode_membership_reads_live_config_and_disables_when_unreadable() {
-    let fixture = ZCodeTrayFixture::new();
-    let mut rows = indexmap::IndexMap::new();
-    for id in ["z1", "z2"] {
-        let mut row = provider(serde_json::json!({}), serde_json::json!({}));
-        row.id = id.to_string();
-        rows.insert(id.to_string(), row);
-    }
-
-    assert_eq!(
-        added_provider_ids(&fixture.db, &AppType::ZCode, &rows),
-        Some(vec![])
-    );
-
-    std::fs::write(
-        &fixture.config,
-        r#"{"config":{"providerConfigRules":{"providerRules":[{"providerId":"z1","config":{}},{"providerId":"external","config":{}}]}}}"#,
-    )
-    .unwrap();
-    assert_eq!(
-        added_provider_ids(&fixture.db, &AppType::ZCode, &rows),
-        Some(vec!["z1".to_string()])
-    );
-
-    std::fs::write(&fixture.config, "{broken").unwrap();
-    assert_eq!(
-        added_provider_ids(&fixture.db, &AppType::ZCode, &rows),
-        None
-    );
 }
 
 // ─── Antigravity ───
@@ -3058,27 +2398,20 @@ fn agy_quota_shows_every_window_including_the_weekly_limits() {
             tier(agy::TIER_AGY_THIRD_PARTY_WEEKLY, 30.0),
         ],
     );
-    let (text, almost_out) = title(format_subscription_quota(&en(), &quota)).expect("lines");
+    let (text, almost_out) = title(format_subscription_quota(&zh(), &quota)).expect("lines");
     // 每档各一行：周限不再被同模型的 5 小时档挤掉
     assert_eq!(
         text,
-        "Gemini 5-hour 90% left · Gemini weekly 40% left · Claude 5-hour 5% left · \
-         Claude weekly 70% left · Argon weekly 100% left"
+        "Gemini 5 小时剩余 90% · Gemini 每周剩余 40% · Claude 5 小时剩余 5% · \
+         Claude 每周剩余 70% · Argon 每周剩余 100%"
     );
     assert!(almost_out);
-    let (text, _) = title(format_subscription_quota(&zh(), &quota)).expect("lines");
-    assert!(text.contains("Gemini 每周"), "{text}");
-    assert!(text.contains("Claude 每周"), "{text}");
 }
 
 #[test]
 fn shown_tray_apps_follow_app_page_order_and_visibility() {
     let settings = crate::settings::AppSettings {
-        app_order: Some(
-            ["opencode", "agy", "codex", "claude"]
-                .map(String::from)
-                .to_vec(),
-        ),
+        app_order: Some(["agy", "codex", "claude"].map(String::from).to_vec()),
         visible_apps: Some(crate::settings::VisibleApps {
             claude_desktop: false,
             ..Default::default()
@@ -3089,26 +2422,7 @@ fn shown_tray_apps_follow_app_page_order_and_visibility() {
     // 跟在默认顺序里它们前一个应用之后
     assert_eq!(
         shown_tray_apps(&settings),
-        vec![
-            AppType::OpenCode,
-            AppType::OpenClaw,
-            AppType::Hermes,
-            AppType::Pi,
-            AppType::Mcode,
-            AppType::Kimi,
-            AppType::Dsh,
-            AppType::Agy,
-            AppType::Omp,
-            AppType::Copilot,
-            AppType::WorkBuddy,
-            AppType::Codebuddy,
-            AppType::ZCode,
-            AppType::Qoder,
-            AppType::Codex,
-            AppType::Gemini,
-            AppType::GrokBuild,
-            AppType::Claude,
-        ]
+        vec![AppType::Agy, AppType::Copilot, AppType::Codex, AppType::Claude]
     );
     assert_eq!(
         shown_tray_apps(&crate::settings::AppSettings::default()),
@@ -3179,45 +2493,42 @@ fn panel_quota_emits_short_labels_and_distinguishes_monthly_and_kimi_tiers() {
         ],
     );
 
-    let en_view = format_subscription_quota(&en(), &monthly_quota).expect("en lines");
-    let en_panel = panel_quota(&en(), &en_view, now, Some(2));
-    let en_labels: Vec<_> = en_panel
+    let zh_view = format_subscription_quota(&zh(), &monthly_quota).expect("zh lines");
+    let zh_panel = panel_quota(&zh(), &zh_view, now, Some(2));
+    let zh_labels: Vec<_> = zh_panel
         .lines
         .iter()
         .map(|line| line.short_label.as_deref())
         .collect();
     assert_eq!(
-        en_labels,
+        zh_labels,
         vec![
             Some("5h"),
             Some("7d"),
             Some("Mo"),
             Some("Mo total"),
             Some("Mo code"),
-            Some("Credits"),
+            Some("额度"),
         ]
     );
-    assert_eq!(en_panel.reset_credits, Some(2));
-    assert!(!en_panel.shows_used);
+    assert_eq!(zh_panel.reset_credits, Some(2));
+    assert!(!zh_panel.shows_used);
 
     // 滚动 30 天窗口与自然月区分
     let thirty_day_quota = make_quota("codex", true, vec![tier(s::TIER_THIRTY_DAY, 25.0)]);
-    let thirty_en = panel_quota(
-        &en(),
-        &format_subscription_quota(&en(), &thirty_day_quota).expect("30d en"),
+    let thirty_zh = panel_quota(
+        &zh(),
+        &format_subscription_quota(&zh(), &thirty_day_quota).expect("30d zh"),
         now,
         None,
     );
-    assert_eq!(thirty_en.lines[0].short_label.as_deref(), Some("30d"));
+    assert_eq!(thirty_zh.lines[0].short_label.as_deref(), Some("30d"));
 
-    // Antigravity & Gemini 模型短名
+    // Antigravity 模型短名
     let model_quota = make_quota(
         "agy",
         true,
         vec![
-            tier(s::TIER_GEMINI_PRO, 10.0),
-            tier(s::TIER_GEMINI_FLASH, 20.0),
-            tier(s::TIER_GEMINI_FLASH_LITE, 30.0),
             tier(agy::TIER_AGY_GEMINI_FIVE_HOUR, 15.0),
             tier(agy::TIER_AGY_GEMINI_WEEKLY, 5.0),
             tier(agy::TIER_AGY_THIRD_PARTY_FIVE_HOUR, 25.0),
@@ -3239,9 +2550,6 @@ fn panel_quota_emits_short_labels_and_distinguishes_monthly_and_kimi_tiers() {
     assert_eq!(
         model_labels,
         vec![
-            Some("Pro"),
-            Some("Flash"),
-            Some("Lite"),
             Some("Gemini 5h"),
             Some("Gemini 7d"),
             Some("Claude 5h"),
@@ -3276,7 +2584,7 @@ fn panel_quota_serializes_shows_used_only_when_enabled() {
     let now = chrono::Local::now();
     let quota = make_quota("claude", true, vec![tier(s::TIER_FIVE_HOUR, 35.0)]);
 
-    let left_texts = en();
+    let left_texts = zh();
     let left_view = format_subscription_quota(&left_texts, &quota).expect("left");
     let left_json = serde_json::to_value(panel_quota(&left_texts, &left_view, now, None)).unwrap();
     assert!(left_json.get("showsUsed").is_none());
@@ -3284,7 +2592,7 @@ fn panel_quota_serializes_shows_used_only_when_enabled() {
 
     let used_texts = TrayTexts {
         quota_used: true,
-        ..en()
+        ..zh()
     };
     let used_view = format_subscription_quota(&used_texts, &quota).expect("used");
     let used_json = serde_json::to_value(panel_quota(&used_texts, &used_view, now, None)).unwrap();

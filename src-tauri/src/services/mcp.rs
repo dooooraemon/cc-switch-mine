@@ -22,20 +22,7 @@ pub struct McpAppSyncOutcome {
 /// 这些应用的 live 写入和数据库提交在同一步完成（各自的 `sync_and_commit`），
 /// 保存/删除之后的逐应用同步和移除要跳过它们。
 fn commits_with_db(app: &AppType) -> bool {
-    matches!(
-        app,
-        AppType::Mcode
-            | AppType::Kimi
-            | AppType::Pi
-            | AppType::Agy
-            | AppType::Dsh
-            | AppType::Omp
-            | AppType::Copilot
-            | AppType::Codebuddy
-            | AppType::WorkBuddy
-            | AppType::ZCode
-            | AppType::Qoder
-    )
+    matches!(app, AppType::Agy | AppType::Copilot)
 }
 
 impl McpService {
@@ -60,12 +47,6 @@ impl McpService {
             .map(|s| s.apps.clone())
             .unwrap_or_default();
 
-        // Keep our disabled OMP tombstone in step with edits while the checkbox is off.
-        let managed_omp = server.apps.omp
-            || prev_apps.omp
-            || previous.as_ref().is_some_and(|saved| {
-                mcp::omp::is_disabled_managed(&saved.id, &saved.server).unwrap_or(false)
-            });
         // Native MCP writes and managed state commit together.
         let save_with_copilot = || {
             if server.apps.copilot || prev_apps.copilot {
@@ -78,122 +59,14 @@ impl McpService {
                 state.db.save_mcp_server(&server)
             }
         };
-        let save_with_omp = || {
-            if managed_omp {
-                mcp::omp::sync_and_commit(
-                    &server.id,
-                    mcp::omp::OmpChange::from_previous(
-                        &server.server,
-                        previous
-                            .as_ref()
-                            .map(|s| &s.server)
-                            .unwrap_or(&server.server),
-                        server.apps.omp,
-                    ),
-                    save_with_copilot,
-                )
-            } else {
-                save_with_copilot()
-            }
-        };
-        // MCode / Pi 的文件和数据库一起提交：任一步失败都恢复原样
-        let save_with_workbuddy = || {
-            if server.apps.workbuddy || prev_apps.workbuddy {
-                mcp::workbuddy::sync_and_commit(
-                    &server.id,
-                    server.apps.workbuddy.then_some(&server.server),
-                    save_with_omp,
-                )
-            } else {
-                save_with_omp()
-            }
-        };
-        let save_with_codebuddy = || {
-            if server.apps.codebuddy || prev_apps.codebuddy {
-                mcp::codebuddy::sync_and_commit(
-                    &server.id,
-                    server.apps.codebuddy.then_some(&server.server),
-                    save_with_workbuddy,
-                )
-            } else {
-                save_with_workbuddy()
-            }
-        };
-        let save_with_dsh = || {
-            if server.apps.dsh || prev_apps.dsh {
-                mcp::dsh::sync_and_commit(
-                    &server.id,
-                    server.apps.dsh.then_some(&server.server),
-                    save_with_codebuddy,
-                )
-            } else {
-                save_with_codebuddy()
-            }
-        };
-        let save_with_kimi = || {
-            if server.apps.kimi || prev_apps.kimi {
-                mcp::kimi::sync_and_commit(
-                    &server.id,
-                    server.apps.kimi.then_some(&server.server),
-                    save_with_dsh,
-                )
-            } else {
-                save_with_dsh()
-            }
-        };
-        let save_with_agy = || {
-            if server.apps.agy || prev_apps.agy {
-                mcp::agy::sync_and_commit(
-                    &server.id,
-                    mcp::agy::AgyChange::from_enabled(server.apps.agy.then_some(&server.server)),
-                    save_with_kimi,
-                )
-            } else {
-                save_with_kimi()
-            }
-        };
-        let save_with_pi = || {
-            if server.apps.pi || prev_apps.pi {
-                mcp::pi::sync_and_commit(
-                    &state.db,
-                    &server.id,
-                    mcp::pi::PiChange::from_enabled(server.apps.pi.then_some(&server.server)),
-                    save_with_agy,
-                )
-            } else {
-                save_with_agy()
-            }
-        };
-        let save_with_zcode = || {
-            if server.apps.zcode || prev_apps.zcode {
-                mcp::zcode::sync_and_commit(
-                    &server.id,
-                    server.apps.zcode.then_some(&server.server),
-                    save_with_pi,
-                )
-            } else {
-                save_with_pi()
-            }
-        };
-        let save_with_qoder = || {
-            if server.apps.qoder || prev_apps.qoder {
-                mcp::qoder::sync_and_commit(
-                    &server.id,
-                    server.apps.qoder.then_some(&server.server),
-                    save_with_zcode,
-                )
-            } else {
-                save_with_zcode()
-            }
-        };
-        if server.apps.mcode || prev_apps.mcode {
-            mcp::mcode::sync_and_commit(
+        if server.apps.agy || prev_apps.agy {
+            mcp::agy::sync_and_commit(
                 &server.id,
-                server.apps.mcode.then_some(&server.server),
-                save_with_qoder,
+                mcp::agy::AgyChange::from_enabled(server.apps.agy.then_some(&server.server)),
+                save_with_copilot,
             )?;
         } else {
-            save_with_qoder()?;
+            save_with_copilot()?;
         }
 
         // 处理禁用：若旧版本启用但新版本取消，则需要从该应用的 live 配置移除
@@ -226,96 +99,10 @@ impl McpService {
                     mcp::copilot::forget_options_and_commit(id, || state.db.delete_mcp_server(id))
                 }
             };
-            let delete_with_workbuddy = || {
-                if server.apps.workbuddy {
-                    mcp::workbuddy::sync_and_commit(id, None, delete_with_copilot)
-                } else {
-                    delete_with_copilot()
-                }
-            };
-            let delete_with_codebuddy = || {
-                if server.apps.codebuddy {
-                    mcp::codebuddy::sync_and_commit(id, None, delete_with_workbuddy)
-                } else {
-                    delete_with_workbuddy()
-                }
-            };
-            let delete_with_dsh = || {
-                if server.apps.dsh {
-                    mcp::dsh::sync_and_commit(id, None, delete_with_codebuddy)
-                } else {
-                    delete_with_codebuddy()
-                }
-            };
-            let delete_with_kimi = || {
-                if server.apps.kimi {
-                    mcp::kimi::sync_and_commit(id, None, delete_with_dsh)
-                } else {
-                    delete_with_dsh()
-                }
-            };
-            let delete_with_omp = || {
-                if server.apps.omp {
-                    mcp::omp::sync_and_commit(
-                        id,
-                        mcp::omp::OmpChange::Remove(Some(&server.server)),
-                        delete_with_kimi,
-                    )
-                } else {
-                    delete_with_kimi()
-                }
-            };
-            let delete_with_agy = || {
-                if server.apps.agy {
-                    mcp::agy::sync_and_commit(id, mcp::agy::AgyChange::Remove, delete_with_omp)
-                } else {
-                    delete_with_omp()
-                }
-            };
-            let delete_with_pi = || {
-                if server.apps.pi {
-                    mcp::pi::sync_and_commit(
-                        &state.db,
-                        id,
-                        mcp::pi::PiChange::Remove,
-                        delete_with_agy,
-                    )
-                } else {
-                    delete_with_agy()
-                }
-            };
-            let delete_with_zcode = || {
-                if server.apps.zcode {
-                    mcp::zcode::sync_and_commit(id, None, delete_with_pi)
-                } else {
-                    delete_with_pi()
-                }
-            };
-            let delete_with_qoder = || {
-                if server.apps.qoder {
-                    mcp::qoder::sync_and_commit(id, None, delete_with_zcode)
-                } else {
-                    delete_with_zcode()
-                }
-            };
-            if server.apps.mcode {
-                mcp::mcode::sync_and_commit(id, None, delete_with_qoder)?;
+            if server.apps.agy {
+                mcp::agy::sync_and_commit(id, mcp::agy::AgyChange::Remove, delete_with_copilot)?;
             } else {
-                delete_with_qoder()?;
-            }
-            // A false agy flag carries no ownership history. Even an identical disabled
-            // native entry may belong to the user; leave it intact without proof of ownership.
-            if !server.apps.pi {
-                // 取消勾选只在 Pi 里禁用、条目还留着：服务器删了就一并清掉（尽力而为）
-                if let Err(err) = mcp::pi::remove_disabled_if_managed(id, &server.server) {
-                    log::warn!("清理 Pi 中已禁用的 MCP 条目 '{id}' 失败: {err}");
-                }
-            }
-
-            if !server.apps.omp {
-                if let Err(err) = mcp::omp::remove_disabled_if_managed(id, &server.server) {
-                    log::warn!("Cleaning disabled Oh My Pi MCP '{id}' failed: {err}");
-                }
+                delete_with_copilot()?;
             }
             // 从所有应用的 live 配置中移除
             Self::remove_server_from_all_apps(id, &server)?;
@@ -361,35 +148,8 @@ impl McpService {
                         mcp::agy::AgyChange::from_enabled(spec),
                         commit,
                     )?;
-                } else if app == AppType::Dsh {
-                    mcp::dsh::sync_and_commit(server_id, spec, commit)?;
-                } else if app == AppType::Kimi {
-                    mcp::kimi::sync_and_commit(server_id, spec, commit)?;
-                } else if app == AppType::Copilot {
-                    mcp::copilot::sync_and_commit(server_id, spec, commit)?;
-                } else if app == AppType::WorkBuddy {
-                    mcp::workbuddy::sync_and_commit(server_id, spec, commit)?;
-                } else if app == AppType::Codebuddy {
-                    mcp::codebuddy::sync_and_commit(server_id, spec, commit)?;
-                } else if app == AppType::Mcode {
-                    mcp::mcode::sync_and_commit(server_id, spec, commit)?;
-                } else if app == AppType::ZCode {
-                    mcp::zcode::sync_and_commit(server_id, spec, commit)?;
-                } else if app == AppType::Qoder {
-                    mcp::qoder::sync_and_commit(server_id, spec, commit)?;
-                } else if app == AppType::Omp {
-                    mcp::omp::sync_and_commit(
-                        server_id,
-                        mcp::omp::OmpChange::from_enabled(&server.server, enabled),
-                        commit,
-                    )?;
                 } else {
-                    mcp::pi::sync_and_commit(
-                        &state.db,
-                        server_id,
-                        mcp::pi::PiChange::from_enabled(spec),
-                        commit,
-                    )?;
+                    mcp::copilot::sync_and_commit(server_id, spec, commit)?;
                 }
             }
             return Ok(());
@@ -438,34 +198,8 @@ impl McpService {
                 // Codex uses TOML format, must use the correct function
                 mcp::sync_single_server_to_codex(&server.id, &server.server)?;
             }
-            AppType::Gemini => {
-                mcp::sync_single_server_to_gemini(&server.id, &server.server)?;
-            }
-            AppType::GrokBuild => {
-                mcp::sync_single_server_to_grokbuild(&server.id, &server.server)?;
-            }
-            AppType::OpenCode => {
-                mcp::sync_single_server_to_opencode(&server.id, &server.server)?;
-            }
-            AppType::OpenClaw => {
-                // OpenClaw MCP support is still in development (Issue #4834)
-                // Skip for now
-                log::debug!("OpenClaw MCP support is still in development, skipping sync");
-            }
-            AppType::Hermes => {
-                mcp::sync_single_server_to_hermes(&server.id, &server.server)?;
-            }
-            AppType::Mcode => mcp::mcode::sync(&server.id, Some(&server.server))?,
-            AppType::Kimi => mcp::kimi::sync(&server.id, Some(&server.server))?,
-            AppType::Dsh => mcp::dsh::sync(&server.id, Some(&server.server))?,
             AppType::Copilot => mcp::copilot::sync(&server.id, Some(&server.server))?,
-            AppType::Pi => mcp::pi::sync(&server.id, Some(&server.server))?,
             AppType::Agy => mcp::agy::sync(&server.id, Some(&server.server))?,
-            AppType::Omp => mcp::sync_single_server_to_omp(&server.id, &server.server)?,
-            AppType::WorkBuddy => mcp::workbuddy::sync(&server.id, Some(&server.server))?,
-            AppType::Codebuddy => mcp::codebuddy::sync(&server.id, Some(&server.server))?,
-            AppType::ZCode => mcp::sync_single_server_to_zcode(&server.id, &server.server)?,
-            AppType::Qoder => mcp::qoder::sync(&server.id, Some(&server.server))?,
         }
         Ok(())
     }
@@ -494,29 +228,8 @@ impl McpService {
                 log::debug!("Claude Desktop 3P profiles do not use CC Switch MCP sync, skipping");
             }
             AppType::Codex => mcp::remove_server_from_codex(id)?,
-            AppType::Gemini => mcp::remove_server_from_gemini(id)?,
-            AppType::GrokBuild => mcp::remove_server_from_grokbuild(id)?,
-            AppType::OpenCode => {
-                mcp::remove_server_from_opencode(id)?;
-            }
-            AppType::OpenClaw => {
-                // OpenClaw MCP support is still in development
-                log::debug!("OpenClaw MCP support is still in development, skipping remove");
-            }
-            AppType::Hermes => {
-                mcp::remove_server_from_hermes(id)?;
-            }
-            AppType::Mcode => mcp::mcode::sync(id, None)?,
-            AppType::Kimi => mcp::kimi::sync(id, None)?,
-            AppType::Dsh => mcp::dsh::sync(id, None)?,
             AppType::Copilot => mcp::copilot::sync(id, None)?,
-            AppType::Pi => mcp::pi::sync(id, None)?,
             AppType::Agy => mcp::agy::sync(id, None)?,
-            AppType::Omp => mcp::remove_server_from_omp(id)?,
-            AppType::WorkBuddy => mcp::workbuddy::sync(id, None)?,
-            AppType::Codebuddy => mcp::codebuddy::sync(id, None)?,
-            AppType::ZCode => mcp::remove_server_from_zcode(id)?,
-            AppType::Qoder => mcp::qoder::sync(id, None)?,
         }
         Ok(())
     }
@@ -556,10 +269,10 @@ impl McpService {
         Self::project_servers_to_app(&servers, app)
     }
 
-    /// 由 CC Switch 管理 MCP 的应用（Claude Desktop、OpenClaw 不支持）
+    /// 由 CC Switch 管理 MCP 的应用（Claude Desktop 不支持）
     pub fn live_sync_apps() -> Vec<AppType> {
         AppType::all()
-            .filter(|app| !matches!(app, AppType::OpenClaw | AppType::ClaudeDesktop))
+            .filter(|app| !matches!(app, AppType::ClaudeDesktop))
             .collect()
     }
 
@@ -610,7 +323,7 @@ impl McpService {
         servers: &IndexMap<String, McpServer>,
         app: &AppType,
     ) -> Result<(), AppError> {
-        if matches!(app, AppType::OpenClaw | AppType::ClaudeDesktop) {
+        if matches!(app, AppType::ClaudeDesktop) {
             return Ok(());
         }
 
@@ -624,8 +337,8 @@ impl McpService {
             } else if !commits_with_db(app) {
                 Self::remove_server_from_app(&server.id, app)
             } else {
-                // MCode / Pi's false flag also covers pre-existing, unmanaged servers.
-                // Only explicit disable/delete operations may remove those entries.
+                // False flags also cover pre-existing, unmanaged servers;
+                // only explicit disable/delete operations may remove those entries.
                 Ok(())
             };
             if let Err(err) = result {
@@ -659,22 +372,9 @@ impl McpService {
         let read_live: fn(&mut MultiAppConfig) -> Result<usize, AppError> = match app {
             AppType::Claude => mcp::import_from_claude,
             AppType::Codex => mcp::import_from_codex,
-            AppType::Gemini => mcp::import_from_gemini,
-            AppType::GrokBuild => mcp::import_from_grokbuild,
-            AppType::OpenCode => mcp::import_from_opencode,
-            AppType::Hermes => mcp::import_from_hermes,
-            AppType::ZCode => mcp::import_from_zcode,
-            AppType::Mcode => return mcp::mcode::import(state),
-            AppType::Kimi => return mcp::kimi::import(state),
-            AppType::Dsh => return mcp::dsh::import(state),
-            AppType::WorkBuddy => return mcp::workbuddy::import(state),
             AppType::Agy => return mcp::agy::import(state),
-            AppType::Pi => return mcp::pi::import(state),
-            AppType::Omp => return mcp::omp::import(state),
             AppType::Copilot => return mcp::copilot::import(state),
-            AppType::Codebuddy => return mcp::codebuddy::import(state),
-            AppType::Qoder => return mcp::qoder::import(state),
-            AppType::ClaudeDesktop | AppType::OpenClaw => return Ok(0),
+            AppType::ClaudeDesktop => return Ok(0),
         };
 
         let mut temp_config = MultiAppConfig::default();
@@ -725,21 +425,8 @@ impl McpService {
         for app in [
             AppType::Claude,
             AppType::Codex,
-            AppType::Gemini,
-            AppType::GrokBuild,
-            AppType::OpenCode,
-            AppType::Hermes,
-            AppType::Mcode,
-            AppType::Kimi,
-            AppType::Codebuddy,
-            AppType::Dsh,
-            AppType::WorkBuddy,
             AppType::Agy,
-            AppType::Pi,
-            AppType::Omp,
             AppType::Copilot,
-            AppType::ZCode,
-            AppType::Qoder,
         ] {
             match Self::import_from_app(state, &app) {
                 Ok(count) => total += count,
@@ -935,17 +622,6 @@ mod tests {
         assert_eq!(result.imported_ids, ["linked"]);
         assert_eq!(result.failed.len(), 1);
         assert_eq!(result.failed[0].id, "broken");
-        assert_eq!(stored(&state, "broken"), bytes);
-
-        // A project snapshot and switch still go through, toggling only readable servers.
-        use crate::services::profile::{ProfileScope, ProfileService};
-        let profile = ProfileService::create(&state, "p", ProfileScope::Claude)
-            .expect("snapshot with an unreadable server");
-        McpService::toggle_app(&state, "good", AppType::Claude, true).unwrap();
-        ProfileService::apply(&state, &profile.id, ProfileScope::Claude)
-            .expect("switch with an unreadable server");
-        let listed = McpService::get_all_servers(&state).unwrap();
-        assert!(!listed["good"].apps.claude && listed["linked"].apps.claude);
         assert_eq!(stored(&state, "broken"), bytes);
     }
 }

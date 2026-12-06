@@ -18,16 +18,6 @@ vi.mock("@/lib/api", () => ({
   settingsApi: {},
 }));
 
-vi.mock("@/hooks/useHermes", () => ({
-  invalidateHermesProviderCaches: vi.fn(),
-}));
-
-vi.mock("@/hooks/useOpenClaw", () => ({
-  openclawKeys: {
-    health: ["openclaw", "health"],
-  },
-}));
-
 vi.mock("react-i18next", () => ({
   useTranslation: () => ({
     t: (_key: string, options?: { defaultValue?: string }) =>
@@ -103,7 +93,7 @@ describe("useUpdateProviderMutation", () => {
   it("also invalidates the previous usage query when provider id changes", async () => {
     const { wrapper, invalidateSpy } = createWrapper();
     const provider = createProvider({ id: "provider-new" });
-    const { result } = renderHook(() => useUpdateProviderMutation("openclaw"), {
+    const { result } = renderHook(() => useUpdateProviderMutation("claude"), {
       wrapper,
     });
 
@@ -116,81 +106,18 @@ describe("useUpdateProviderMutation", () => {
 
     expect(apiMocks.update).toHaveBeenCalledWith(
       provider,
-      "openclaw",
+      "claude",
       "provider-old",
       undefined,
     );
     expect(invalidateSpy).toHaveBeenCalledWith({
-      queryKey: usageKeys.script("provider-new", "openclaw"),
+      queryKey: usageKeys.script("provider-new", "claude"),
     });
     expect(invalidateSpy).toHaveBeenCalledWith({
-      queryKey: usageKeys.script("provider-old", "openclaw"),
+      queryKey: usageKeys.script("provider-old", "claude"),
     });
     expect(invalidateSpy).not.toHaveBeenCalledWith({
       queryKey: usageKeys.all,
-    });
-  });
-
-  it("refreshes Pi provider caches even when an update fails", async () => {
-    apiMocks.update.mockRejectedValueOnce(new Error("conflict"));
-    const { wrapper, invalidateSpy } = createWrapper();
-    const provider = createProvider({ id: "pi-provider" });
-    const { result } = renderHook(() => useUpdateProviderMutation("pi"), {
-      wrapper,
-    });
-
-    await act(async () => {
-      await expect(result.current.mutateAsync({ provider })).rejects.toThrow(
-        "conflict",
-      );
-    });
-
-    expect(invalidateSpy).toHaveBeenCalledWith({
-      queryKey: ["pi", "currentState"],
-    });
-    expect(invalidateSpy).toHaveBeenCalledWith({
-      queryKey: ["providers", "pi"],
-    });
-  });
-
-  // 保存当前绑号的 Grok 官方卡可能改写 CLI 登录：成功失败都重读授权中心和 CLI 额度
-  it.each([false, true])(
-    "invalidates the xAI account list and Grok CLI quota after a grokbuild update (failed=%s)",
-    async (fails) => {
-      if (fails) apiMocks.update.mockRejectedValue(new Error("boom"));
-      const { wrapper, invalidateSpy } = createWrapper();
-      const { result } = renderHook(
-        () => useUpdateProviderMutation("grokbuild"),
-        { wrapper },
-      );
-
-      await act(async () => {
-        await result.current
-          .mutateAsync({ provider: createProvider() })
-          .catch(() => undefined);
-      });
-
-      expect(invalidateSpy).toHaveBeenCalledWith({
-        queryKey: ["managed-auth-status", "xai_oauth"],
-      });
-      expect(invalidateSpy).toHaveBeenCalledWith({
-        queryKey: ["subscription", "quota", "grokbuild"],
-      });
-    },
-  );
-
-  it("leaves the Grok caches alone for other apps", async () => {
-    const { wrapper, invalidateSpy } = createWrapper();
-    const { result } = renderHook(() => useUpdateProviderMutation("claude"), {
-      wrapper,
-    });
-
-    await act(async () => {
-      await result.current.mutateAsync({ provider: createProvider() });
-    });
-
-    expect(invalidateSpy).not.toHaveBeenCalledWith({
-      queryKey: ["managed-auth-status", "xai_oauth"],
     });
   });
 });

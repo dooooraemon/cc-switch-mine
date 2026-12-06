@@ -27,11 +27,7 @@ import {
 } from "lucide-react";
 import { AppGlyph } from "@/components/shell/AppGlyph";
 import { ProviderIcon } from "@/components/ProviderIcon";
-import {
-  isLanguage,
-  languageFromLocale,
-  syncDocumentLanguage,
-} from "@/i18n/languages";
+import { syncDocumentLanguage } from "@/i18n/languages";
 import { cn } from "@/lib/utils";
 import type { AppMode } from "@/types/proxy";
 import {
@@ -51,20 +47,11 @@ import {
 import { aimingAt, type Point } from "./menuAim";
 import { usePanelTheme } from "./usePanelTheme";
 
-const LANGUAGE_KEY = "language";
-
 const LazyUsageTab = lazy(async () => {
   const [{ i18nReady, syncLanguageFromSettings }, { UsageTab }] =
     await Promise.all([import("@/i18n"), import("./UsageTab")]);
   await i18nReady;
-  try {
-    const stored = window.localStorage.getItem(LANGUAGE_KEY);
-    if (stored) {
-      await syncLanguageFromSettings(stored);
-    }
-  } catch {
-    // 读不到沿用当前语言
-  }
+  await syncLanguageFromSettings("zh");
   return { default: UsageTab };
 });
 
@@ -885,22 +872,11 @@ export function TrayPanel() {
       if (next.seq <= shownSeq.current) return;
       shownSeq.current = next.seq;
       setPanelVisible(true);
-      try {
-        const stored = window.localStorage.getItem(LANGUAGE_KEY);
-        // 配置页文案来自后端，不加载 i18n，页面语言在这里跟主窗口存的语言对齐；
-        // 还没存过语言（首次安装）时和后端托盘文案一样按系统区域选
-        syncDocumentLanguage(
-          isLanguage(stored)
-            ? stored
-            : languageFromLocale(navigator.language ?? ""),
+      syncDocumentLanguage();
+      if (readTab() === "usage") {
+        void import("@/i18n").then(({ syncLanguageFromSettings }) =>
+          syncLanguageFromSettings("zh"),
         );
-        if (stored && readTab() === "usage") {
-          void import("@/i18n").then(({ syncLanguageFromSettings }) =>
-            syncLanguageFromSettings(stored),
-          );
-        }
-      } catch {
-        // 读不到沿用当前语言
       }
       setOpenApp(null);
       setQuery("");

@@ -132,11 +132,8 @@ describe("Skills management mutation hooks", () => {
       apps: {
         claude: false,
         codex: false,
-        gemini: false,
-        opencode: false,
-        openclaw: false,
-        hermes: false,
-        pi: false,
+        agy: false,
+        copilot: false,
       },
       installedAt: 0,
       updatedAt: 0,

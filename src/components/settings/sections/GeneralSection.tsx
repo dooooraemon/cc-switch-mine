@@ -1,16 +1,8 @@
 import { useTranslation } from "react-i18next";
 import { ChevronRight, Monitor, Moon, Sun } from "lucide-react";
 import type { SettingsFormState } from "@/hooks/useSettings";
-import { LANGUAGES, type Language } from "@/i18n/languages";
 import { useTheme } from "@/components/theme-provider";
 import { SegmentedControl } from "@/components/ui/segmented-control";
-import {
-  Select,
-  SelectContent,
-  SelectItem,
-  SelectTrigger,
-  SelectValue,
-} from "@/components/ui/select";
 import { Button } from "@/components/ui/button";
 import { isLinux, isMac } from "@/lib/platform";
 import {
@@ -48,31 +40,6 @@ export function GeneralSection({
     <>
       <SettingsBlock title={t("settings.general.appearance")}>
         <SettingsCard>
-          <SettingsRow
-            label={t("settings.language")}
-            control={
-              <Select
-                value={settings.language}
-                onValueChange={(value) =>
-                  void onAutoSave({ language: value as Language })
-                }
-              >
-                <SelectTrigger
-                  className="w-[160px]"
-                  aria-label={t("settings.language")}
-                >
-                  <SelectValue />
-                </SelectTrigger>
-                <SelectContent>
-                  {LANGUAGES.map((language) => (
-                    <SelectItem key={language.id} value={language.id}>
-                      {t(language.labelKey)}
-                    </SelectItem>
-                  ))}
-                </SelectContent>
-              </Select>
-            }
-          />
           <SettingsRow
             label={t("settings.theme")}
             control={
@@ -186,17 +153,6 @@ export function GeneralSection({
                 {t("settings.general.goToApps")}
                 <ChevronRight className="h-3.5 w-3.5" />
               </Button>
-            }
-          />
-          <SettingsSwitchRow
-            label={t("settings.appVisibility.showProfileSwitcher")}
-            help={{
-              title: t("settings.appVisibility.showProfileSwitcher"),
-              body: t("settings.appVisibility.showProfileSwitcherDescription"),
-            }}
-            checked={settings.showProfileSwitcher ?? false}
-            onCheckedChange={(value) =>
-              void onAutoSave({ showProfileSwitcher: value })
             }
           />
           <SettingsSwitchRow

@@ -199,7 +199,7 @@ describe("SkillsStorageSheet", () => {
         failedSkills: [{ directory: "pdf", error: "symlink failed" }],
       },
       {
-        app: "hermes",
+        app: "agy",
         ok: false,
         error: "permission denied",
         failedSkills: [],
@@ -215,7 +215,7 @@ describe("SkillsStorageSheet", () => {
     const [title, options] = m.toastWarning.mock.calls[0];
     expect(title).toBe("skills.storageSheet.resyncPartial");
     expect(options.description).toContain("Codex");
-    expect(options.description).toContain("Hermes: permission denied");
+    expect(options.description).toContain("Antigravity: permission denied");
     expect(m.toastSuccess).not.toHaveBeenCalled();
   });
 

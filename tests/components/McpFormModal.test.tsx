@@ -94,7 +94,7 @@ describe("McpFormModal (drawer)", () => {
       name: "my-server",
       server: { type: "stdio", command: "uvx", args: ["mcp-server-fetch"] },
     });
-    expect(entry.apps).toMatchObject({ ...ALL_ON, openclaw: false });
+    expect(entry.apps).toMatchObject(ALL_ON);
     expect(onSave).toHaveBeenCalled();
   });
 
@@ -188,12 +188,12 @@ describe("McpFormModal (drawer)", () => {
   it("retries only failed MCP imports after changing the target apps", async () => {
     const saved = new Map<string, McpServer>();
     mocks.upsert.mockImplementation(async (entry: McpServer) => {
-      if (entry.apps.pi && entry.server.type === "sse") {
-        throw new Error("Pi does not support SSE");
+      if (entry.apps.agy && entry.server.type === "sse") {
+        throw new Error("Antigravity does not support SSE");
       }
       saved.set(entry.id, entry);
     });
-    const { onSave } = renderForm({ visibleAppIds: ["claude", "pi"] });
+    const { onSave } = renderForm({ visibleAppIds: ["claude", "agy"] });
     fireEvent.change(screen.getByLabelText("mcpPage.drawer.paste"), {
       target: {
         value: JSON.stringify({
@@ -211,30 +211,32 @@ describe("McpFormModal (drawer)", () => {
     await userEvent.click(screen.getByRole("checkbox", { name: "later" }));
     await userEvent.click(submit());
     expect(onSave).not.toHaveBeenCalled();
-    expect(saved.get("docs")?.apps.pi).toBe(true);
+    expect(saved.get("docs")?.apps.agy).toBe(true);
     expect(
       screen.queryByRole("checkbox", { name: "docs" }),
     ).not.toBeInTheDocument();
     expect(screen.getByRole("checkbox", { name: "events" })).toBeChecked();
     expect(screen.getByRole("checkbox", { name: "later" })).not.toBeChecked();
-    await userEvent.click(screen.getByRole("checkbox", { name: "Pi" }));
+    await userEvent.click(
+      screen.getByRole("checkbox", { name: "Antigravity" }),
+    );
     await userEvent.click(submit());
     await waitFor(() => expect(onSave).toHaveBeenCalledTimes(1));
     expect({
       submitted: mocks.upsert.mock.calls.map(([entry]) => entry.id),
-      docsEnabledForPi: saved.get("docs")?.apps.pi,
+      docsEnabledForAgy: saved.get("docs")?.apps.agy,
     }).toEqual({
       submitted: ["docs", "events", "events"],
-      docsEnabledForPi: true,
+      docsEnabledForAgy: true,
     });
     expect(saved.get("events")?.apps).toMatchObject({
       claude: true,
-      pi: false,
+      agy: false,
     });
   });
 
   it("keeps hidden apps' flags when overwriting an existing server from a batch", async () => {
-    // Hermes 从侧栏隐藏了：覆盖 figma 时它在 Hermes 的开关要原样带回，不能被当成关掉
+    // Copilot CLI 从侧栏隐藏了：覆盖 figma 时它在 Copilot CLI 的开关要原样带回，不能被当成关掉
     renderForm({
       visibleAppIds: ["claude", "codex"],
       existingServers: {
@@ -242,7 +244,7 @@ describe("McpFormModal (drawer)", () => {
           id: "figma",
           name: "figma",
           server: { type: "http", url: "http://127.0.0.1:3845/mcp" },
-          apps: { claude: false, hermes: true } as McpServer["apps"],
+          apps: { claude: false, copilot: true } as McpServer["apps"],
         },
       },
     });
@@ -269,7 +271,7 @@ describe("McpFormModal (drawer)", () => {
     expect(figma.apps).toMatchObject({
       claude: true,
       codex: true,
-      hermes: true,
+      copilot: true,
     });
   });
 
@@ -389,10 +391,10 @@ describe("McpFormModal (drawer)", () => {
         id: "x",
         name: "x",
         server: { type: "stdio", command: "uvx" },
-        apps: { claude: false, hermes: true } as McpServer["apps"],
+        apps: { claude: false, copilot: true } as McpServer["apps"],
       },
     });
-    expect(screen.queryByText("Hermes")).not.toBeInTheDocument();
+    expect(screen.queryByText("GitHub Copilot CLI")).not.toBeInTheDocument();
     await userEvent.click(
       screen.getByRole("checkbox", { name: /Claude Code/ }),
     );
@@ -400,19 +402,19 @@ describe("McpFormModal (drawer)", () => {
     await waitFor(() => expect(mocks.upsert).toHaveBeenCalled());
     expect(mocks.upsert.mock.calls[0][0].apps).toMatchObject({
       claude: true,
-      hermes: true,
+      copilot: true,
     });
   });
 
   it("warns when an SSE server is written to apps without SSE support", async () => {
     renderForm({
       editingId: "remote",
-      visibleAppIds: ["claude", "codex", "pi"],
+      visibleAppIds: ["claude", "codex", "agy"],
       initialData: {
         id: "remote",
         name: "remote",
         server: { type: "sse", url: "http://127.0.0.1:60002/sse" },
-        apps: { claude: true, codex: true, pi: true } as McpServer["apps"],
+        apps: { claude: true, codex: true, agy: true } as McpServer["apps"],
       },
     });
     expect(

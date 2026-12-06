@@ -18,8 +18,8 @@ use tempfile::{Builder, NamedTempFile};
 
 const CC_SWITCH_SQL_EXPORT_HEADER: &str = "-- CC Switch SQLite 导出";
 
-/// SQL 导入允许的最大体积（与云同步产物上限保持一致，防止超大文件触发 OOM）。
-const MAX_SQL_IMPORT_BYTES: u64 = crate::services::sync_protocol::MAX_SYNC_ARTIFACT_BYTES;
+/// SQL 导入允许的最大体积（512 MB，防止超大文件触发 OOM）。
+const MAX_SQL_IMPORT_BYTES: u64 = 512 * 1024 * 1024;
 
 /// 外部 SQL 批量执行的超时上限，防止恶意 `WITH RECURSIVE` 等语句永久挂死并占住锁。
 const SQL_IMPORT_EXECUTION_TIMEOUT: Duration = Duration::from_secs(30);
@@ -58,9 +58,7 @@ const IMPORT_ALLOWED_PRAGMAS: &[&str] = &["foreign_keys", "user_version"];
 ///
 /// 头部校验（`validate_cc_switch_sql_export`）只比较一个注释前缀，任何人都能在
 /// 合法前缀后面接着写别的语句。`ATTACH DATABASE '/path/x.db'` 的副作用发生在
-/// 暂存库的 schema 校验之前，导入即使最终失败，文件也已经被创建；而 `settings`
-/// 表不在 `SYNC_SKIP_TABLES` / `SYNC_PRESERVE_TABLES` 之列，WebDAV/S3 同步会走
-/// 同一条 `import_sql_string_inner`，所以这条路径的输入不可信。
+/// 暂存库的 schema 校验之前，导入即使最终失败，文件也已经被创建；所以这条路径的输入不可信。
 ///
 /// 为什么是 authorizer 而不是「扫描 ATTACH 关键字」：字符串扫描会被 `/*x*/ATTACH`、
 /// 大小写、换行绕过，还漏掉 `VACUUM INTO`。authorizer 在 prepare 阶段按**解析结果**
@@ -141,28 +139,6 @@ fn read_sql_file_bounded(source_path: &Path, max_bytes: u64) -> Result<String, A
     })
 }
 
-/// Tables whose data rows are skipped when exporting for WebDAV sync.
-const SYNC_SKIP_TABLES: &[&str] = &[
-    "proxy_request_logs",
-    "stream_check_logs",
-    "provider_health",
-    "proxy_live_backup",
-    "usage_daily_rollups",
-    "session_log_sync",
-    "session_usage_dedup",
-];
-
-/// Tables whose local data is preserved from the live database during WebDAV import.
-/// Excludes ephemeral tables like provider_health that can safely rebuild at runtime.
-const SYNC_PRESERVE_TABLES: &[&str] = &[
-    "proxy_request_logs",
-    "stream_check_logs",
-    "proxy_live_backup",
-    "usage_daily_rollups",
-    "session_log_sync",
-    "session_usage_dedup",
-];
-
 /// A database backup entry for the UI
 #[derive(Debug, serde::Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -203,12 +179,6 @@ impl Database {
         Self::dump_sql(&snapshot, &[])
     }
 
-    /// Export SQL for sync (WebDAV), skipping local-only tables' data
-    pub fn export_sql_string_for_sync(&self) -> Result<String, AppError> {
-        let snapshot = self.snapshot_to_memory()?;
-        Self::dump_sql(&snapshot, SYNC_SKIP_TABLES)
-    }
-
     /// 导出为 SQLite 兼容的 SQL 文本
     pub fn export_sql(&self, target_path: &Path) -> Result<(), AppError> {
         let dump = self.export_sql_string()?;
@@ -236,50 +206,18 @@ impl Database {
 
     /// 从 SQL 字符串导入，返回生成的备份 ID（若无备份则为空字符串）
     pub fn import_sql_string(&self, sql_raw: &str) -> Result<String, AppError> {
-        self.import_sql_string_inner(sql_raw, &[])
+        self.import_sql_string_inner(sql_raw)
     }
 
-    /// Import SQL generated for sync, then restore local-only tables from the
-    /// current live database before replacing it.
-    pub(crate) fn import_sql_string_for_sync(&self, sql_raw: &str) -> Result<String, AppError> {
-        self.import_sql_string_inner(sql_raw, SYNC_PRESERVE_TABLES)
+    fn import_sql_string_inner(&self, sql_raw: &str) -> Result<String, AppError> {
+        self.import_sql_string_inner_with_options(sql_raw, SQL_IMPORT_EXECUTION_TIMEOUT)
     }
 
-    fn import_sql_string_inner(
+    fn import_sql_string_inner_with_options(
         &self,
         sql_raw: &str,
-        preserve_tables: &[&str],
-    ) -> Result<String, AppError> {
-        self.import_sql_string_inner_with_hook(sql_raw, preserve_tables, || Ok(()))
-    }
-
-    fn import_sql_string_inner_with_hook<F>(
-        &self,
-        sql_raw: &str,
-        preserve_tables: &[&str],
-        on_staging_ready: F,
-    ) -> Result<String, AppError>
-    where
-        F: FnOnce() -> Result<(), AppError>,
-    {
-        self.import_sql_string_inner_with_options(
-            sql_raw,
-            preserve_tables,
-            SQL_IMPORT_EXECUTION_TIMEOUT,
-            on_staging_ready,
-        )
-    }
-
-    fn import_sql_string_inner_with_options<F>(
-        &self,
-        sql_raw: &str,
-        preserve_tables: &[&str],
         execution_timeout: Duration,
-        on_staging_ready: F,
-    ) -> Result<String, AppError>
-    where
-        F: FnOnce() -> Result<(), AppError>,
-    {
+    ) -> Result<String, AppError> {
         validate_sql_import_size(sql_raw.len() as u64, MAX_SQL_IMPORT_BYTES)?;
         let sql_content = sql_raw.trim_start_matches('\u{feff}');
         Self::validate_cc_switch_sql_export(sql_content)?;
@@ -351,21 +289,14 @@ impl Database {
         // 补齐缺失表/索引并执行迁移
         Self::create_tables_on_conn(&temp_conn)?;
         Self::apply_schema_migrations_on_conn(&temp_conn)?;
-        // 导入和同步不经过保存时的校验：坏的自定义图标在这里清掉，不带进主库
+        // 导入不经过保存时的校验：坏的自定义图标在这里清掉，不带进主库
         crate::services::provider::icon::strip_invalid_custom_icons(&temp_conn)?;
-        on_staging_ready()?;
 
         let backup_file_guard = lock_backup_file_operations();
-        // Keep one main-DB guard across the safety snapshot, local-table read,
-        // and final replacement so neither the rollback point nor preserved
-        // device-local rows can miss writes that arrived during staging.
         let backup_path = {
             let mut main_conn = lock_conn!(self.conn);
             let backup_path =
                 Self::backup_database_file_from_conn(&backup_file_guard, &main_conn, &[])?;
-            if !preserve_tables.is_empty() {
-                Self::restore_tables(&main_conn, &temp_conn, preserve_tables)?;
-            }
             self.replace_from_staging(&temp_conn, &mut main_conn, "替换主数据库")?;
             backup_path
         };
@@ -418,124 +349,6 @@ impl Database {
             "仅支持导入由 CC Switch 导出的 SQL 备份文件。",
             "Only SQL backups exported by CC Switch are supported.",
         ))
-    }
-
-    fn restore_tables(
-        source_conn: &Connection,
-        target_conn: &Connection,
-        tables: &[&str],
-    ) -> Result<(), AppError> {
-        // 整批复原放进一个事务：旧实现每行一条隐式自动提交的 INSERT，
-        // 目标是磁盘上的暂存库，等于每行一次 fsync——2.6 万行实测 119 秒。
-        // 合并成单事务后只剩最后一次提交；中途失败整体回滚，
-        // 也不会留下“半张表”的中间状态。
-        let tx = target_conn
-            .unchecked_transaction()
-            .map_err(|e| AppError::Database(format!("开启恢复事务失败: {e}")))?;
-
-        for table in tables {
-            if !Self::table_exists(source_conn, table)? || !Self::table_exists(&tx, table)? {
-                continue;
-            }
-
-            let columns = Self::get_table_columns(source_conn, table)?;
-            if columns.is_empty() {
-                continue;
-            }
-
-            let quoted_table = Self::quote_identifier(table);
-            let quoted_columns = columns
-                .iter()
-                .map(|column| Self::quote_identifier(column))
-                .collect::<Vec<_>>()
-                .join(", ");
-
-            tx.execute(&format!("DELETE FROM {quoted_table}"), [])
-                .map_err(|e| AppError::Database(format!("清空表 {table} 失败: {e}")))?;
-
-            let placeholders = (1..=columns.len())
-                .map(|idx| format!("?{idx}"))
-                .collect::<Vec<_>>()
-                .join(", ");
-            let insert_sql =
-                format!("INSERT INTO {quoted_table} ({quoted_columns}) VALUES ({placeholders})");
-
-            // INSERT 语句每表只 prepare 一次，不再逐行重复解析。
-            let mut insert_stmt = tx
-                .prepare(&insert_sql)
-                .map_err(|e| AppError::Database(format!("准备表 {table} 插入语句失败: {e}")))?;
-
-            let mut stmt = source_conn
-                .prepare(&format!("SELECT {quoted_columns} FROM {quoted_table}"))
-                .map_err(|e| AppError::Database(format!("读取表 {table} 失败: {e}")))?;
-            let mut rows = stmt
-                .query([])
-                .map_err(|e| AppError::Database(format!("查询表 {table} 数据失败: {e}")))?;
-
-            while let Some(row) = rows.next().map_err(|e| AppError::Database(e.to_string()))? {
-                let mut values = Vec::with_capacity(columns.len());
-                for idx in 0..columns.len() {
-                    values.push(
-                        row.get::<_, rusqlite::types::Value>(idx)
-                            .map_err(|e| AppError::Database(e.to_string()))?,
-                    );
-                }
-
-                insert_stmt
-                    .execute(rusqlite::params_from_iter(values.iter()))
-                    .map_err(|e| AppError::Database(format!("恢复表 {table} 数据失败: {e}")))?;
-            }
-        }
-
-        Self::restore_sqlite_sequences(source_conn, &tx, tables)?;
-
-        tx.commit()
-            .map_err(|e| AppError::Database(format!("提交恢复事务失败: {e}")))?;
-        Ok(())
-    }
-
-    fn restore_sqlite_sequences(
-        source_conn: &Connection,
-        target_conn: &Connection,
-        tables: &[&str],
-    ) -> Result<(), AppError> {
-        if !Self::table_exists(source_conn, "sqlite_sequence")?
-            || !Self::table_exists(target_conn, "sqlite_sequence")?
-        {
-            return Ok(());
-        }
-
-        let mut source_stmt = source_conn
-            .prepare(
-                "SELECT seq FROM sqlite_sequence
-                 WHERE name = ?1 ORDER BY rowid DESC LIMIT 1",
-            )
-            .map_err(|e| AppError::Database(format!("读取 AUTOINCREMENT 序列失败: {e}")))?;
-        for table in tables {
-            target_conn
-                .execute("DELETE FROM sqlite_sequence WHERE name = ?1", [*table])
-                .map_err(|e| {
-                    AppError::Database(format!("清理表 {table} 的 AUTOINCREMENT 序列失败: {e}"))
-                })?;
-
-            let mut rows = source_stmt
-                .query([*table])
-                .map_err(|e| AppError::Database(format!("查询表 {table} 序列失败: {e}")))?;
-            if let Some(row) = rows.next().map_err(|e| AppError::Database(e.to_string()))? {
-                let sequence = row
-                    .get::<_, rusqlite::types::Value>(0)
-                    .map_err(|e| AppError::Database(format!("解析表 {table} 序列失败: {e}")))?;
-                target_conn
-                    .execute(
-                        "INSERT INTO sqlite_sequence (name, seq) VALUES (?1, ?2)",
-                        rusqlite::params![table, sequence],
-                    )
-                    .map_err(|e| {
-                        AppError::Database(format!("恢复表 {table} 的 AUTOINCREMENT 序列失败: {e}"))
-                    })?;
-            }
-        }
-        Ok(())
     }
 
     /// Create a backup if the latest one is older than the configured interval.

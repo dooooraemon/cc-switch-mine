@@ -4,7 +4,6 @@ import {
   PRESET_FAMILIES,
   PRESET_REGION_KEYS,
   type PresetFamilyId,
-  type PresetFamilyInfo,
   type PresetPlanKey,
   type PresetRegionKey,
 } from "@/config/presetFamilies";
@@ -55,9 +54,6 @@ export function presetGroup(preset: AnyPreset): PresetGroup {
       return "cloud";
     case "local":
       return "local";
-    case "omo":
-    case "omo-slim":
-      return "plugin";
     default:
       return "thirdparty";
   }
@@ -185,8 +181,7 @@ function sortFamilyVersions(
   family: PresetFamilyId,
   versions: PresetEntry[],
 ): PresetEntry[] {
-  const listed: readonly string[] =
-    (PRESET_FAMILIES[family] as PresetFamilyInfo).planOrder ?? [];
+  const listed: readonly string[] = PRESET_FAMILIES[family]?.planOrder ?? [];
   const plans: string[] = [...listed];
   for (const entry of versions) {
     const plan = entry.preset.planKey;
@@ -206,7 +201,8 @@ function sortFamilyVersions(
 }
 
 export function familyDisplayName(family: PresetFamilyId, t: Translate) {
-  const info: PresetFamilyInfo = PRESET_FAMILIES[family];
+  const info = PRESET_FAMILIES[family];
+  if (!info) return family;
   return info.nameKey ? String(t(info.nameKey)) : info.name;
 }
 
@@ -485,27 +481,13 @@ export function loginAccountKey(
   const type = (preset as PresetFields).providerType;
   if (type === "github_copilot") return "github";
   if (type === "codex_oauth") return "chatgpt";
-  if (type === "xai_oauth") return "xai";
   switch (appId) {
     case "codex":
       return "chatgpt";
-    case "gemini":
     case "agy":
       return "google";
-    case "grokbuild":
-      return "xai";
-    case "kimi":
-      return "kimi";
     case "copilot":
       return "github";
-    case "dsh":
-      return "deepseek";
-    case "workbuddy":
-      return "workbuddy";
-    case "codebuddy":
-      return "codebuddy";
-    case "qoder":
-      return "qoder";
     default:
       return "claude";
   }

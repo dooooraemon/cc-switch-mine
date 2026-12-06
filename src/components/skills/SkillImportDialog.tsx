@@ -11,11 +11,7 @@ import { MatrixSearch } from "@/components/mcp/AppMatrix";
 import { CHECKBOX_CLASS, V7Dialog } from "@/components/mcp/formBits";
 import { APP_IDS_WITH } from "@/config/appSpecs";
 
-/** Pi 与 Oh My Pi 的启用状态由各自原生 skills 目录里有没有这个目录决定，导入时不勾选 */
-const NATIVE_DIR_APPS: AppId[] = ["pi", "omp"];
-const IMPORT_APP_IDS = APP_IDS_WITH.skills.filter(
-  (app) => !NATIVE_DIR_APPS.includes(app),
-);
+const IMPORT_APP_IDS = APP_IDS_WITH.skills;
 
 interface SkillImportDialogProps {
   skills: UnmanagedSkill[];
@@ -49,7 +45,7 @@ export function SkillImportDialog({
     const set = new Set<AppId>();
     for (const skill of skills) {
       for (const found of skill.foundIn) {
-        if (isAppId(found) && !NATIVE_DIR_APPS.includes(found)) set.add(found);
+        if (isAppId(found)) set.add(found);
       }
     }
     return set;
@@ -93,14 +89,10 @@ export function SkillImportDialog({
           }
           return {
             directory: skill.directory,
-            // 按导入清单逐个取，免得新应用漏写（ZCode 曾在这里被漏掉，勾了也不生效）
-            apps: {
-              openclaw: false,
-              pi: false,
-              ...Object.fromEntries(
-                IMPORT_APP_IDS.map((app) => [app, chosen.has(app)]),
-              ),
-            } as ImportSkillSelection["apps"],
+            // 按导入清单逐个取，避免漏写应用开关
+            apps: Object.fromEntries(
+              IMPORT_APP_IDS.map((app) => [app, chosen.has(app)]),
+            ) as unknown as ImportSkillSelection["apps"],
           };
         }),
     );

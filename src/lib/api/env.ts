@@ -7,7 +7,7 @@ import type { EnvConflict, BackupInfo } from "@/types/env";
 
 /**
  * 检查指定应用的环境变量冲突
- * @param appType 应用类型 ("claude" | "codex" | "gemini" | "grokbuild")
+ * @param appType 应用类型 ("claude" | "codex")
  * @returns 环境变量冲突列表
  */
 export async function checkEnvConflicts(
@@ -27,12 +27,7 @@ export async function deleteEnvVars(
   return invoke<BackupInfo>("delete_env_vars", { conflicts });
 }
 
-export const ENV_CHECK_APPS = [
-  "claude",
-  "codex",
-  "gemini",
-  "grokbuild",
-] as const;
+export const ENV_CHECK_APPS = ["claude", "codex"] as const;
 
 let inflightCheckAllEnvConflicts: Promise<
   Record<string, EnvConflict[]>

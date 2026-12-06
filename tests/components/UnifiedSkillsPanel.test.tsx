@@ -2,7 +2,7 @@ import { render, screen, waitFor, within, act } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { describe, expect, it, vi, beforeEach, afterEach } from "vitest";
 import i18n from "i18next";
-import en from "@/i18n/locales/en.json";
+import zh from "@/i18n/locales/zh.json";
 
 import UnifiedSkillsPanel from "@/components/skills/UnifiedSkillsPanel";
 import { settingsApi, skillsApi } from "@/lib/api";
@@ -38,7 +38,7 @@ const m = vi.hoisted(() => ({
   updates: [] as SkillUpdateInfo[],
   repoFailures: [] as SkillRepoFailure[],
   checking: false,
-  visibleApps: ["claude", "codex", "pi"] as string[],
+  visibleApps: ["claude", "codex", "agy"] as string[],
 }));
 
 vi.mock("sonner", () => ({
@@ -92,7 +92,7 @@ vi.mock("@/hooks/useSkills", () => ({
       {
         directory: "shared-skill",
         name: "Shared Skill",
-        foundIn: ["grokbuild", "claude"],
+        foundIn: ["codex", "claude"],
         path: "/tmp/shared-skill",
       },
     ],
@@ -158,12 +158,8 @@ const makeSkill = (overrides: Overrides = {}): InstalledSkill => {
     apps: {
       claude: false,
       codex: false,
-      gemini: false,
-      grokbuild: false,
-      opencode: false,
-      openclaw: false,
-      hermes: false,
-      pi: false,
+      agy: false,
+      copilot: false,
       ...apps,
     },
     installedAt: 1,
@@ -239,31 +235,7 @@ describe("UnifiedSkillsPanel", () => {
     expect(m.reposMounted).not.toHaveBeenCalled();
   });
 
-  it("always shows the Pi column and toggles it like the other apps", async () => {
-    m.installed = [makeSkill({ apps: { claude: true, pi: true } })];
-    renderPanel();
-    expect(columns()).toHaveLength(3);
-    // Pi 列头的说明走 HoverTip（悬停即显），不再用原生 title
-    expect(columns()[2]).not.toHaveAttribute("title");
-    await userEvent.hover(columns()[2]);
-    expect(
-      (await screen.findAllByText("skillsPage.piColumnTitle")).length,
-    ).toBeGreaterThan(0);
-    await userEvent.unhover(columns()[2]);
-
-    const cells = screen.getAllByRole("button", { name: /appMatrix.cell/ });
-    expect(cells[2]).toHaveAttribute("aria-pressed", "true");
-    await userEvent.click(cells[2]);
-    await waitFor(() =>
-      expect(m.toggle).toHaveBeenCalledWith({
-        id: "owner/repo:alpha-skill",
-        app: "pi",
-        enabled: false,
-      }),
-    );
-  });
-
-  it("hides the Pi column only when Pi is hidden on the Apps page", () => {
+  it("hides an app column when it is hidden on the Apps page", () => {
     m.visibleApps = ["claude", "codex"];
     m.installed = [makeSkill()];
     renderPanel();
@@ -321,10 +293,10 @@ describe("UnifiedSkillsPanel", () => {
   it.each([true, false])(
     "shows an error toast when every bulk toggle fails (enabled=%s)",
     async (enabled) => {
-      m.visibleApps = ["hermes"];
+      m.visibleApps = ["agy"];
       m.installed = [
-        makeSkill({ id: "a", name: "A", apps: { hermes: !enabled } }),
-        makeSkill({ id: "b", name: "B", apps: { hermes: !enabled } }),
+        makeSkill({ id: "a", name: "A", apps: { agy: !enabled } }),
+        makeSkill({ id: "b", name: "B", apps: { agy: !enabled } }),
       ];
       m.bulkToggle.mockResolvedValueOnce({
         succeeded: [],
@@ -350,7 +322,7 @@ describe("UnifiedSkillsPanel", () => {
       );
       expect(m.bulkToggle).toHaveBeenCalledWith({
         ids: ["a", "b"],
-        app: "hermes",
+        app: "agy",
         enabled,
       });
       expect(
@@ -410,14 +382,14 @@ describe("UnifiedSkillsPanel", () => {
 
   describe.each([true, false])("bulk undo feedback (enabled=%s)", (enabled) => {
     beforeEach(() => {
-      m.visibleApps = ["hermes"];
+      m.visibleApps = ["agy"];
       m.installed = ["a", "b"].map((id) =>
-        makeSkill({ id, name: id, apps: { hermes: !enabled } }),
+        makeSkill({ id, name: id, apps: { agy: !enabled } }),
       );
       // Check the actual outcome text and count without changing panel labels.
       i18n.addResourceBundle("zh", "translation", {
-        common: { bulkToggleFailed: en.common.bulkToggleFailed },
-        appMatrix: { toast: { undone: en.appMatrix.toast.undone } },
+        common: { bulkToggleFailed: zh.common.bulkToggleFailed },
+        appMatrix: { toast: { undone: zh.appMatrix.toast.undone } },
       });
     });
 
@@ -469,8 +441,8 @@ describe("UnifiedSkillsPanel", () => {
         await waitFor(() =>
           expect(expectedToast).toHaveBeenCalledWith(
             outcome === "success"
-              ? "Undone"
-              : `Failed to update ${failedIds.length} item(s)`,
+              ? "已撤销"
+              : `有 ${failedIds.length} 项更新失败`,
             { closeButton: true },
           ),
         );
@@ -479,7 +451,7 @@ describe("UnifiedSkillsPanel", () => {
         }
         expect(m.bulkToggle).toHaveBeenLastCalledWith({
           ids: ["a", "b"],
-          app: "hermes",
+          app: "agy",
           enabled: !enabled,
         });
         const failedCells = screen.queryAllByRole("button", {
@@ -493,7 +465,7 @@ describe("UnifiedSkillsPanel", () => {
           await waitFor(() =>
             expect(m.toggle).toHaveBeenCalledWith({
               id: failedIds[0],
-              app: "hermes",
+              app: "agy",
               enabled: !enabled,
             }),
           );
@@ -587,7 +559,7 @@ describe("UnifiedSkillsPanel", () => {
   it("uninstalls through the row menu after confirming", async () => {
     m.installed = [makeSkill()];
     m.uninstall.mockResolvedValueOnce({
-      preservedPiPath: "/tmp/.pi/agent/skills/alpha-skill",
+      backupPath: "/tmp/backup/alpha-skill",
     });
     renderPanel();
     await openMenu("skillsPage.rowMoreAria", "skillsPage.uninstallEllipsis");
@@ -601,9 +573,9 @@ describe("UnifiedSkillsPanel", () => {
       expect(m.uninstall).toHaveBeenCalledWith("owner/repo:alpha-skill"),
     );
     await waitFor(() =>
-      expect(m.toastWarning).toHaveBeenCalledWith(
+      expect(m.toastSuccess).toHaveBeenCalledWith(
         "skills.uninstallSuccess",
-        expect.objectContaining({ description: "skills.uninstallPiPreserved" }),
+        expect.objectContaining({ description: "skills.backup.location" }),
       ),
     );
   });
@@ -977,7 +949,7 @@ describe("UnifiedSkillsPanel", () => {
 
   it("imports with apps chosen from where each Skill was found", async () => {
     m.installed = [makeSkill()];
-    m.visibleApps = ["claude", "codex", "grokbuild", "zcode", "pi"];
+    m.visibleApps = ["claude", "codex", "agy", "copilot"];
 
     m.importSkills.mockResolvedValueOnce([makeSkill({ id: "shared" })]);
     renderPanel();
@@ -987,12 +959,9 @@ describe("UnifiedSkillsPanel", () => {
     await waitFor(() =>
       expect(screen.getByText("skillsPage.import.title")).toBeInTheDocument(),
     );
-    // Pi 按目录判断，导入时不提供勾选
     const dialog = screen.getByRole("dialog");
-    expect(within(dialog).queryByText("Pi")).not.toBeInTheDocument();
-    // 手动加勾的应用也要带进去（ZCode 曾被漏写，勾了不生效）
     await userEvent.click(
-      within(dialog).getByRole("checkbox", { name: "ZCode" }),
+      within(dialog).getByRole("checkbox", { name: "Antigravity" }),
     );
     await userEvent.click(
       within(dialog).getByRole("button", { name: "skillsPage.import.submit" }),
@@ -1003,22 +972,9 @@ describe("UnifiedSkillsPanel", () => {
         directory: "shared-skill",
         apps: {
           claude: true,
-          codex: false,
-          gemini: false,
-          grokbuild: true,
-          opencode: false,
-          openclaw: false,
-          hermes: false,
-          pi: false,
-          mcode: false,
-          kimi: false,
-          codebuddy: false,
-          dsh: false,
-          workbuddy: false,
-          agy: false,
+          codex: true,
+          agy: true,
           copilot: false,
-          zcode: true,
-          qoder: false,
         },
       },
     ]);

@@ -211,7 +211,7 @@ fn derive_wsl_default_mcp_path(dir: &Path) -> Option<PathBuf> {
 /// and `\\wsl.localhost\<distro>\root\...` -> `\\wsl.localhost\<distro>\root`.
 /// Returns None for non-WSL paths and for WSL paths outside a home directory
 /// (e.g. `\\wsl$\<distro>\etc`), where no home can be derived safely.
-#[cfg(windows)]
+#[cfg(all(windows, test))]
 pub(crate) fn derive_wsl_home_dir(dir: &Path) -> Option<PathBuf> {
     use std::path::Prefix;
 
@@ -1259,18 +1259,71 @@ pub fn delete_file(path: &Path) -> Result<(), AppError> {
     Ok(())
 }
 
-/// 检查 Claude Code 配置状态
-#[derive(Serialize, Deserialize)]
-pub struct ConfigStatus {
-    pub exists: bool,
-    pub path: String,
-}
-
-/// 获取 Claude Code 配置状态
-pub fn get_claude_config_status() -> ConfigStatus {
-    let path = get_claude_settings_path();
-    ConfigStatus {
-        exists: path.exists(),
-        path: path.to_string_lossy().to_string(),
+// Callers hold their feature lock across the native write, database commit and
+// rollback. A commit callback must return immediately after committing; an
+// already committed database transaction cannot be undone by file rollback.
+pub(crate) fn write_and_commit<T>(
+    path: &Path,
+    write: impl FnOnce() -> Result<(), AppError>,
+    commit: impl FnOnce() -> Result<T, AppError>,
+) -> Result<T, AppError> {
+    fn snapshot(path: &Path) -> Result<Option<Vec<u8>>, AppError> {
+        match fs::read(path) {
+            Ok(bytes) => Ok(Some(bytes)),
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(None),
+            Err(error) => Err(AppError::io(path, error)),
+        }
+    }
+    let target = resolve_symlink_target(path);
+    let previous = snapshot(path)?;
+    let mut written = None;
+    // The write callback can itself publish one file before a later step panics.
+    // Keep the existing error behavior, but protect both callbacks on unwind.
+    let outcome = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| -> Result<_, AppError> {
+        write()?;
+        written = match snapshot(path) {
+            Ok(snapshot) => Some(snapshot),
+            // The write already succeeded. A failed revision read must also
+            // restore the file instead of skipping the database commit alone.
+            Err(error) => return Ok(Err(error)),
+        };
+        Ok(commit())
+    }));
+    let rollback = || {
+        // Once write returned, do not overwrite a later external edit made
+        // during commit. A panicking write has no returned revision to compare.
+        if let Some(expected) = &written {
+            if snapshot(path)? != *expected {
+                return Err(AppError::Conflict(format!(
+                    "Config changed after CC Switch wrote it; refusing to roll back {}",
+                    path.display()
+                )));
+            }
+        }
+        match previous.as_deref() {
+            // 沿用文件现有权限：私有写入已是 0600，定价文件这类仍是 0644。
+            Some(bytes) if target.exists() => atomic_write(path, bytes),
+            Some(bytes) => atomic_write_private(path, bytes),
+            None => match fs::remove_file(&target) {
+                Err(error) if error.kind() != std::io::ErrorKind::NotFound => {
+                    Err(AppError::io(&target, error))
+                }
+                _ => Ok(()),
+            },
+        }
+    };
+    // The inner result separates write validation errors from commit errors.
+    let result = crate::sync_utils::resume_after_rollback(outcome, rollback)?;
+    match result {
+        Ok(result) => Ok(result),
+        Err(error) => {
+            if let Err(rollback_error) = rollback() {
+                return Err(AppError::Message(format!(
+                    "Config update failed ({error}); restoring {} also failed: {rollback_error}",
+                    path.display()
+                )));
+            }
+            Err(error)
+        }
     }
 }

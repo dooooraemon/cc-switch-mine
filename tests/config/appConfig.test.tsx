@@ -14,11 +14,11 @@ describe("orderAppIds", () => {
   });
 
   it("puts an app missing from the saved order after its default predecessor", () => {
-    const saved = APP_IDS.filter((app) => app !== "kimi");
+    const saved = APP_IDS.filter((app) => app !== "copilot");
     const [first, ...rest] = saved;
-    // 把 mcode（kimi 默认的前一个）挪到最后，kimi 应跟着它
-    const moved = [first, ...rest.filter((app) => app !== "mcode"), "mcode"];
-    expect(orderAppIds(moved)).toEqual([...moved, "kimi"]);
+    // 把 agy（copilot 默认的前一个）挪到最后，copilot 应跟着它
+    const moved = [first, ...rest.filter((app) => app !== "agy"), "agy"];
+    expect(orderAppIds(moved)).toEqual([...moved, "copilot"]);
     expect(orderAppIds(APP_IDS.filter((app) => app !== "claude"))[0]).toBe(
       "claude",
     );

@@ -91,23 +91,7 @@ fn parse_provider_deeplink(
     // Validate app type.
     if !matches!(
         app.as_str(),
-        "agy"
-            | "copilot"
-            | "claude"
-            | "claude-desktop"
-            | "codex"
-            | "gemini"
-            | "grokbuild"
-            | "opencode"
-            | "openclaw"
-            | "hermes"
-            | "pi"
-            | "mcode"
-            | "kimi"
-            | "dsh"
-            | "omp"
-            | "workbuddy"
-            | "zcode"
+        "agy" | "copilot" | "claude" | "claude-desktop" | "codex"
     ) {
         return Err(AppError::InvalidInput(format!(
             "Invalid provider app type: '{app}'"
@@ -142,17 +126,6 @@ fn parse_provider_deeplink(
 
     // Extract optional fields
     let model = params.get("model").cloned();
-    // 这几家的节点没有模型就选不到任何模型（见 `provider::build_pi_family_settings`）；
-    // WorkBuddy 的卡至少要一个模型才能保存，ZCode 的自定义地址没有内置模型可回落
-    if matches!(
-        app.as_str(),
-        "pi" | "mcode" | "kimi" | "dsh" | "omp" | "workbuddy" | "zcode"
-    ) && model.as_deref().is_none_or(|model| model.trim().is_empty())
-    {
-        return Err(AppError::InvalidInput(format!(
-            "{app} providers need a model; add 'model' to the link"
-        )));
-    }
     let notes = params.get("notes").cloned();
     let haiku_model = params.get("haikuModel").cloned();
     let sonnet_model = params.get("sonnetModel").cloned();
@@ -265,20 +238,10 @@ fn parse_prompt_deeplink(
     // Validate app type
     if !matches!(
         app.as_str(),
-        "claude"
-            | "codex"
-            | "gemini"
-            | "agy"
-            | "grokbuild"
-            | "opencode"
-            | "openclaw"
-            | "hermes"
-            | "pi"
-            | "mcode"
-            | "copilot"
+        "claude" | "codex" | "agy" | "copilot"
     ) {
         return Err(AppError::InvalidInput(format!(
-            "Invalid app type: must be 'claude', 'codex', 'gemini', 'agy', 'copilot', 'grokbuild', 'opencode', 'openclaw', 'hermes', 'pi', or 'mcode', got '{app}'"
+            "Invalid app type: must be 'claude', 'codex', 'agy', or 'copilot', got '{app}'"
         )));
     }
 
@@ -349,31 +312,9 @@ fn parse_mcp_deeplink(
     // rejecting a name here makes the importer's arm for it unreachable.
     for app in apps.split(',') {
         let trimmed = app.trim();
-        if !matches!(
-            trimmed,
-            "claude"
-                | "codex"
-                | "gemini"
-                | "agy"
-                | "grokbuild"
-                | "grok"
-                | "opencode"
-                | "openclaw"
-                | "hermes"
-                | "mcode"
-                | "pi"
-                | "kimi"
-                | "dsh"
-                | "omp"
-                | "copilot"
-                | "workbuddy"
-                | "work-buddy"
-                | "codebuddy"
-                | "zcode"
-                | "qoder"
-        ) {
+        if !matches!(trimmed, "claude" | "codex" | "agy" | "copilot") {
             return Err(AppError::InvalidInput(format!(
-                "Invalid app in 'apps': must be 'claude', 'codex', 'gemini', 'agy', 'grokbuild', 'opencode', 'openclaw', 'hermes', 'pi', 'kimi', 'dsh', 'mcode', 'omp', 'copilot', 'workbuddy', 'codebuddy', 'zcode', or 'qoder', got '{trimmed}'"
+                "Invalid app in 'apps': must be 'claude', 'codex', 'agy', or 'copilot', got '{trimmed}'"
             )));
         }
     }

@@ -346,9 +346,9 @@ describe("Codex Copilot provider form", () => {
     renderForm(undefined, onEditorBaseChange);
     const copilot = getCopilotPreset();
     const otherPreset = codexProviderPresets.find(
-      (preset) => preset.name === "DeepSeek",
+      (preset) => preset.name === "OpenAI Official",
     );
-    if (!otherPreset) throw new Error("Missing DeepSeek preset");
+    if (!otherPreset) throw new Error("Missing OpenAI Official preset");
 
     const waitForPreset = async (preset: typeof copilot) => {
       const draft = { auth: preset.auth, config: preset.config };
@@ -362,7 +362,7 @@ describe("Codex Copilot provider form", () => {
     });
     await selectFormat("openai_responses");
 
-    fireEvent.click(screen.getByRole("button", { name: /DeepSeek/ }));
+    fireEvent.click(screen.getByRole("button", { name: /OpenAI Official/ }));
     await waitForPreset(otherPreset);
     expect(requests.at(-1)).not.toHaveProperty("meta");
     expect(requests.at(-1)).not.toHaveProperty("providerId");
@@ -545,7 +545,7 @@ describe("Codex Copilot provider form", () => {
   it("does not offer preset switching while editing an existing Copilot card", () => {
     renderForm({ providerType: "github_copilot", apiFormat: "openai_chat" });
     expect(
-      screen.queryByRole("button", { name: /DeepSeek/ }),
+      screen.queryByRole("button", { name: /OpenAI Official/ }),
     ).not.toBeInTheDocument();
     expect(
       screen.queryByRole("button", { name: /providerPreset.custom/ }),
@@ -633,7 +633,9 @@ requires_openai_auth = true`;
     fireEvent.click(
       screen.getByRole("option", { name: formatLabels.openai_chat }),
     );
-    fireEvent.click(screen.getByRole("button", { name: /DeepSeek/ }));
+    fireEvent.click(
+      screen.getByRole("button", { name: "providerPreset.custom" }),
+    );
     expect(formatControl()).toHaveTextContent("Responses（原生）");
     expect(screen.getByText("模型列表")).toBeVisible();
     fireEvent.keyDown(formatControl(), { key: "ArrowDown" });

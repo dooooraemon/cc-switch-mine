@@ -50,7 +50,6 @@ pub mod transform_codex_responses_xai_sanitize;
 pub mod transform_gemini;
 pub mod transform_native_responses;
 pub mod transform_responses;
-pub mod xai_oauth_auth;
 
 use crate::app_config::AppType;
 
@@ -122,8 +121,6 @@ pub enum ProviderType {
     GitHubCopilot,
     /// OpenAI Codex (ChatGPT Plus/Pro OAuth，需要 Anthropic ↔ Responses API 转换)
     CodexOAuth,
-    /// xAI Grok OAuth（需要 Anthropic ↔ Responses API 转换）
-    XaiOAuth,
 }
 
 /// 根据 AppType 获取对应的适配器
@@ -131,19 +128,8 @@ pub fn get_adapter(app_type: &AppType) -> Option<Box<dyn ProviderAdapter>> {
     Some(match app_type {
         AppType::Claude | AppType::ClaudeDesktop => Box::new(ClaudeAdapter::new()),
         AppType::Codex => Box::new(CodexAdapter::new()),
-        AppType::Gemini => Box::new(GeminiAdapter::new()),
         AppType::Agy => Box::new(agy::AgyAdapter::new()),
-        AppType::GrokBuild => Box::new(CodexAdapter::new()),
-        AppType::OpenCode | AppType::OpenClaw | AppType::Hermes => Box::new(CodexAdapter::new()),
-        AppType::Pi
-        | AppType::Mcode
-        | AppType::Kimi
-        | AppType::Dsh
-        | AppType::Omp
-        | AppType::Copilot
-        | AppType::WorkBuddy
-        | AppType::Codebuddy => return None,
-        AppType::ZCode | AppType::Qoder => return None,
+        AppType::Copilot => return None,
     })
 }
 

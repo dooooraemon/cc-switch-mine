@@ -2,46 +2,15 @@ import { invoke } from "@tauri-apps/api/core";
 
 import type { AppId } from "@/lib/api/types";
 
-export type AppType =
-  | "claude"
-  | "claude-desktop"
-  | "codex"
-  | "gemini"
-  | "grokbuild"
-  | "opencode"
-  | "openclaw"
-  | "hermes"
-  | "pi"
-  | "mcode"
-  | "kimi"
-  | "dsh"
-  | "qoder"
-  | "agy"
-  | "omp"
-  | "copilot"
-  | "codebuddy";
+export type AppType = "claude" | "claude-desktop" | "codex" | "agy" | "copilot";
 
 /** Skill 应用启用状态 */
 export interface SkillApps {
   claude: boolean;
   "claude-desktop"?: boolean;
   codex: boolean;
-  gemini: boolean;
-  grokbuild?: boolean;
-  opencode: boolean;
-  openclaw: boolean;
-  hermes: boolean;
-  pi: boolean;
-  mcode?: boolean;
-  kimi?: boolean;
-  dsh?: boolean;
-  qoder?: boolean;
   agy?: boolean;
-  omp?: boolean;
   copilot?: boolean;
-  workbuddy?: boolean;
-  codebuddy?: boolean;
-  zcode?: boolean;
 }
 
 /** 设置了访问令牌的主机（读私有仓库用，令牌本身不经前端读回） */
@@ -71,8 +40,6 @@ export interface InstalledSkill {
 
 export interface SkillUninstallResult {
   backupPath?: string;
-  preservedPiPath?: string;
-  piCleanupIncomplete?: boolean;
 }
 
 export interface SkillBackupEntry {

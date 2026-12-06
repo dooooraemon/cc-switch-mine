@@ -36,11 +36,9 @@ mod tests;
 pub use dao::custom_icons::{CustomIconEntry, CUSTOM_ICONS_KEY};
 pub(crate) use dao::providers_seed::{
     is_official_seed_id, CLAUDE_DESKTOP_OFFICIAL_PROVIDER_ID, CODEX_OFFICIAL_PROVIDER_ID,
-    GROKBUILD_OFFICIAL_PROVIDER_ID,
 };
 pub(crate) use dao::proxy::{PRICING_SOURCE_REQUEST, PRICING_SOURCE_RESPONSE};
 pub use dao::FailoverQueueItem;
-pub use dao::Profile;
 pub use dao::UnreadableEntry;
 
 use crate::app_config::AppType;
@@ -171,9 +169,6 @@ fn register_db_change_hook(conn: &Connection, cache: Arc<read_cache::ProxyReadCa
         move |action: Action, _database: &str, table: &str, _row_id: i64| match action {
             Action::SQLITE_INSERT | Action::SQLITE_UPDATE | Action::SQLITE_DELETE => {
                 cache.invalidate_table(table);
-                use crate::services::{auto_sync, s3_auto_sync, webdav_auto_sync};
-                auto_sync::notify_db_changed::<webdav_auto_sync::WebDavAutoSync>(table);
-                auto_sync::notify_db_changed::<s3_auto_sync::S3AutoSync>(table);
             }
             _ => {}
         },

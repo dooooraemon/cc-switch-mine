@@ -94,12 +94,6 @@ export interface ClaudeDesktopDefaultRoute {
   supports1m: boolean;
 }
 
-/** WorkBuddy models.json 里的一个模型 id 及归属（CC Switch 供应商 id；null 是用户自己加的）。 */
-export interface WorkBuddyModelOwner {
-  id: string;
-  owner: string | null;
-}
-
 export const providersApi = {
   async getAll(appId: AppId): Promise<Record<string, Provider>> {
     return await invoke("get_providers", { app: appId });
@@ -195,10 +189,6 @@ export const providersApi = {
     return await invoke("ensure_claude_desktop_official_provider");
   },
 
-  async ensureGrokBuildOfficialProvider(): Promise<boolean> {
-    return await invoke("ensure_grokbuild_official_provider");
-  },
-
   async getClaudeDesktopStatus(): Promise<ClaudeDesktopStatus> {
     return await invoke("get_claude_desktop_status");
   },
@@ -247,85 +237,6 @@ export const providersApi = {
       extraArgs,
       agyUseCurrentLogin,
     });
-  },
-
-  /**
-   * 从 OpenCode live 配置导入供应商到数据库
-   * OpenCode 特有功能：由于累加模式，用户可能已在 opencode.json 中配置供应商
-   */
-  async importOpenCodeFromLive(): Promise<number> {
-    return await invoke("import_opencode_providers_from_live");
-  },
-
-  /**
-   * 获取 OpenCode live 配置中的供应商 ID 列表
-   * 用于前端判断供应商是否已添加到 opencode.json
-   */
-  async getOpenCodeLiveProviderIds(): Promise<string[]> {
-    return await invoke("get_opencode_live_provider_ids");
-  },
-
-  /**
-   * 从 ZCode live 配置导入供应商到数据库
-   */
-  async importZCodeFromLive(): Promise<number> {
-    return await invoke("import_zcode_providers_from_live");
-  },
-
-  /**
-   * 获取 ZCode live 配置中的供应商 ID 列表
-   */
-  async getZCodeLiveProviderIds(): Promise<string[]> {
-    return await invoke("get_zcode_live_provider_ids");
-  },
-
-  /** OpenCode 顶层 model（`<provider>/<model>`），没写时为 null */
-  async getOpenCodeDefaultModel(): Promise<string | null> {
-    return await invoke("get_opencode_default_model");
-  },
-
-  async setOpenCodeDefaultModel(model: string): Promise<void> {
-    await invoke("set_opencode_default_model", { model });
-  },
-
-  /**
-   * 获取 OpenClaw live 配置中的供应商 ID 列表
-   * 用于前端判断供应商是否已添加到 openclaw.json
-   */
-  async getOpenClawLiveProviderIds(): Promise<string[]> {
-    return await invoke("get_openclaw_live_provider_ids");
-  },
-
-  /**
-   * 获取 Hermes live 配置中的供应商 ID 列表
-   * 用于前端判断供应商是否已添加到 Hermes 配置
-   */
-  async getHermesLiveProviderIds(): Promise<string[]> {
-    return await invoke("get_hermes_live_provider_ids");
-  },
-
-  /**
-   * 从 OpenClaw live 配置导入供应商到数据库
-   * OpenClaw 特有功能：由于累加模式，用户可能已在 openclaw.json 中配置供应商
-   */
-  async importOpenClawFromLive(): Promise<number> {
-    return await invoke("import_openclaw_providers_from_live");
-  },
-
-  /**
-   * 从 Hermes live 配置导入供应商到数据库
-   * Hermes 特有功能：由于累加模式，用户可能已在 Hermes 配置中配置供应商
-   */
-  async importHermesFromLive(): Promise<number> {
-    return await invoke("import_hermes_providers_from_live");
-  },
-
-  /**
-   * WorkBuddy models.json 里已有的模型 id 及归属。WorkBuddy 里一个模型 id 只能属于一张卡
-   * （id 既是唯一键又是发给上游的模型名），表单据此跳过或标出被占用的 id。
-   */
-  async getWorkBuddyModelOwners(): Promise<WorkBuddyModelOwner[]> {
-    return await invoke("workbuddy_model_owners");
   },
 };
 

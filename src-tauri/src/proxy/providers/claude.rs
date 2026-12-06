@@ -37,13 +37,8 @@ pub fn get_claude_api_format(provider: &Provider) -> &'static str {
     // 0) Managed Responses OAuth providers force their wire protocol. This is
     // an invariant, not a preset default: editable metadata must not be able to
     // send an Anthropic Messages body to a Responses-only upstream.
-    if let Some(meta) = provider.meta.as_ref() {
-        if matches!(
-            meta.provider_type.as_deref(),
-            Some("codex_oauth" | "xai_oauth")
-        ) {
-            return "openai_responses";
-        }
+    if provider.is_codex_oauth() {
+        return "openai_responses";
     }
 
     // 1) Preferred: meta.apiFormat (SSOT, never written to Claude Code config)
@@ -347,11 +342,8 @@ fn should_preserve_reasoning_content_for_openai_chat(provider: &Provider, body: 
         .any(is_reasoning_vendor_identifier)
 }
 
-/// 发往 xAI Responses 的请求。OAuth 卡的地址可被改写，不能只看 base URL。
+/// 发往 xAI Responses 的请求。
 fn claude_responses_targets_xai(provider: &Provider) -> bool {
-    if provider.is_xai_oauth() {
-        return true;
-    }
     [
         provider.settings_config.pointer("/env/ANTHROPIC_BASE_URL"),
         provider.settings_config.get("base_url"),
@@ -473,21 +465,6 @@ pub fn transform_claude_request_for_api_format(
             if targets_xai {
                 super::transform_responses::rewrite_xai_hosted_web_search_tool_choice(&mut result);
             }
-            if provider.is_xai_oauth() {
-                const REASONING_MARKER: &str = "reasoning.encrypted_content";
-                let mut include = result
-                    .get("include")
-                    .and_then(Value::as_array)
-                    .cloned()
-                    .unwrap_or_default();
-                if !include
-                    .iter()
-                    .any(|item| item.as_str() == Some(REASONING_MARKER))
-                {
-                    include.push(json!(REASONING_MARKER));
-                }
-                result["include"] = json!(include);
-            }
             if is_gemini_model_in_body(&result) {
                 super::transform_responses::demote_mid_conversation_system_messages(&mut result);
             }
@@ -556,7 +533,6 @@ impl ClaudeAdapter {
     /// 根据 base_url 和 auth_mode 检测具体的供应商类型：
     /// - GitHubCopilot: meta.provider_type 为 github_copilot 或 base_url 包含 githubcopilot.com
     /// - CodexOAuth: meta.provider_type 为 codex_oauth
-    /// - XaiOAuth: meta.provider_type 为 xai_oauth
     /// - OpenRouter: base_url 包含 openrouter.ai
     /// - ClaudeAuth: auth_mode 为 bearer_only
     /// - Claude: 默认 Anthropic 官方
@@ -574,10 +550,6 @@ impl ClaudeAdapter {
         // 检测 Codex OAuth (ChatGPT Plus/Pro)
         if provider.is_codex_oauth() {
             return ProviderType::CodexOAuth;
-        }
-
-        if provider.is_xai_oauth() {
-            return ProviderType::XaiOAuth;
         }
 
         if self.is_github_copilot(provider) {
@@ -776,12 +748,6 @@ impl ProviderAdapter for ClaudeAdapter {
             return Ok(super::CHATGPT_CODEX_BASE_URL.to_string());
         }
 
-        // xAI OAuth: ignore editable provider base URLs and always use the xAI
-        // API origin associated with the managed token.
-        if provider.is_xai_oauth() {
-            return Ok(super::XAI_API_BASE_URL.to_string());
-        }
-
         // 1. 从 env 中获取
         if let Some(env) = provider.settings_config.get("env") {
             if let Some(url) = env.get("ANTHROPIC_BASE_URL").and_then(|v| v.as_str()) {
@@ -838,13 +804,6 @@ impl ProviderAdapter for ClaudeAdapter {
             return Some(AuthInfo::new(
                 "codex_oauth_placeholder".to_string(),
                 AuthStrategy::CodexOAuth,
-            ));
-        }
-
-        if provider_type == ProviderType::XaiOAuth {
-            return Some(AuthInfo::new(
-                "xai_oauth_placeholder".to_string(),
-                AuthStrategy::XaiOAuth,
             ));
         }
 
@@ -990,9 +949,6 @@ impl ProviderAdapter for ClaudeAdapter {
                     ),
                 ]
             }
-            AuthStrategy::XaiOAuth => {
-                vec![(HeaderName::from_static("authorization"), hv(&bearer)?)]
-            }
             AuthStrategy::GitHubCopilot => {
                 super::copilot_auth::build_copilot_request_headers(&auth.api_key)?
             }
@@ -1007,10 +963,6 @@ impl ProviderAdapter for ClaudeAdapter {
 
         // Codex OAuth 总是需要格式转换 (Anthropic → OpenAI Responses API)
         if provider.is_codex_oauth() {
-            return true;
-        }
-
-        if provider.is_xai_oauth() {
             return true;
         }
 

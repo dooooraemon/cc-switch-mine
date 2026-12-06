@@ -237,11 +237,6 @@ impl ToolSpec {
         self
     }
 
-    const fn not_npm_installable(mut self) -> Self {
-        self.npm_installable = false;
-        self
-    }
-
     const fn official_update(mut self, args: &'static str) -> Self {
         self.official_update_args = Some(args);
         self
@@ -265,7 +260,7 @@ impl ToolSpec {
 static UNKNOWN_TOOL: ToolSpec = ToolSpec::not_on_npm("", "Unknown");
 
 /// 顺序即「应用」页与批量安装 / 升级的顺序。
-static TOOLS: [ToolSpec; 17] = [
+static TOOLS: [ToolSpec; 4] = [
     ToolSpec::npm("claude", "Claude Code", "@anthropic-ai/claude-code")
         .npm_install_args(
             " --ignore-scripts=false --include=optional --allow-scripts=@anthropic-ai/claude-code",
@@ -273,48 +268,12 @@ static TOOLS: [ToolSpec; 17] = [
         .official_update("update")
         .npm_prerelease(&["next"]),
     ToolSpec::npm("codex", "Codex", "@openai/codex").official_update("update"),
-    ToolSpec::npm("gemini", "Gemini CLI", "@google/gemini-cli"),
-    ToolSpec::npm("grok", "Grok Build", "@xai-official/grok")
-        .npm_install_args(
-            " --ignore-scripts=false --include=optional --allow-scripts=@xai-official/grok",
-        )
-        .official_update("update"),
-    ToolSpec::npm("opencode", "OpenCode", "opencode-ai")
-        .npm_install_args(" --ignore-scripts=false --include=optional --allow-scripts=opencode-ai")
-        .official_update("upgrade"),
-    ToolSpec::npm("openclaw", "OpenClaw", "openclaw").official_update("update --yes"),
-    ToolSpec::not_on_npm("hermes", "Hermes").official_update("update"),
-    ToolSpec::npm("pi", "Pi", "@earendil-works/pi-coding-agent").official_update("update"),
-    ToolSpec::npm("mcode", "MiniMax Code", "@minimax-ai/code").npm_install_args(
-        " --ignore-scripts=false --include=optional \"--allow-scripts=@minimax-ai/code,better-sqlite3\"",
-    ),
-    ToolSpec::npm("kimi", "Kimi Code", "@moonshot-ai/kimi-code").official_update("upgrade --yes"),
-    ToolSpec::npm("dsh", "DeepSeek Harness", "@deepseek-ai/dsh").npm_install_args(" --engine-strict"),
     ToolSpec::not_on_npm("agy", "Antigravity CLI").official_update("update"),
-    ToolSpec::npm("omp", "Oh My Pi", "@oh-my-pi/pi-coding-agent")
-        .not_npm_installable()
-        .official_update("update"),
     ToolSpec::npm("copilot", "GitHub Copilot CLI", "@github/copilot"),
-    // `codebuddy update` 无交互确认：按自身安装方式升级（npm 会用 `--prefix` 钉在正在运行的
-    // 那份上，pnpm/bun 各用自己的命令，原生版走官方 installer），装完核对版本；失败或认不出
-    // 安装方式（会提示手动 `npm install -g`）时 exit 1，由 `|| <npm fallback>` 兜底。
-    // 依赖没有 install 脚本，npm 12 不需要 `--allow-scripts`。
-    ToolSpec::npm("codebuddy", "CodeBuddy", "@tencent-ai/codebuddy-code")
-        .official_update("update"),
-    // Qoder CLI 国际版 / 国内版是两个不同的 CLI（`qodercli` / `qoderclicn`），同一个应用按
-    // `qoderEdition` 只管其中一个。新装走官方原生 installer；旧的 npm 安装照常锚定升级。
-    ToolSpec::npm("qoder", "Qoder CLI", "@qoder-ai/qodercli").official_update("update"),
-    ToolSpec::npm("qodercn", "Qoder CLI CN", "@qodercn-ai/qoderclicn").official_update("update"),
 ];
 
-/// 工具 ID 对应的可执行文件名。Qoder 的 `qoder` / `qodercn` 是和 IDE 共用的分发器，
-/// 探测版本、定位、升级都看 CLI 本体，免得把只装了 IDE 当成装了 CLI。
 pub(super) fn tool_executable(tool: &str) -> &str {
-    match tool {
-        "qoder" => "qodercli",
-        "qodercn" => "qoderclicn",
-        _ => tool,
-    }
+    tool
 }
 
 fn known_tool(id: &str) -> Option<&'static ToolSpec> {
@@ -332,35 +291,8 @@ pub(super) struct NpmPackage {
     pub(super) install_args: &'static str,
 }
 
-/// OpenCode 2 是与 1.x 并行发布的另一条线：npm 包 `@opencode/cli`、安装脚本
-/// `opencode.ai/v2/install`、brew `anomalyco/tap/opencode-v2`，从 1.x 升上去要用户自己跑
-/// `opencode upgrade --major`（首次启动会迁移共用的 opencode.db）。`TOOLS` 里登记的仍是 1.x
-/// 的 `opencode-ai`，安装按钮也只装 1.x；应用页只跟着本地已装的那条线查版本、升级、卸载，
-/// 从不替用户换线。两个包都提供 `opencode` 命令，pnpm 给 2.x 装 `opencode-ai` 会静默顶掉
-/// 2.x 的入口（npm 则 EEXIST 失败），所以拼包管理器命令前必须先认对是哪条线。
-pub(super) const OPENCODE_V2_NPM: NpmPackage = NpmPackage {
-    name: "@opencode/cli",
-    install_args: " --ignore-scripts=false --include=optional --allow-scripts=@opencode/cli",
-};
-
-/// 版本号是否属于 OpenCode 2 及以后（1.x 之外的线）。认不出的版本按 1.x 处理。
-pub(super) fn is_opencode_v2_version(version: &str) -> bool {
-    parse_semver(version).is_some_and(|([major, ..], _)| major >= 2)
-}
-
-/// 真身路径（或 Windows npm `.cmd` shim 的内容）是否落在 `@opencode/cli` 包里。
-/// npm / pnpm / bun 的全局安装都形如 `.../node_modules/@opencode/cli/bin/opencode.exe`。
-pub(super) fn mentions_opencode_v2_package(text: &str) -> bool {
-    text.replace('\\', "/")
-        .to_ascii_lowercase()
-        .contains("node_modules/@opencode/cli/")
-}
-
 /// 看版本号挑 npm 包：版本探测、Node 要求检查用（此时只有 `--version` 的结果）。
-pub(super) fn npm_package_for_version(tool: &str, version: Option<&str>) -> Option<NpmPackage> {
-    if tool == "opencode" && version.is_some_and(is_opencode_v2_version) {
-        return Some(OPENCODE_V2_NPM);
-    }
+pub(super) fn npm_package_for_version(tool: &str, _version: Option<&str>) -> Option<NpmPackage> {
     let spec = tool_spec(tool);
     spec.npm_package.map(|name| NpmPackage {
         name,
@@ -368,31 +300,13 @@ pub(super) fn npm_package_for_version(tool: &str, version: Option<&str>) -> Opti
     })
 }
 
-/// 看安装位置挑 npm 包：锚定升级、卸载用。POSIX 只看真身路径（纯函数）；Windows 的
-/// npm / pnpm 入口是 `.cmd` shim、不是软链，真身就是它自己，要读 shim 内容才知道指向哪个包。
-/// Volta 的入口是它自己的 shim 程序，两边都看不出，按 1.x 处理。
+/// 看安装位置挑 npm 包：锚定升级、卸载用。
 pub(super) fn npm_package_for_install(
     tool: &str,
-    bin_path: &str,
-    real: &str,
+    _bin_path: &str,
+    _real: &str,
 ) -> Option<NpmPackage> {
-    if tool == "opencode"
-        && (mentions_opencode_v2_package(real) || windows_shim_mentions_opencode_v2(bin_path))
-    {
-        return Some(OPENCODE_V2_NPM);
-    }
     npm_package_for_version(tool, None)
-}
-
-#[cfg(target_os = "windows")]
-fn windows_shim_mentions_opencode_v2(bin_path: &str) -> bool {
-    bin_path.to_ascii_lowercase().ends_with(".cmd")
-        && std::fs::read_to_string(bin_path).is_ok_and(|shim| mentions_opencode_v2_package(&shim))
-}
-
-#[cfg(not(target_os = "windows"))]
-fn windows_shim_mentions_opencode_v2(_bin_path: &str) -> bool {
-    false
 }
 
 #[derive(Debug, Clone, serde::Deserialize)]
@@ -1123,18 +1037,9 @@ pub(crate) fn tool_runs_in_wsl(tool: &str) -> bool {
 
 #[cfg(target_os = "windows")]
 pub(super) fn wsl_distro_for_tool(tool: &str) -> Option<String> {
-    let override_dir = match known_tool(tool)?.id {
-        "qoder" => {
-            crate::settings::get_qoder_override_dir(crate::qoder_config::QoderEdition::Global)?
-        }
-        "qodercn" => {
-            crate::settings::get_qoder_override_dir(crate::qoder_config::QoderEdition::Cn)?
-        }
-        id => {
-            let app = id.parse::<crate::app_config::AppType>().ok()?;
-            crate::settings::get_override_dir(&app)?
-        }
-    };
+    let id = known_tool(tool)?.id;
+    let app = id.parse::<crate::app_config::AppType>().ok()?;
+    let override_dir = crate::settings::get_override_dir(&app)?;
 
     wsl_distro_from_path(&override_dir)
 }
@@ -1251,7 +1156,7 @@ mod tests {
             assert!(validate_external_url(bad).is_err(), "{bad}");
         }
     }
-    use std::path::{Path, PathBuf};
+    use std::path::PathBuf;
 
     #[tokio::test]
     async fn lifecycle_coordinator_serializes_writes_and_rejects_duplicate_tools() {
@@ -1600,97 +1505,6 @@ mod tests {
         );
         assert_eq!(npm_bin_collision_detail("npm error code E404"), None);
         assert_eq!(npm_bin_collision_detail("EEXIST without a path"), None);
-    }
-
-    fn mcode_custom_install(
-        root_name: &str,
-        layout: McodeLayout,
-    ) -> (tempfile::TempDir, String, String) {
-        let dir = tempfile::tempdir().unwrap();
-        let root = dir.path().join("apps").join(root_name);
-        let entry = match layout {
-            McodeLayout::Posix => root.join("bin").join("mcode"),
-            McodeLayout::Windows => root.join("mcode.cmd"),
-        };
-        std::fs::create_dir_all(entry.parent().unwrap()).unwrap();
-        std::fs::write(&entry, "").unwrap();
-        (
-            dir,
-            root.to_string_lossy().to_string(),
-            entry.to_string_lossy().to_string(),
-        )
-    }
-
-    fn write_mcode_receipt(root: &str, product: &str, owner: &str, prefix: &str, bom: bool) {
-        let json = serde_json::json!({
-            "schemaVersion": 2,
-            "product": product,
-            "updateOwner": owner,
-            "prefix": prefix,
-        })
-        .to_string();
-        let text = if bom { format!("\u{feff}{json}") } else { json };
-        std::fs::write(Path::new(root).join("install.json"), text).unwrap();
-    }
-
-    #[test]
-    fn mcode_receipt_validation() {
-        // Claims custom POSIX/Windows dirs (including root named `bin` and UTF-8 BOM).
-        for (root_name, layout, bom) in [
-            ("mcode", McodeLayout::Posix, false),
-            ("bin", McodeLayout::Posix, false),
-            ("mcode", McodeLayout::Windows, true),
-            ("bin", McodeLayout::Windows, false),
-        ] {
-            let (_dir, root, entry) = mcode_custom_install(root_name, layout);
-            write_mcode_receipt(&root, "minimax-code", "npm-prefix", &root, bom);
-            assert_eq!(
-                mcode_receipt_install_root(&entry, layout).as_deref(),
-                Some(root.as_str()),
-                "{root_name} / {layout:?}"
-            );
-        }
-
-        // End-to-end: single install reruns installer in place instead of global npm.
-        let (_dir, root, entry) = mcode_custom_install("mcode", McodeLayout::NATIVE);
-        write_mcode_receipt(&root, "minimax-code", "npm-prefix", &root, false);
-        let installs = vec![ToolInstallation {
-            path: entry.clone(),
-            version: Some("0.5.3".to_string()),
-            runnable: true,
-            error: None,
-            exited_with_error: false,
-            source: infer_install_source(Path::new(&entry)).to_string(),
-            is_path_default: false,
-            real: PathBuf::from(&entry),
-        }];
-        assert_eq!(
-            installs_anchored_command("mcode", &installs),
-            Some(mcode_installer_update_command(&root))
-        );
-
-        // Missing, foreign, or copied-prefix receipts are rejected.
-        let layout = McodeLayout::NATIVE;
-        let (_dir, _root, no_receipt) = mcode_custom_install("mcode", layout);
-        assert_eq!(mcode_receipt_install_root(&no_receipt, layout), None);
-        for (product, owner) in [
-            ("other", "npm-prefix"),
-            ("minimax-code", "managed-installer"),
-        ] {
-            let (_dir, root, entry) = mcode_custom_install("mcode", layout);
-            write_mcode_receipt(&root, product, owner, &root, false);
-            assert_eq!(mcode_receipt_install_root(&entry, layout), None);
-        }
-        let elsewhere = tempfile::tempdir().unwrap();
-        let (_dir, root, entry) = mcode_custom_install("mcode", layout);
-        write_mcode_receipt(
-            &root,
-            "minimax-code",
-            "npm-prefix",
-            &elsewhere.path().to_string_lossy(),
-            false,
-        );
-        assert_eq!(mcode_receipt_install_root(&entry, layout), None);
     }
 
     #[cfg(target_os = "windows")]

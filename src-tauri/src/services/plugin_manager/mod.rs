@@ -20,10 +20,6 @@
 mod agy;
 #[cfg(test)]
 mod cli_fixtures;
-mod grok;
-mod mcode;
-mod openclaw;
-mod pi;
 
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
@@ -69,11 +65,6 @@ const MAX_SOURCE_LEN: usize = 512;
 pub enum PluginApp {
     Claude,
     Codex,
-    #[serde(rename = "grokbuild")]
-    Grok,
-    Mcode,
-    Openclaw,
-    Pi,
     Agy,
 }
 
@@ -82,10 +73,6 @@ impl PluginApp {
         match self {
             PluginApp::Claude => "claude",
             PluginApp::Codex => "codex",
-            PluginApp::Grok => "grok",
-            PluginApp::Mcode => "mcode",
-            PluginApp::Openclaw => "openclaw",
-            PluginApp::Pi => "pi",
             PluginApp::Agy => "agy",
         }
     }
@@ -95,10 +82,6 @@ impl PluginApp {
         match self {
             PluginApp::Claude => AppType::Claude,
             PluginApp::Codex => AppType::Codex,
-            PluginApp::Grok => AppType::GrokBuild,
-            PluginApp::Mcode => AppType::Mcode,
-            PluginApp::Openclaw => AppType::OpenClaw,
-            PluginApp::Pi => AppType::Pi,
             PluginApp::Agy => AppType::Agy,
         }
     }
@@ -190,32 +173,11 @@ pub fn validate_plugin_id(id: &str) -> Result<(), String> {
     }
 }
 
-/// npm 风格的包名：`name` 或 `@scope/name`（OpenClaw 的插件 id 和 ClawHub 包名都是这样）。
-fn is_package_name(id: &str) -> bool {
-    match id.strip_prefix('@') {
-        Some(rest) => matches!(
-            rest.split_once('/'),
-            Some((scope, name)) if is_name_segment(scope) && is_name_segment(name)
-        ),
-        None => is_name_segment(id),
-    }
-}
-
 /// 按应用校验交给 CLI 的插件 id（已安装条目的启停、卸载、更新）。
 fn validate_app_plugin_id(app: PluginApp, id: &str) -> Result<(), String> {
-    let ok = match app {
-        PluginApp::Claude | PluginApp::Codex | PluginApp::Mcode => {
-            return validate_plugin_id(id);
-        }
-        PluginApp::Grok => is_name_segment(id),
-        PluginApp::Openclaw => is_package_name(id),
-        PluginApp::Pi => return pi::validate_source(id),
-        PluginApp::Agy => return agy::validate_installed_id(id),
-    };
-    if ok {
-        Ok(())
-    } else {
-        Err(format!("Invalid plugin id: {id}"))
+    match app {
+        PluginApp::Claude | PluginApp::Codex => validate_plugin_id(id),
+        PluginApp::Agy => agy::validate_installed_id(id),
     }
 }
 
@@ -292,36 +254,6 @@ fn cli_context(app: PluginApp) -> (Vec<(&'static str, String)>, PathBuf) {
             // 否则 GUI 进程继承来的 CODEX_HOME 会让两边各改各的。`~/.codex` 本就是 Codex 的默认值。
             let dir = crate::codex_config::get_codex_config_dir();
             let env = vec![("CODEX_HOME", dir.to_string_lossy().into_owned())];
-            (dir, env)
-        }
-        // 下面几个同理总是显式传，CLI 和 CC Switch 用同一个目录（Grok Build 的启停状态由
-        // CC Switch 直接读 `<GROK_HOME>/config.toml`）。
-        PluginApp::Grok => {
-            let dir = crate::grok_config::get_grok_config_dir();
-            let env = vec![("GROK_HOME", dir.to_string_lossy().into_owned())];
-            (dir, env)
-        }
-        PluginApp::Mcode => {
-            let dir = crate::mcode_config::data_dir();
-            let env = vec![("MINIMAX_DATA_DIR", dir.to_string_lossy().into_owned())];
-            (dir, env)
-        }
-        PluginApp::Openclaw => {
-            let dir = crate::openclaw_config::get_openclaw_dir();
-            let config = crate::openclaw_config::get_openclaw_config_path();
-            let env = vec![
-                ("OPENCLAW_STATE_DIR", dir.to_string_lossy().into_owned()),
-                (
-                    "OPENCLAW_CONFIG_PATH",
-                    config.to_string_lossy().into_owned(),
-                ),
-            ];
-            (dir, env)
-        }
-        PluginApp::Pi => {
-            let dir = crate::pi_config::get_pi_agent_dir()
-                .unwrap_or_else(|_| crate::config::get_home_dir().join(".pi").join("agent"));
-            let env = vec![("PI_CODING_AGENT_DIR", dir.to_string_lossy().into_owned())];
             (dir, env)
         }
         PluginApp::Agy => {
@@ -638,14 +570,6 @@ struct ManifestInfo {
     category: Option<String>,
 }
 
-/// 依次找 `<dir>/<manifest_dir>/plugin.json`（空串表示插件根目录），用第一个读得到的。
-fn read_manifest_any(dir: &Path, manifest_dirs: &[&str]) -> ManifestInfo {
-    manifest_dirs
-        .iter()
-        .find_map(|manifest_dir| read_manifest_file(&dir.join(manifest_dir).join("plugin.json")))
-        .unwrap_or_default()
-}
-
 fn read_manifest(dir: &Path, manifest_dir: &str) -> ManifestInfo {
     read_manifest_file(&dir.join(manifest_dir).join("plugin.json")).unwrap_or_default()
 }
@@ -925,14 +849,8 @@ fn run_list(app: PluginApp, with_catalog: bool) -> Result<PluginListing, String>
     Ok(match app {
         PluginApp::Claude => parse_claude_listing(&value, wsl_root.as_deref()),
         PluginApp::Codex => parse_codex_listing(&value, wsl_root.as_deref()),
-        PluginApp::Mcode => mcode::parse_listing(&value),
-        PluginApp::Grok => {
-            grok::parse_listing(&value, &grok::read_config_text(), wsl_root.as_deref())
-        }
-        // OpenClaw、Pi、Antigravity 的列表命令不同，不走这里
-        PluginApp::Openclaw | PluginApp::Pi | PluginApp::Agy => {
-            return Err(unsupported(app, "plugin list --available"))
-        }
+        // Antigravity 的列表命令不同，不走这里
+        PluginApp::Agy => return Err(unsupported(app, "plugin list --available")),
     })
 }
 
@@ -940,8 +858,6 @@ fn run_list(app: PluginApp, with_catalog: bool) -> Result<PluginListing, String>
 /// 几千项），每次启停、安装后的刷新都走这条便宜的路。
 pub fn list_installed(app: PluginApp) -> Result<Vec<PluginEntry>, String> {
     match app {
-        PluginApp::Openclaw => openclaw::list_installed(),
-        PluginApp::Pi => pi::list_installed(),
         PluginApp::Agy => agy::list_installed(),
         _ => run_list(app, false).map(|listing| listing.installed),
     }
@@ -951,8 +867,6 @@ pub fn list_installed(app: PluginApp) -> Result<Vec<PluginEntry>, String> {
 /// 目录只在市场增删、刷新时变，前端用「目录 − 已安装」得到「发现」，装、卸都不用重读它。
 pub fn list_catalog(app: PluginApp) -> Result<Vec<PluginEntry>, String> {
     match app {
-        PluginApp::Openclaw => openclaw::list_catalog(),
-        PluginApp::Pi => pi::list_catalog(),
         PluginApp::Agy => agy::list_catalog(),
         _ => run_list(app, true).map(catalog_from_listing),
     }
@@ -986,11 +900,8 @@ fn catalog_from_listing(listing: PluginListing) -> Vec<PluginEntry> {
 }
 
 pub fn list_marketplaces(app: PluginApp) -> Result<Vec<PluginMarketplace>, String> {
-    // MiniMax Code 正式版禁用了市场管理；OpenClaw、Pi、Antigravity 没有可增删的市场。
-    if matches!(
-        app,
-        PluginApp::Mcode | PluginApp::Openclaw | PluginApp::Pi | PluginApp::Agy
-    ) {
+    // Antigravity 没有可增删的市场。
+    if matches!(app, PluginApp::Agy) {
         return Err(unsupported(app, "marketplace management"));
     }
     let value = run_json(
@@ -1004,8 +915,7 @@ pub fn list_marketplaces(app: PluginApp) -> Result<Vec<PluginMarketplace>, Strin
             let config = crate::codex_config::read_codex_config_text().unwrap_or_default();
             parse_codex_marketplaces(&value, &config)
         }
-        PluginApp::Grok => grok::parse_marketplaces(&value),
-        PluginApp::Mcode | PluginApp::Openclaw | PluginApp::Pi | PluginApp::Agy => Vec::new(),
+        PluginApp::Agy => Vec::new(),
     })
 }
 
@@ -1047,34 +957,15 @@ pub fn install_plugin(app: PluginApp, id: &str) -> Result<PluginActionOutcome, S
         )
         .and_then(|out| claude_action_result(&out))
         .map(|v| ok_outcome(&v)),
-        // Codex 和 MiniMax Code 都是 `plugin add <name@marketplace> --json`
-        PluginApp::Codex | PluginApp::Mcode => {
-            run_cli(app, &["plugin", "add", id, "--json"], NETWORK_TIMEOUT)
-                .and_then(|out| codex_action_result(&out))
-                .map(|v| ok_outcome(&v))
-        }
-        PluginApp::Grok => run_action(app, &["plugin", "install", id, "--trust"], NETWORK_TIMEOUT),
-        PluginApp::Openclaw => {
-            let spec = openclaw::install_spec(id);
-            run_action(
-                app,
-                &["plugins", "install", &spec, "--accept-capabilities"],
-                NETWORK_TIMEOUT,
-            )
-        }
-        // 包能执行代码：前端先弹确认框
-        PluginApp::Pi => {
-            if !pi::can_pass_to_cli(id) {
-                return Err(pi::terminal_hint("install", id));
-            }
-            run_action(app, &["install", id], NETWORK_TIMEOUT)
-        }
+        PluginApp::Codex => run_cli(app, &["plugin", "add", id, "--json"], NETWORK_TIMEOUT)
+            .and_then(|out| codex_action_result(&out))
+            .map(|v| ok_outcome(&v)),
         PluginApp::Agy => agy::install_plugin(id),
     }
 }
 
 pub fn uninstall_plugin(
-    db: &Database,
+    _db: &Database,
     app: PluginApp,
     id: &str,
 ) -> Result<PluginActionOutcome, String> {
@@ -1095,33 +986,9 @@ pub fn uninstall_plugin(
         )
         .and_then(|out| claude_action_result(&out))
         .map(|v| ok_outcome(&v)),
-        PluginApp::Codex | PluginApp::Mcode => {
-            run_cli(app, &["plugin", "remove", id, "--json"], TOGGLE_TIMEOUT)
-                .and_then(|out| codex_action_result(&out))
-                .map(|v| ok_outcome(&v))
-        }
-        // 不加 `--confirm` / `--force` 时 CLI 会在终端里等确认；前端已经弹过确认框
-        PluginApp::Grok => run_action(
-            app,
-            &["plugin", "uninstall", id, "--confirm"],
-            TOGGLE_TIMEOUT,
-        ),
-        PluginApp::Openclaw => run_action(
-            app,
-            &["plugins", "uninstall", id, "--force"],
-            TOGGLE_TIMEOUT,
-        ),
-        // npm / git 来源要删安装目录（npm uninstall 可能要联网）
-        PluginApp::Pi if pi::can_pass_to_cli(id) => {
-            run_action(app, &["remove", id], NETWORK_TIMEOUT)
-        }
-        PluginApp::Pi if pi::is_local_source(id) => {
-            pi::remove_local_entry(db, id).map(|changed| PluginActionOutcome {
-                changed,
-                ..Default::default()
-            })
-        }
-        PluginApp::Pi => Err(pi::terminal_hint("remove", id)),
+        PluginApp::Codex => run_cli(app, &["plugin", "remove", id, "--json"], TOGGLE_TIMEOUT)
+            .and_then(|out| codex_action_result(&out))
+            .map(|v| ok_outcome(&v)),
         PluginApp::Agy => agy::uninstall_plugin(id),
     }
 }
@@ -1148,17 +1015,6 @@ pub fn set_plugin_enabled(
                 ..Default::default()
             })
         }
-        PluginApp::Mcode => run_cli(app, &["plugin", verb, id, "--json"], TOGGLE_TIMEOUT)
-            .and_then(|out| codex_action_result(&out))
-            .map(|v| ok_outcome(&v)),
-        PluginApp::Grok => run_action(app, &["plugin", verb, id], TOGGLE_TIMEOUT),
-        // 不代传 `--accept-capabilities`：要权限确认的插件，CLI 会报错让用户去终端里确认
-        PluginApp::Openclaw => run_action(app, &["plugins", verb, id], TOGGLE_TIMEOUT),
-        // Pi 没有包级开关命令，改 settings.json 里的资源过滤
-        PluginApp::Pi => pi::set_enabled(db, id, enabled).map(|changed| PluginActionOutcome {
-            changed,
-            ..Default::default()
-        }),
         PluginApp::Agy => run_action(app, &["plugin", verb, id], TOGGLE_TIMEOUT),
     }
 }
@@ -1295,46 +1151,7 @@ pub fn update_plugin(
             restore_codex_plugin_disabled_if_needed(db, id, was_disabled, epoch_before)?;
             Ok(outcome)
         }
-        PluginApp::Grok => {
-            let out = run_cli(app, &["plugin", "update", id], NETWORK_TIMEOUT)?;
-            if !out.success {
-                return Err(failure_detail(&out));
-            }
-            Ok(PluginActionOutcome {
-                changed: grok::update_changed(&out.stdout),
-                ..Default::default()
-            })
-        }
-        PluginApp::Openclaw => {
-            let out = run_cli(app, &["plugins", "update", id], NETWORK_TIMEOUT)?;
-            if !out.success {
-                return Err(failure_detail(&out));
-            }
-            Ok(PluginActionOutcome {
-                changed: openclaw::update_changed(&out.stdout),
-                ..Default::default()
-            })
-        }
-        // 本地来源直接加载目录，没有可更新的
-        PluginApp::Pi if pi::is_local_source(id) => Ok(PluginActionOutcome {
-            changed: false,
-            ..Default::default()
-        }),
-        PluginApp::Pi => {
-            if !pi::can_pass_to_cli(id) {
-                return Err(pi::terminal_hint("update", id));
-            }
-            let out = run_cli(app, &["update", id], NETWORK_TIMEOUT)?;
-            if !out.success {
-                return Err(failure_detail(&out));
-            }
-            Ok(PluginActionOutcome {
-                changed: pi::update_changed(&out.stdout),
-                ..Default::default()
-            })
-        }
         PluginApp::Agy => agy::update_plugin(id),
-        PluginApp::Mcode => Err(unsupported(app, "plugin update")),
     }
 }
 
@@ -1353,15 +1170,7 @@ pub fn add_marketplace(app: PluginApp, source: &str) -> Result<PluginActionOutco
                 codex_action_result(&out).map(|v| codex_marketplace_add_outcome(&v))
             }
         }
-        // Grok Build 的 `marketplace add` 不认 `--json`
-        PluginApp::Grok => run_action(
-            app,
-            &["plugin", "marketplace", "add", &source],
-            NETWORK_TIMEOUT,
-        ),
-        PluginApp::Mcode | PluginApp::Openclaw | PluginApp::Pi | PluginApp::Agy => {
-            Err(unsupported(app, "marketplace management"))
-        }
+        PluginApp::Agy => Err(unsupported(app, "marketplace management")),
     }
 }
 
@@ -1380,15 +1189,7 @@ pub fn remove_marketplace(app: PluginApp, name: &str) -> Result<PluginActionOutc
                 codex_action_result(&out).map(|v| ok_outcome(&v))
             }
         }
-        // 连带卸掉从这个市场装的插件（CLI 自己的行为，前端确认框里写明了）
-        PluginApp::Grok => run_action(
-            app,
-            &["plugin", "marketplace", "remove", name],
-            TOGGLE_TIMEOUT,
-        ),
-        PluginApp::Mcode | PluginApp::Openclaw | PluginApp::Pi | PluginApp::Agy => {
-            Err(unsupported(app, "marketplace management"))
-        }
+        PluginApp::Agy => Err(unsupported(app, "marketplace management")),
     }
 }
 
@@ -1429,15 +1230,6 @@ pub fn refresh_marketplaces(app: PluginApp) -> Result<PluginActionOutcome, Strin
             .and_then(|out| claude_action_result(&out))
             .map(|_| ())
         }),
-        // 不点名时 Grok Build 只看 config.toml 里声明的来源，命令行加的不刷
-        PluginApp::Grok => refresh_each(app, |name| {
-            run_action(
-                app,
-                &["plugin", "marketplace", "update", name],
-                NETWORK_TIMEOUT,
-            )
-            .map(|_| ())
-        }),
         PluginApp::Codex => run_cli(
             app,
             &["plugin", "marketplace", "upgrade", "--json"],
@@ -1445,19 +1237,11 @@ pub fn refresh_marketplaces(app: PluginApp) -> Result<PluginActionOutcome, Strin
         )
         .and_then(|out| codex_action_result(&out))
         .map(|v| ok_outcome(&v)),
-        // ClawHub 托管的目录
-        PluginApp::Openclaw => run_json(
-            app,
-            &["plugins", "marketplace", "refresh", "--json"],
-            NETWORK_TIMEOUT,
-        )
-        .map(|v| ok_outcome(&v)),
-        // 目录是直接查远端接口（npm registry / gstatic）的，没有本地缓存要刷新；前端随后重读目录
-        PluginApp::Pi | PluginApp::Agy => Ok(PluginActionOutcome {
+        // 目录是直接查远端接口（gstatic）的，没有本地缓存要刷新；前端随后重读目录
+        PluginApp::Agy => Ok(PluginActionOutcome {
             changed: true,
             ..Default::default()
         }),
-        PluginApp::Mcode => Err(unsupported(app, "marketplace refresh")),
     }
 }
 
@@ -1489,10 +1273,6 @@ mod tests {
         for (app, id) in [
             (PluginApp::Claude, "claude"),
             (PluginApp::Codex, "codex"),
-            (PluginApp::Grok, "grokbuild"),
-            (PluginApp::Mcode, "mcode"),
-            (PluginApp::Openclaw, "openclaw"),
-            (PluginApp::Pi, "pi"),
             (PluginApp::Agy, "agy"),
         ] {
             assert_eq!(serde_json::to_value(app).unwrap(), json!(id));
@@ -1502,10 +1282,6 @@ mod tests {
 
     #[test]
     fn plugin_ids_are_validated_per_app() {
-        assert!(validate_app_plugin_id(PluginApp::Mcode, "computer-use@official").is_ok());
-        assert!(validate_app_plugin_id(PluginApp::Mcode, "computer-use").is_err());
-        assert!(validate_app_plugin_id(PluginApp::Grok, "hello").is_ok());
-        assert!(validate_app_plugin_id(PluginApp::Grok, "hello@mkt").is_err());
         assert!(validate_install_plugin_id(
             PluginApp::Agy,
             "gcalendar@antigravity-plugins-official"
@@ -1518,31 +1294,6 @@ mod tests {
             validate_app_plugin_id(PluginApp::Agy, "gcalendar@antigravity-plugins-official")
                 .is_err()
         );
-        for ok in ["memory-lancedb", "@openclaw/memory-lancedb", "a2a"] {
-            assert!(
-                validate_app_plugin_id(PluginApp::Openclaw, ok).is_ok(),
-                "{ok}"
-            );
-        }
-        for bad in [
-            "@scope",
-            "@/x",
-            "@a/b/c",
-            "a/b",
-            "--force",
-            "clawhub:x",
-            "x y",
-            "",
-        ] {
-            assert!(
-                validate_app_plugin_id(PluginApp::Openclaw, bad).is_err(),
-                "{bad}"
-            );
-            assert!(
-                validate_app_plugin_id(PluginApp::Grok, bad).is_err(),
-                "{bad}"
-            );
-        }
     }
 
     #[test]
@@ -2005,15 +1756,7 @@ enabled = false
     #[serial_test::serial]
     fn cli_env_turns_off_rust_backtraces() {
         let _home = HomeGuard::new();
-        for app in [
-            PluginApp::Claude,
-            PluginApp::Codex,
-            PluginApp::Grok,
-            PluginApp::Mcode,
-            PluginApp::Openclaw,
-            PluginApp::Pi,
-            PluginApp::Agy,
-        ] {
+        for app in [PluginApp::Claude, PluginApp::Codex, PluginApp::Agy] {
             let (env, _) = cli_context(app);
             for key in ["RUST_BACKTRACE", "RUST_LIB_BACKTRACE"] {
                 assert!(
@@ -2129,13 +1872,7 @@ exec /bin/cat "$root/config/plugins.json"
     #[serial_test::serial]
     fn cli_context_does_not_create_app_dirs() {
         let home = HomeGuard::new();
-        for app in [
-            PluginApp::Codex,
-            PluginApp::Grok,
-            PluginApp::Openclaw,
-            PluginApp::Pi,
-            PluginApp::Agy,
-        ] {
+        for app in [PluginApp::Codex, PluginApp::Agy] {
             let (_, dir) = cli_context(app);
             assert!(!dir.exists(), "{app:?} dir {dir:?} must not be created");
         }

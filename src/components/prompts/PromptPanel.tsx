@@ -5,8 +5,6 @@ import { APP_DISPLAY_NAME } from "@/components/shell/AppGlyph";
 import { promptsApi, type AppId, type Prompt } from "@/lib/api";
 import { usePromptActions } from "@/hooks/usePromptActions";
 import { useDelayedFlag } from "@/hooks/useDelayedFlag";
-import { useTauriEvent } from "@/hooks/useTauriEvent";
-import PiPromptPanel from "./PiPromptPanel";
 import PromptFormPanel from "./PromptFormPanel";
 import {
   PromptEmptyState,
@@ -178,8 +176,6 @@ const StandardPromptPanel: React.FC<PromptPanelProps> = ({
       window.removeEventListener("prompt-imported", handlePromptImported);
     };
   }, [appId, runExternalReload]);
-
-  useTauriEvent("profile-applied", runExternalReload);
 
   const handleAdd = () => {
     if (reloadLockRef.current || writeLockRef.current || interactionBlocked) {
@@ -475,7 +471,6 @@ const StandardPromptPanel: React.FC<PromptPanelProps> = ({
         ? t("prompts.fileEmpty")
         : formatSize(utf8Bytes(fileText));
   const resultCount = filterPromptEntries(promptEntries, searchQuery).length;
-  const isHermes = appId === "hermes";
 
   return (
     <PromptPageFrame
@@ -484,14 +479,7 @@ const StandardPromptPanel: React.FC<PromptPanelProps> = ({
       onAppChange={onAppChange}
       appSwitchDisabled={navigationBlocked}
       count={promptEntries.length}
-      help={
-        isHermes
-          ? {
-              title: t("prompts.helpHermesTitle"),
-              text: t("prompts.helpHermesText"),
-            }
-          : { title: t("prompts.helpTitle"), text: t("prompts.helpText") }
-      }
+      help={{ title: t("prompts.helpTitle"), text: t("prompts.helpText") }}
       primary={{
         label: t("prompts.add"),
         onClick: handleAdd,
@@ -581,18 +569,6 @@ const StandardPromptPanel: React.FC<PromptPanelProps> = ({
 };
 
 const PromptPanel: React.FC<PromptPanelProps> = (props) => {
-  if (props.appId === "pi") {
-    return (
-      <PiPromptPanel
-        open={props.open ?? true}
-        apps={props.apps}
-        onAppChange={props.onAppChange}
-        onInteractionBlockedChange={props.onInteractionBlockedChange}
-        onNavigationBlockedChange={props.onNavigationBlockedChange}
-      />
-    );
-  }
-
   return <StandardPromptPanel {...props} />;
 };
 

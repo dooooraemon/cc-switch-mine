@@ -8,7 +8,6 @@ mod auto_launch;
 mod claude_desktop_config;
 mod claude_mcp;
 mod claude_plugin;
-mod codebuddy_config;
 mod codex_config;
 mod codex_history_migration;
 mod codex_rollout_file;
@@ -19,20 +18,12 @@ mod copilot_config;
 mod copilot_vscode;
 mod database;
 mod deeplink;
-mod dsh_config;
 mod error;
 #[cfg(test)]
 mod frontend_parity_tests;
-mod gemini_config;
-mod gemini_mcp;
-mod grok_auth;
-mod grok_config;
-pub mod hermes_config;
 mod host_open;
 mod init_status;
 mod jsonc_document;
-mod kimi_config;
-mod kimi_session;
 mod lightweight;
 #[cfg(target_os = "linux")]
 mod linux_fix;
@@ -43,23 +34,15 @@ mod linux_window_geometry;
 pub mod live;
 #[cfg(target_os = "macos")]
 mod macos_tray_window;
-mod mcode_config;
 mod mcp;
 pub mod mode;
 mod model_capabilities;
-mod omp_config;
-mod openclaw_config;
-mod opencode_config;
 mod panic_hook;
-mod pi_config;
 mod prompt;
 mod prompt_files;
 mod provider;
 mod provider_kind;
 mod proxy;
-mod qoder_accounts;
-pub mod qoder_config;
-pub mod qoder_models;
 mod services;
 mod session_manager;
 mod settings;
@@ -75,8 +58,6 @@ mod tray_panel;
 mod usage_events;
 mod usage_script;
 mod window_fit;
-mod workbuddy_config;
-mod zcode_config;
 
 use crate::sync_utils::MutexExt;
 pub use app_config::{AppType, InstalledSkill, McpApps, McpServer, MultiAppConfig, SkillApps};
@@ -86,17 +67,15 @@ pub use codex_config::{
 };
 pub use commands::*;
 pub use config::{get_claude_mcp_path, get_claude_settings_path, read_json_file};
-pub use database::{Database, Profile};
+pub use database::Database;
 pub use deeplink::{import_provider_from_deeplink, parse_deeplink_url};
 pub use error::AppError;
-pub use grok_config::get_grok_config_path;
 pub use mcp::{import_from_claude, import_from_codex, sync_single_server_to_codex};
 pub use prompt::Prompt;
 pub use provider::{Provider, ProviderMeta};
 #[doc(hidden)]
 pub use services::provider::claude_direct::settle_claude_tombstones;
 pub use services::{
-    profile::{ProfilePayload, ProfileScope, ProfileService, NO_ACTIVE_PROMPT},
     provider::{
         reapply_current_codex_official_live, reapply_current_codex_third_party_live, EditorSave,
     },
@@ -869,7 +848,7 @@ pub fn run() {
                 Err(e) => log::warn!("✗ Failed to read skills migration flag: {e}"),
             }
 
-            // 1.5. 自动导入 live 配置 + seed 官方预设供应商（Claude / Codex / Gemini）
+            // 1.5. 自动导入 live 配置 + seed 官方预设供应商（Claude / Codex）
             //
             // 先 import 后 seed 是有意为之：先把用户手动配置的 settings.json / auth.json / .env
             // 落成 "default" provider 设为 current，再追加官方预设（is_current=false）。
@@ -917,10 +896,6 @@ pub fn run() {
                         app_type.as_str()
                     ),
                 }
-            }
-
-            if let Err(error) = crate::services::provider::initialize_dsh_profiles(&app_state) {
-                log::warn!("Initializing DeepSeek Harness profiles failed: {error}");
             }
 
             match app_state.db.init_default_official_providers() {
@@ -1019,112 +994,6 @@ pub fn run() {
                 log::info!("✓ First-run welcome notice pending");
             }
 
-            // 1.6. 自动同步累加模式应用的原生 providers 到数据库
-            //
-            // additive 模式的 import 函数按 id 幂等——
-            // 新 id 执行导入，已有 id 则更新 settings 和 display name，所以每次
-            // 启动都跑是安全的：既保证新装用户开箱可见 live 中的供应商，也让外部
-            // 修改的 live 文件能在重启后同步到数据库（与之前依赖前端"导入当前配置"
-            // 按钮手动触发不同）。
-            //
-            // 底层 read_*_config 在文件不存在时返回默认空配置，因此新装且无
-            // live 文件的用户走 Ok(0) 路径，不会产生错误日志噪音。
-            match crate::services::provider::import_opencode_providers_from_live(&app_state) {
-                Ok(count) if count > 0 => {
-                    log::info!("✓ Synced {count} OpenCode provider(s) from live config");
-                }
-                Ok(_) => log::debug!("○ No OpenCode provider changes from live config"),
-                Err(e) => log::warn!("✗ Failed to import OpenCode providers: {e}"),
-            }
-            match crate::services::provider::import_openclaw_providers_from_live(&app_state) {
-                Ok(count) if count > 0 => {
-                    log::info!("✓ Synced {count} OpenClaw provider(s) from live config");
-                }
-                Ok(_) => log::debug!("○ No OpenClaw provider changes from live config"),
-                Err(e) => log::warn!("✗ Failed to import OpenClaw providers: {e}"),
-            }
-            match crate::services::provider::import_hermes_providers_from_live(&app_state) {
-                Ok(count) if count > 0 => {
-                    log::info!("✓ Synced {count} Hermes provider(s) from live config");
-                }
-                Ok(_) => log::debug!("○ No Hermes provider changes from live config"),
-                Err(e) => log::warn!("✗ Failed to import Hermes providers: {e}"),
-            }
-            match crate::services::provider::import_pi_providers_from_live(&app_state) {
-                Ok(count) if count > 0 => {
-                    log::info!("✓ Synced {count} Pi provider(s) from native config");
-                }
-                Ok(_) => log::debug!("○ No Pi provider changes from native config"),
-                Err(e) => log::warn!("✗ Failed to import Pi providers: {e}"),
-            }
-            match crate::services::provider::import_omp_providers_from_live(&app_state) {
-                Ok(count) if count > 0 => {
-                    log::info!("✓ Synced {count} Oh My Pi provider(s) from native config");
-                }
-                Ok(_) => log::debug!("○ No Oh My Pi provider changes from native config"),
-                Err(e) => log::warn!("✗ Failed to import Oh My Pi providers: {e}"),
-            }
-            match crate::services::provider::import_zcode_providers_from_live(&app_state) {
-                Ok(count) if count > 0 => {
-                    log::info!("✓ Synced {count} ZCode provider(s) from live config");
-                }
-                Ok(_) => log::debug!("○ No ZCode provider changes from live config"),
-                Err(e) => log::warn!("✗ Failed to import ZCode providers: {e}"),
-            }
-
-            // 2. OMO 配置导入（当数据库中无 OMO provider 时，从本地文件导入）
-            {
-                let has_omo = app_state
-                    .db
-                    .get_all_providers(&AppType::OpenCode)
-                    .map(|providers| providers.values().any(|p| p.category.as_deref() == Some("omo")))
-                    // 读不出 OpenCode 的供应商时不导入：没法确认已有，导入会每次启动都多加一份。
-                    .unwrap_or(true);
-                if !has_omo {
-                    match crate::services::OmoService::import_from_local(&app_state, &crate::services::omo::STANDARD) {
-                        Ok(provider) => {
-                            log::info!("✓ Imported OMO config from local as provider '{}'", provider.name);
-                        }
-                        Err(AppError::OmoConfigNotFound) => {
-                            log::debug!("○ No OMO config to import");
-                        }
-                        Err(e) => {
-                            log::warn!("✗ Failed to import OMO config from local: {e}");
-                        }
-                    }
-                }
-            }
-
-            // 2.3 OMO Slim config import (when no omo-slim provider in DB, import from local)
-            {
-                let has_omo_slim = app_state
-                    .db
-                    .get_all_providers(&AppType::OpenCode)
-                    .map(|providers| {
-                        providers
-                            .values()
-                            .any(|p| p.category.as_deref() == Some("omo-slim"))
-                    })
-                    // 读不出 OpenCode 的供应商时不导入：没法确认已有，导入会每次启动都多加一份。
-                    .unwrap_or(true);
-                if !has_omo_slim {
-                    match crate::services::OmoService::import_from_local(&app_state, &crate::services::omo::SLIM) {
-                        Ok(provider) => {
-                            log::info!(
-                                "✓ Imported OMO Slim config from local as provider '{}'",
-                                provider.name
-                            );
-                        }
-                        Err(AppError::OmoConfigNotFound) => {
-                            log::debug!("○ No OMO Slim config to import");
-                        }
-                        Err(e) => {
-                            log::warn!("✗ Failed to import OMO Slim config from local: {e}");
-                        }
-                    }
-                }
-            }
-
             // 3. 导入 MCP 服务器配置（表空时触发）
             if app_state.db.is_mcp_table_empty().unwrap_or(false) {
                 log::info!("MCP table empty, importing from live configurations...");
@@ -1132,10 +1001,6 @@ pub fn run() {
                 for (app, label) in [
                     (crate::app_config::AppType::Claude, "Claude"),
                     (crate::app_config::AppType::Codex, "Codex"),
-                    (crate::app_config::AppType::Gemini, "Gemini"),
-                    (crate::app_config::AppType::GrokBuild, "Grok Build"),
-                    (crate::app_config::AppType::OpenCode, "OpenCode"),
-                    (crate::app_config::AppType::Hermes, "Hermes"),
                 ] {
                     match crate::services::mcp::McpService::import_from_app(&app_state, &app) {
                         Ok(count) if count > 0 => {
@@ -1154,15 +1019,6 @@ pub fn run() {
                 for app in [
                     crate::app_config::AppType::Claude,
                     crate::app_config::AppType::Codex,
-                    crate::app_config::AppType::Gemini,
-                    crate::app_config::AppType::GrokBuild,
-                    crate::app_config::AppType::OpenCode,
-                    crate::app_config::AppType::OpenClaw,
-                    crate::app_config::AppType::Hermes,
-                    crate::app_config::AppType::Pi,
-                    crate::app_config::AppType::Mcode,
-                    crate::app_config::AppType::WorkBuddy,
-                    crate::app_config::AppType::Codebuddy,
                 ] {
                     match crate::services::prompt::PromptService::import_from_file_on_first_launch(
                         &app_state,
@@ -1300,17 +1156,8 @@ pub fn run() {
             let _tray = tray_builder.build(app)?;
             #[cfg(target_os = "windows")]
             tray_compat::install(app.handle());
-            crate::services::auto_sync::start_worker::<
-                crate::services::webdav_auto_sync::WebDavAutoSync,
-            >(app_state.db.clone(), app.handle().clone());
-            crate::services::auto_sync::start_worker::<crate::services::s3_auto_sync::S3AutoSync>(
-                app_state.db.clone(),
-                app.handle().clone(),
-            );
             // 将同一个实例注入到全局状态，避免重复创建导致的不一致
             app.manage(app_state);
-            app.manage(services::kimi_oauth::KimiOAuthManager::default());
-            app.manage(commands::QoderAuthState::default());
 
             // 初始化 SkillService
             let skill_service = SkillService::new();
@@ -1338,43 +1185,11 @@ pub fn run() {
                 log::info!("✓ CodexOAuthManager initialized");
             }
 
-            // 初始化 xAI OAuthManager (Grok API 反代)
-            {
-                use commands::XaiOAuthState;
-
-                let xai_oauth_manager = app.state::<AppState>().xai_oauth_manager.clone();
-                app.manage(XaiOAuthState(xai_oauth_manager));
-                log::info!("✓ XaiOAuthManager initialized");
-            }
-
             // Antigravity 官方账号（授权中心加号、切 agy 的全局登录）
             {
                 use crate::services::agy_account::AgyAccountManager;
                 let manager = AgyAccountManager::new(crate::config::get_app_config_dir());
                 app.manage(commands::AgyAccountState(Arc::new(manager)));
-            }
-
-            // WorkBuddy 官方账号（授权中心收录、切换桌面端登录的快照）
-            {
-                use crate::services::workbuddy_account::WorkBuddyAccountManager;
-                let manager = WorkBuddyAccountManager::new(crate::config::get_app_config_dir());
-                app.manage(commands::WorkBuddyAccountState(Arc::new(manager)));
-            }
-            // CodeBuddy 官方账号（授权中心收录、切 CodeBuddy 的全局登录）
-            {
-                use crate::services::codebuddy_account::CodebuddyAccountManager;
-                let manager = Arc::new(CodebuddyAccountManager::new(
-                    crate::config::get_app_config_dir(),
-                ));
-                app.manage(commands::CodebuddyAccountState(manager.clone()));
-                // 上次退出时终端登录还没登完：删掉 CC Switch 写的登出标记，恢复原来的登录
-                tauri::async_runtime::spawn(async move {
-                    match manager.recover_stale_marker().await {
-                        Ok(true) => log::info!("[CodebuddyAccount] 已恢复上次未完成登录前的登录"),
-                        Ok(false) => {}
-                        Err(error) => log::warn!("[CodebuddyAccount] 恢复上次登录前的登出标记失败: {error}"),
-                    }
-                });
             }
 
             // Claude Code 官方订阅账号（授权中心加号；每个账号一个 CLAUDE_CONFIG_DIR）
@@ -1430,17 +1245,6 @@ pub fn run() {
             let app_handle = app.handle().clone();
             tauri::async_runtime::spawn(async move {
                 let state = app_handle.state::<AppState>();
-
-                // 必须排在 auto-extract 之前：先把历史泄漏进 Gemini 共享片段的凭据
-                // 清干净，否则紧接着的提取会基于被污染的 live 再写一遍。
-                if let Err(e) =
-                    crate::services::provider::ProviderService::scrub_leaked_gemini_common_config(
-                        &state,
-                    )
-                    .await
-                {
-                    log::warn!("清理 Gemini 通用配置泄漏凭据失败: {e}");
-                }
 
                 initialize_common_config_snippets(&state);
 
@@ -1610,8 +1414,6 @@ pub fn run() {
             commands::get_claude_desktop_default_routes,
             commands::import_claude_desktop_providers_from_claude,
             commands::ensure_claude_desktop_official_provider,
-            commands::ensure_grokbuild_official_provider,
-            commands::get_config_status,
             commands::get_config_dir,
             commands::open_config_folder,
             commands::pick_directory,
@@ -1634,8 +1436,6 @@ pub fn run() {
             commands::set_rectifier_config,
             commands::get_optimizer_config,
             commands::set_optimizer_config,
-            commands::get_privacy_filter_config,
-            commands::set_privacy_filter_config,
             commands::get_log_config,
             commands::set_log_config,
             commands::restart_app,
@@ -1668,8 +1468,6 @@ pub fn run() {
             commands::get_subscription_quota,
             commands::get_codex_oauth_quota,
             commands::get_codex_oauth_models,
-            commands::get_xai_oauth_models,
-            commands::get_xai_oauth_quota,
             commands::get_coding_plan_quota,
             commands::get_balance,
             // New MCP via config.json (SSOT)
@@ -1691,38 +1489,10 @@ pub fn run() {
             commands::import_prompt_from_file,
             commands::get_current_prompt_file_content,
             commands::get_prompt_file_location,
-            commands::get_pi_prompt_file,
-            commands::replace_pi_prompt_file,
-            commands::delete_pi_prompt_file,
-            commands::list_pi_prompt_templates,
-            commands::upsert_pi_prompt_template,
-            commands::delete_pi_prompt_template,
-            // Pi native provider and session views
-            commands::get_pi_current_state,
-            commands::set_qoder_default_model,
-            commands::get_qoder_auth_status,
-            commands::start_qoder_login,
-            commands::poll_qoder_login,
-            commands::cancel_qoder_login,
-            commands::use_qoder_account,
-            commands::delete_qoder_account,
-            commands::import_current_qoder_account,
-            commands::update_pi_provider_usage_script,
-            commands::get_pi_session_discovery,
-            // Oh My Pi native provider and session views
-            commands::get_omp_current_state,
-            // Profile management (项目配置方案)
-            commands::list_profiles,
-            commands::create_profile,
-            commands::update_profile,
-            commands::delete_profile,
-            commands::clear_current_profile,
-            commands::apply_profile,
             // Fetch OpenAI-compatible and Anthropic model lists. Response data structure:
             // data[].id, data[]?.owned_by. Special: supports Zhipu OpenAI Responses models[].slug.
             commands::fetch_models_for_config,
             commands::get_agy_models,
-            commands::get_opencode_models,
             // ours: endpoint speed test + custom endpoint management
             commands::test_api_endpoints,
             commands::get_custom_endpoints,
@@ -1736,18 +1506,6 @@ pub fn run() {
             // theirs: config import/export and dialogs
             commands::export_config_to_file,
             commands::import_config_from_file,
-            commands::webdav_test_connection,
-            commands::webdav_sync_upload,
-            commands::webdav_sync_download,
-            commands::webdav_sync_save_settings,
-            commands::webdav_sync_clear_settings,
-            commands::webdav_sync_fetch_remote_info,
-            commands::s3_test_connection,
-            commands::s3_sync_upload,
-            commands::s3_sync_download,
-            commands::s3_sync_save_settings,
-            commands::s3_sync_clear_settings,
-            commands::s3_sync_fetch_remote_info,
             commands::save_file_dialog,
             commands::open_file_dialog,
             commands::open_zip_file_dialog,
@@ -1898,39 +1656,6 @@ pub fn run() {
             commands::add_custom_icon,
             commands::rename_custom_icon,
             commands::delete_custom_icon,
-            // ZCode specific
-            commands::import_zcode_providers_from_live,
-            commands::get_zcode_live_provider_ids,
-            // OpenCode specific
-            commands::import_opencode_providers_from_live,
-            commands::get_opencode_live_provider_ids,
-            commands::get_opencode_default_model,
-            commands::set_opencode_default_model,
-            // OpenClaw specific
-            commands::import_openclaw_providers_from_live,
-            commands::get_openclaw_live_provider_ids,
-            commands::get_openclaw_live_provider,
-            commands::scan_openclaw_config_health,
-            commands::get_openclaw_default_model,
-            commands::set_openclaw_default_model,
-            commands::get_openclaw_model_catalog,
-            commands::set_openclaw_model_catalog,
-            commands::get_openclaw_agents_defaults,
-            commands::set_openclaw_agents_defaults,
-            commands::get_openclaw_env,
-            commands::set_openclaw_env,
-            commands::get_openclaw_tools,
-            commands::set_openclaw_tools,
-            // Hermes specific
-            commands::import_hermes_providers_from_live,
-            commands::get_hermes_live_provider_ids,
-            commands::get_hermes_model_config,
-            commands::open_hermes_web_ui,
-            commands::launch_hermes_dashboard,
-            commands::get_hermes_memory,
-            commands::set_hermes_memory,
-            commands::get_hermes_memory_limits,
-            commands::set_hermes_memory_enabled,
             // Global upstream proxy
             commands::get_global_proxy_url,
             commands::set_global_proxy_url,
@@ -1953,34 +1678,10 @@ pub fn run() {
             commands::agy_account_open_login_terminal,
             commands::agy_account_open_desktop,
             commands::agy_account_submit_paste,
-            commands::workbuddy_account_live_state,
-            commands::workbuddy_model_owners,
-            commands::workbuddy_account_import_current,
-            commands::workbuddy_account_prepare_new_login,
-            commands::workbuddy_account_open_app,
-            commands::workbuddy_account_quota,
-            commands::codebuddy_account_live,
-            commands::codebuddy_account_import_current,
-            commands::codebuddy_account_open_login_terminal,
-            commands::codebuddy_account_quota,
-            commands::codebuddy_account_switch_provider,
             commands::claude_account_submit_paste,
             commands::get_claude_account_quota,
             commands::get_claude_default_plan,
             commands::get_claude_login_switch,
-            commands::kimi_oauth_status,
-            commands::dsh_account_status,
-            commands::dsh_account_sign_out,
-            commands::dsh_account_login_start,
-            commands::dsh_account_login_poll,
-            commands::dsh_account_login_cancel,
-            commands::kimi_oauth_start,
-            commands::kimi_oauth_poll,
-            commands::kimi_oauth_cancel,
-            commands::kimi_oauth_remove,
-            commands::kimi_oauth_quota,
-            commands::kimi_oauth_use_account,
-            commands::kimi_oauth_models,
             // Copilot OAuth commands (multi-account support)
             commands::copilot_get_models,
             commands::copilot_get_models_for_account,
@@ -1991,23 +1692,6 @@ pub fn run() {
             commands::get_copilot_vscode_targets,
             commands::get_copilot_vscode_sync_status,
             commands::sync_copilot_vscode,
-            // OMO commands
-            commands::read_omo_local_file,
-            commands::get_current_omo_provider_id,
-            commands::disable_current_omo,
-            commands::read_omo_slim_local_file,
-            commands::get_current_omo_slim_provider_id,
-            commands::disable_current_omo_slim,
-            // Workspace files (OpenClaw)
-            commands::read_workspace_file,
-            commands::write_workspace_file,
-            // Daily memory files (OpenClaw workspace)
-            commands::list_daily_memory_files,
-            commands::read_daily_memory_file,
-            commands::write_daily_memory_file,
-            commands::delete_daily_memory_file,
-            commands::search_daily_memory_files,
-            commands::open_workspace_directory,
         ]);
 
     let app = builder
@@ -2256,7 +1940,6 @@ fn initialize_common_config_snippets(state: &store::AppState) {
         for app_type in [
             crate::app_config::AppType::Claude,
             crate::app_config::AppType::Codex,
-            crate::app_config::AppType::Gemini,
         ] {
             if let Err(e) = crate::services::provider::ProviderService::migrate_legacy_common_config_usage_if_needed(
                 state,
@@ -2279,56 +1962,21 @@ fn initialize_common_config_snippets(state: &store::AppState) {
 // 迁移错误对话框辅助函数
 // ============================================================
 
-/// 检测是否为中文环境
-fn is_chinese_locale() -> bool {
-    std::env::var("LANG")
-        .or_else(|_| std::env::var("LC_ALL"))
-        .or_else(|_| std::env::var("LC_MESSAGES"))
-        .map(|lang| {
-            lang.split(['-', '_', '.', '@'])
-                .next()
-                .is_some_and(|language| language.eq_ignore_ascii_case("zh"))
-        })
-        .unwrap_or(false)
-}
-
 /// 显示迁移错误对话框
 /// 返回 true 表示用户选择重试，false 表示用户选择退出
 fn show_migration_error_dialog(app: &tauri::AppHandle, error: &str) -> bool {
-    let title = if is_chinese_locale() {
-        "配置迁移失败"
-    } else {
-        "Migration Failed"
-    };
+    let title = "配置迁移失败";
 
-    let message = if is_chinese_locale() {
-        format!(
-            "从旧版本迁移配置时发生错误：\n\n{error}\n\n\
-            您的数据尚未丢失，旧配置文件仍然保留。\n\
-            建议回退到旧版本 CC Switch 以保护数据。\n\n\
-            点击「重试」重新尝试迁移\n\
-            点击「退出」关闭程序（可回退版本后重新打开）"
-        )
-    } else {
-        format!(
-            "An error occurred while migrating configuration:\n\n{error}\n\n\
-            Your data is NOT lost - the old config file is still preserved.\n\
-            Consider rolling back to an older CC Switch version.\n\n\
-            Click 'Retry' to attempt migration again\n\
-            Click 'Exit' to close the program"
-        )
-    };
+    let message = format!(
+        "从旧版本迁移配置时发生错误：\n\n{error}\n\n\
+        您的数据尚未丢失，旧配置文件仍然保留。\n\
+        建议回退到旧版本 CC Switch 以保护数据。\n\n\
+        点击「重试」重新尝试迁移\n\
+        点击「退出」关闭程序（可回退版本后重新打开）"
+    );
 
-    let retry_text = if is_chinese_locale() {
-        "重试"
-    } else {
-        "Retry"
-    };
-    let exit_text = if is_chinese_locale() {
-        "退出"
-    } else {
-        "Exit"
-    };
+    let retry_text = "重试";
+    let exit_text = "退出";
 
     // 使用 blocking_show 同步等待用户响应
     // OkCancelCustom: 第一个按钮（重试）返回 true，第二个按钮（退出）返回 false
@@ -2350,52 +1998,24 @@ fn show_database_init_error_dialog(
     db_path: &std::path::Path,
     error: &str,
 ) -> bool {
-    let title = if is_chinese_locale() {
-        "数据库初始化失败"
-    } else {
-        "Database Initialization Failed"
-    };
+    let title = "数据库初始化失败";
 
-    let message = if is_chinese_locale() {
-        format!(
-            "初始化数据库或迁移数据库结构时发生错误：\n\n{error}\n\n\
-            数据库文件路径：\n{db}\n\n\
-            您的数据尚未丢失，应用不会自动删除数据库文件。\n\
-            常见原因包括：数据库版本过新、文件损坏、权限不足、磁盘空间不足等。\n\n\
-            建议：\n\
-            1) 先备份整个配置目录（包含 cc-switch.db）\n\
-            2) 如果提示“数据库版本过新”，请升级到更新版本\n\
-            3) 如果刚升级出现异常，可回退旧版本导出/备份后再升级\n\n\
-            点击「重试」重新尝试初始化\n\
-            点击「退出」关闭程序",
-            db = db_path.display()
-        )
-    } else {
-        format!(
-            "An error occurred while initializing or migrating the database:\n\n{error}\n\n\
-            Database file path:\n{db}\n\n\
-            Your data is NOT lost - the app will not delete the database automatically.\n\
-            Common causes include: newer database version, corrupted file, permission issues, or low disk space.\n\n\
-            Suggestions:\n\
-            1) Back up the entire config directory (including cc-switch.db)\n\
-            2) If you see “database version is newer”, please upgrade CC Switch\n\
-            3) If this happened right after upgrading, consider rolling back to export/backup then upgrade again\n\n\
-            Click 'Retry' to attempt initialization again\n\
-            Click 'Exit' to close the program",
-            db = db_path.display()
-        )
-    };
+    let message = format!(
+        "初始化数据库或迁移数据库结构时发生错误：\n\n{error}\n\n\
+        数据库文件路径：\n{db}\n\n\
+        您的数据尚未丢失，应用不会自动删除数据库文件。\n\
+        常见原因包括：数据库版本过新、文件损坏、权限不足、磁盘空间不足等。\n\n\
+        建议：\n\
+        1) 先备份整个配置目录（包含 cc-switch.db）\n\
+        2) 如果提示“数据库版本过新”，请升级到更新版本\n\
+        3) 如果刚升级出现异常，可回退旧版本导出/备份后再升级\n\n\
+        点击「重试」重新尝试初始化\n\
+        点击「退出」关闭程序",
+        db = db_path.display()
+    );
 
-    let retry_text = if is_chinese_locale() {
-        "重试"
-    } else {
-        "Retry"
-    };
-    let exit_text = if is_chinese_locale() {
-        "退出"
-    } else {
-        "Exit"
-    };
+    let retry_text = "重试";
+    let exit_text = "退出";
 
     app.dialog()
         .message(&message)

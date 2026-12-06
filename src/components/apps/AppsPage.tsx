@@ -36,7 +36,6 @@ import {
   Copy,
   Download,
   GripVertical,
-  Info,
   LayoutGrid,
   Loader2,
   MoreHorizontal,
@@ -50,8 +49,6 @@ import type { ToolInstallationOverview } from "@/lib/api/settings";
 import type { VisibleApps } from "@/types";
 import { DEFAULT_VISIBLE_APPS, orderAppIds } from "@/config/appConfig";
 import { useSettings } from "@/hooks/useSettings";
-import { qoderEdition, qoderToolId, type QoderEdition } from "@/config/qoder";
-import { SegmentedControl } from "@/components/ui/segmented-control";
 import { isUpdateAvailable } from "@/lib/version";
 import { cn } from "@/lib/utils";
 import { Button } from "@/components/ui/button";
@@ -92,7 +89,6 @@ import { ManualUninstallDialog } from "./ManualUninstallDialog";
 import {
   ENV_BADGE_CONFIG,
   installCommandsFor,
-  isDesktopManagedTool,
   TOOL_APP_IDS,
   TOOL_NAMES,
   toolDisplayName,
@@ -114,20 +110,12 @@ const SOURCE_LABEL: Record<string, string> = {
   pnpm: "pnpm",
   scoop: "Scoop",
   pip: "pip",
-  desktop: "OpenCode Desktop",
 };
 
-// WorkBuddy 是桌面应用、自己负责更新，这里和 Claude Desktop 一样只管侧栏显示
-type Row =
-  | { kind: "tool"; tool: ToolName }
-  | { kind: "desktop" }
-  | { kind: "workbuddy" }
-  | { kind: "zcode" };
+type Row = { kind: "tool"; tool: ToolName } | { kind: "desktop" };
 
 const ROW_BY_APP = Object.fromEntries([
   ["claude-desktop", { kind: "desktop" }],
-  ["workbuddy", { kind: "workbuddy" }],
-  ["zcode", { kind: "zcode" }],
   ...TOOL_NAMES.map((tool) => [TOOL_APP_IDS[tool], { kind: "tool", tool }]),
 ]) as Record<AppId, Row>;
 
@@ -138,13 +126,7 @@ type RowSection = {
 };
 
 const rowKey = (row: Row): AppId =>
-  row.kind === "desktop"
-    ? "claude-desktop"
-    : row.kind === "workbuddy"
-      ? "workbuddy"
-      : row.kind === "zcode"
-        ? "zcode"
-        : TOOL_APP_IDS[row.tool];
+  row.kind === "desktop" ? "claude-desktop" : TOOL_APP_IDS[row.tool];
 
 // 只上下拖，且停在本组的列表框里：列表框裁掉超出的部分，拖出去整行会看不见
 const verticalDragModifiers: Modifier[] = [
@@ -207,62 +189,11 @@ export function AppsPage() {
     loadDirectories: false,
     loadMetadata: false,
   });
-  // Qoder CLI 的国际版 / 国内版是同一个应用，这里只显示设置里选的那个版本
-  const edition = qoderEdition(settings, i18n.language);
-  const qoderTool = qoderToolId(edition);
-  const tools = useToolManagement(qoderTool);
-  const [savingEdition, setSavingEdition] = useState(false);
-  const changeQoderEdition = async (next: QoderEdition) => {
-    if (!settings || savingEdition || next === edition) return;
-    const previous = settings.qoderEdition;
-    setSavingEdition(true);
-    updateSettings({ qoderEdition: next });
-    try {
-      await autoSaveSettings({ qoderEdition: next });
-    } catch {
-      updateSettings({ qoderEdition: previous });
-    } finally {
-      setSavingEdition(false);
-    }
-  };
-  const qoderEditionSubRow = (
-    <div className="ms-9 mt-2">
-      <SegmentedControl
-        size="sm"
-        aria-label={t("qoder.edition")}
-        className="w-[260px] max-w-full [&>button]:flex-1"
-        value={edition}
-        onValueChange={(next) => void changeQoderEdition(next)}
-        items={(["global", "cn"] as const).map((value) => ({
-          value,
-          label: t(
-            value === "cn" ? "qoder.chinaEdition" : "qoder.globalEdition",
-          ),
-          disabled:
-            !settings ||
-            savingEdition ||
-            tools.busyTools.has("qoder") ||
-            tools.busyTools.has("qodercn"),
-        }))}
-      />
-    </div>
-  );
+  const tools = useToolManagement();
   const tableRef = useRef<HTMLDivElement>(null);
   const { data: desktopStatus, isPending: isDesktopStatusPending } = useQuery({
     queryKey: CLAUDE_DESKTOP_STATUS_QUERY_KEY,
     queryFn: () => providersApi.getClaudeDesktopStatus(),
-    staleTime: 30_000,
-  });
-  const { data: workbuddyStatus, isPending: isWorkbuddyStatusPending } =
-    useQuery({
-      queryKey: ["config-status", "workbuddy"],
-      queryFn: () => settingsApi.getConfigStatus("workbuddy"),
-      staleTime: 30_000,
-    });
-  // ZCode 是桌面应用，自己负责更新；用配置目录在不在判断「装没装」
-  const { data: zcodeStatus, isPending: isZcodeStatusPending } = useQuery({
-    queryKey: ["config-status", "zcode"],
-    queryFn: () => settingsApi.getConfigStatus("zcode"),
     staleTime: 30_000,
   });
   const {
@@ -280,13 +211,6 @@ export function AppsPage() {
   const rowInstalled = (row: Row): boolean | null => {
     if (row.kind === "desktop") {
       return isDesktopStatusPending ? null : Boolean(desktopStatus?.installed);
-    }
-    // WorkBuddy 同样没有命令可探，按配置目录（~/.workbuddy）在不在判断
-    if (row.kind === "workbuddy") {
-      return isWorkbuddyStatusPending ? null : Boolean(workbuddyStatus?.exists);
-    }
-    if (row.kind === "zcode") {
-      return isZcodeStatusPending ? null : Boolean(zcodeStatus?.exists);
     }
     const info = tools.toolVersionByName.get(row.tool);
     const report = tools.installReports?.[row.tool];
@@ -313,10 +237,7 @@ export function AppsPage() {
   };
   // 两组共用一份顺序（拖动后写进设置，侧栏也按它排），每组只是按装没装过滤
   const appOrder = orderAppIds(settings?.appOrder);
-  const orderedRows = appOrder.map(
-    (app): Row =>
-      app === "qoder" ? { kind: "tool", tool: qoderTool } : ROW_BY_APP[app],
-  );
+  const orderedRows = appOrder.map((app): Row => ROW_BY_APP[app]);
   const rowStates = orderedRows.map((row) => ({
     row,
     installed: rowInstalled(row),
@@ -516,41 +437,7 @@ export function AppsPage() {
   );
 
   const renderRow = (row: Row, section: RowSection["key"]) =>
-    row.kind === "zcode" ? (
-      <AppRow
-        key="zcode"
-        app="zcode"
-        name={<span className="truncate">{APP_DISPLAY_NAME.zcode}</span>}
-        version={
-          <span className="inline-flex items-center gap-1 text-caption text-fg-2">
-            {zcodeStatus?.exists
-              ? t("appsPage.desktopConnected")
-              : t("appsPage.desktopNotConnected")}
-            <HelpTip title={APP_DISPLAY_NAME.zcode} align="end">
-              {t("appsPage.zcodeHelp")}
-            </HelpTip>
-          </span>
-        }
-        visibility={visibilitySwitch("zcode")}
-      />
-    ) : row.kind === "workbuddy" ? (
-      <AppRow
-        key="workbuddy"
-        app="workbuddy"
-        name={<span className="truncate">{APP_DISPLAY_NAME.workbuddy}</span>}
-        version={
-          <span className="inline-flex items-center gap-1 text-caption text-fg-2">
-            {workbuddyStatus?.exists
-              ? t("appsPage.desktopConnected")
-              : t("appsPage.desktopNotConnected")}
-            <HelpTip title={APP_DISPLAY_NAME.workbuddy} align="end">
-              {t("appsPage.workbuddyHelp")}
-            </HelpTip>
-          </span>
-        }
-        visibility={visibilitySwitch("workbuddy")}
-      />
-    ) : row.kind === "desktop" ? (
+    row.kind === "desktop" ? (
       <AppRow
         key="claude-desktop"
         app="claude-desktop"
@@ -586,12 +473,10 @@ export function AppsPage() {
         }
         visibility={visibilitySwitch(TOOL_APP_IDS[row.tool])}
         subRow={
-          row.tool === qoderTool
-            ? qoderEditionSubRow
-            : row.tool === "agy" &&
-                (section !== "installed" || agyDesktopStatus?.installed)
-              ? agyDesktopSubRow
-              : undefined
+          row.tool === "agy" &&
+          (section !== "installed" || agyDesktopStatus?.installed)
+            ? agyDesktopSubRow
+            : undefined
         }
       />
     );
@@ -789,7 +674,7 @@ export function AppsPage() {
               {t("settings.oneClickInstallHint")}
             </p>
             <pre className="max-h-[50vh] overflow-auto rounded-control border border-border bg-subtle px-3 py-2.5 font-mono text-caption">
-              {installCommandsFor(qoderTool)}
+              {installCommandsFor()}
             </pre>
           </div>
           <DialogFooter>
@@ -816,7 +701,6 @@ export function AppsPage() {
         open={showUninstallCommands}
         onOpenChange={setShowUninstallCommands}
         toolVersionByName={tools.toolVersionByName}
-        qoderTool={qoderTool}
       />
 
       {pendingUninstall && (
@@ -970,8 +854,6 @@ function ToolRow({
     (tools.isLoadingTools && !tools.toolVersionByName.has(tool));
   const isOutdated = isUpdateAvailable(info?.version, info?.latest_version);
   const nodeGap = isOutdated ? info?.update_blocked_by_node : null;
-  // OpenCode Desktop 自带的命令行随 Desktop 更新，这里不给升级，只说明一句
-  const desktopManaged = isDesktopManagedTool(tool, tools.installReports);
   const broken = Boolean(info?.installed_but_broken);
   const isBusy = tools.busyTools.has(tool);
   const busyAction = tools.busyTools.get(tool);
@@ -982,7 +864,7 @@ function ToolRow({
       ? null
       : !info?.version
         ? "install"
-        : isOutdated && !nodeGap && !desktopManaged
+        : isOutdated && !nodeGap
           ? "update"
           : null);
   const sourceLabel = defaultInstall
@@ -1151,14 +1033,6 @@ function ToolRow({
       </p>
     ) : null;
 
-  const desktopLine =
-    !isVersionLoading && isOutdated && desktopManaged ? (
-      <p className="flex items-start gap-1 text-caption text-fg-2">
-        <Info className="mt-0.5 h-3.5 w-3.5 shrink-0" />
-        {t("settings.toolUpgradeDesktopManagedDetail")}
-      </p>
-    ) : null;
-
   const conflictList =
     expanded && installs && installs.length > 1 ? (
       <div className="space-y-1.5 rounded-control bg-warning-soft p-2.5">
@@ -1176,11 +1050,10 @@ function ToolRow({
     ) : null;
 
   const footer =
-    wslControls || errorLine || nodeLine || desktopLine || conflictList ? (
+    wslControls || errorLine || nodeLine || conflictList ? (
       <div className="space-y-2">
         {errorLine}
         {nodeLine}
-        {desktopLine}
         {wslControls}
         {conflictList}
       </div>

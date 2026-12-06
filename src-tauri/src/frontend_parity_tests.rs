@@ -151,8 +151,8 @@ fn routing_cards() -> Vec<(&'static str, Value)> {
 /// Saved `appOrder` values whose resolved order both sides must agree on.
 const APP_ORDER_SAMPLES: &[&[&str]] = &[
     &[],
-    &["codex", "claude", "agy", "grokbuild"],
-    &["zcode", "gemini"],
+    &["codex", "claude", "agy", "copilot"],
+    &["copilot", "claude"],
     // 重复的、不认识的、别名（claude_desktop 不是应用 ID）都忽略
     &[
         "agy",
@@ -179,12 +179,6 @@ fn backend_constants_match_shared_fixture() {
         .map(|url| {
             let id = crate::services::balance::detect_provider_id(url);
             (url.to_string(), json!(id))
-        })
-        .collect();
-    let profile_scope: Map<String, Value> = AppType::all()
-        .map(|app| {
-            let scope = crate::services::profile::ProfileScope::for_app(&app);
-            (app.as_str().to_string(), json!(scope.map(|s| s.as_str())))
         })
         .collect();
     let user_agent: Map<String, Value> = USER_AGENT_SAMPLES
@@ -226,11 +220,6 @@ fn backend_constants_match_shared_fixture() {
             "chat": crate::codex_config::CHAT_WIRE_APIS,
             "anthropic": crate::codex_config::ANTHROPIC_WIRE_APIS,
         },
-        "hermesProviderSource": {
-            "field": crate::hermes_config::PROVIDER_SOURCE_FIELD,
-            "customList": crate::hermes_config::PROVIDER_SOURCE_CUSTOM_LIST,
-            "dict": crate::hermes_config::PROVIDER_SOURCE_DICT,
-        },
         "codingPlanProviderByUrl": coding_plan,
         "balanceProviderByUrl": balance,
         "kimiMonthlyTiers": [
@@ -244,7 +233,6 @@ fn backend_constants_match_shared_fixture() {
             "maxLength": crate::services::provider::icon::MAX_CUSTOM_ICON_LENGTH,
             "maxDimension": crate::services::provider::icon::MAX_CUSTOM_ICON_DIMENSION,
         },
-        "profileScopeByApp": profile_scope,
         "userAgentValid": user_agent,
         "providerNeedsRouting": routing,
         "appOrder": app_order,

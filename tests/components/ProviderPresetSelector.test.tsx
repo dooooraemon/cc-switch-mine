@@ -28,22 +28,43 @@ import {
 import { providerPresets } from "@/config/claudeProviderPresets";
 import { PRESET_SORT_WEIGHTS } from "@/config/presetSortOrder";
 import {
-  dshAccountPreset,
-  DSH_ACCOUNT_PRESET_ID,
-} from "@/config/dshProviderPresets";
-import { codexProviderPresets } from "@/config/codexProviderPresets";
-import { codebuddyProviderPresets } from "@/config/codebuddyProviderPresets";
-import { workbuddyOfficialPreset } from "@/config/workbuddyProviderPresets";
-import {
   PRESET_FAMILIES,
   PRESET_PLAN_KEYS,
   PRESET_REGION_KEYS,
 } from "@/config/presetFamilies";
 import zh from "@/i18n/locales/zh.json";
-import zhTW from "@/i18n/locales/zh-TW.json";
-import en from "@/i18n/locales/en.json";
-import ja from "@/i18n/locales/ja.json";
-import tr from "@/i18n/locales/tr.json";
+
+vi.mock("@/config/presetSortOrder", () => ({
+  PRESET_SORT_WEIGHTS: {
+    FastAIToken: 100,
+  },
+}));
+
+vi.mock("@/config/presetSearchAliases", () => ({
+  PRESET_SEARCH_ALIASES: {
+    Kimi: "月之暗面 moonshot",
+  },
+}));
+
+vi.mock("@/config/presetFamilies", async (importOriginal) => {
+  const actual =
+    await importOriginal<typeof import("@/config/presetFamilies")>();
+  return {
+    ...actual,
+    PRESET_FAMILIES: {
+      kimi: {
+        name: "Kimi",
+        planOrder: ["payg", "coding"],
+      },
+      tencent: {
+        name: "Tencent Cloud",
+        nameKey: "providerPreset.family.tencent",
+        planOrder: ["tokenPlan", "enterpriseLite", "enterprisePro"],
+      },
+      zhipu: { name: "Zhipu GLM" },
+    },
+  };
+});
 
 vi.mock("@/components/ProviderIcon", () => ({
   ProviderIcon: ({ name }: { name: string }) => (
@@ -293,79 +314,7 @@ describe("preset families", () => {
     );
   });
 
-  it("orders plans and regions as the design does where a family says so", () => {
-    const claudeEntries = providerPresets
-      .map((item, index) => ({ id: `claude-${index}`, preset: item }))
-      .filter((entry) => !entry.preset.hidden);
-    const versionsOf = (family: string) =>
-      groupPresetRows(claudeEntries)
-        .find((row) => row.family === family)
-        ?.versions.map((entry) =>
-          [entry.preset.planKey, entry.preset.regionKey]
-            .filter(Boolean)
-            .join("|"),
-        );
-    expect(versionsOf("kimi")).toEqual([
-      "payg|cn",
-      "payg|intl",
-      "coding|cn",
-      "coding|intl",
-    ]);
-    expect(versionsOf("tencent")).toEqual([
-      "tokenPlan|cn",
-      "tokenPlan|intl",
-      "enterpriseLite|cn",
-      "enterpriseLite|intl",
-      "enterprisePro|cn",
-      "enterprisePro|intl",
-    ]);
-    // 没写 planOrder 的保持文件顺序
-    expect(versionsOf("volcengine")).toEqual([
-      "agentPlan",
-      "codingPlan",
-      "payg",
-    ]);
-  });
-
-  it("lays out versions by plan × region: segments, a grid or a dropdown", () => {
-    const layoutOf = (
-      presets: PresetEntry["preset"][],
-      family: string,
-    ): ReturnType<typeof presetVersionLayout> | undefined => {
-      const row = groupPresetRows(
-        presets.map((item, index) => ({ id: `p-${index}`, preset: item })),
-      ).find((item) => item.family === family);
-      return row ? presetVersionLayout(row.versions) : undefined;
-    };
-    const claude = providerPresets.filter((item) => !item.hidden);
-
-    expect(layoutOf(claude, "kimi")).toEqual({
-      kind: "grid",
-      plans: ["payg", "coding"],
-      regions: ["cn", "intl"],
-    });
-    expect(layoutOf(claude, "tencent")).toEqual({
-      kind: "grid",
-      plans: ["tokenPlan", "enterpriseLite", "enterprisePro"],
-      regions: ["cn", "intl"],
-    });
-    // Codex 的腾讯多一个只有国内的混元：不成网格，用下拉
-    expect(layoutOf(codexProviderPresets, "tencent")).toEqual({
-      kind: "list",
-    });
-    expect(layoutOf(claude, "volcengine")).toEqual({
-      kind: "single",
-      dimension: "plan",
-    });
-    expect(layoutOf(claude, "zhipu")).toEqual({
-      kind: "single",
-      dimension: "region",
-    });
-    // 两维都没写：用域名区分
-    expect(layoutOf(claude, "sudocode")).toEqual({
-      kind: "single",
-      dimension: null,
-    });
+  it("uses list layout for irregular plan × region matrix", () => {
     expect(presetVersionLayout(tencentPartial)).toEqual({ kind: "list" });
   });
 
@@ -402,28 +351,22 @@ describe("preset families", () => {
       ...PRESET_PLAN_KEYS.map((key) => `providerPreset.plan.${key}`),
       ...PRESET_REGION_KEYS.map((key) => `providerPreset.region.${key}`),
       ...Object.values(PRESET_FAMILIES).flatMap((info) =>
-        "nameKey" in info ? [info.nameKey] : [],
+        info.nameKey ? [info.nameKey] : [],
       ),
     ];
-    for (const locale of [zh, zhTW, en, ja]) {
-      for (const key of keys) {
-        expect(typeof lookup(locale, key), key).toBe("string");
-      }
+    for (const key of keys) {
+      expect(typeof lookup(zh, key), key).toBe("string");
     }
   });
 
-  it("has a label and a hint for every category in all four locales", () => {
-    for (const [name, locale] of Object.entries({ zh, zhTW, en, ja })) {
-      const { group, groupHint } = locale.providerPreset as unknown as Record<
-        "group" | "groupHint",
-        Record<string, unknown>
-      >;
-      for (const key of PRESET_GROUP_ORDER) {
-        expect(typeof group[key], `${name} group.${key}`).toBe("string");
-        expect(typeof groupHint[key], `${name} groupHint.${key}`).toBe(
-          "string",
-        );
-      }
+  it("has a label and a hint for every category", () => {
+    const { group, groupHint } = zh.providerPreset as unknown as Record<
+      "group" | "groupHint",
+      Record<string, unknown>
+    >;
+    for (const key of PRESET_GROUP_ORDER) {
+      expect(typeof group[key], `zh group.${key}`).toBe("string");
+      expect(typeof groupHint[key], `zh groupHint.${key}`).toBe("string");
     }
   });
 });
@@ -527,88 +470,6 @@ describe("ProviderPresetSelector", () => {
       screen.getByRole("button", { name: "providerPreset.change" }),
     );
     expect(await screen.findByTestId("host")).toBeInTheDocument();
-  });
-
-  it("shows the DeepSeek account subtitle for the DSH official preset", async () => {
-    const onPresetChange = vi.fn();
-    render(
-      <TwoSteps
-        appId="dsh"
-        onPresetChange={onPresetChange}
-        presetEntries={[
-          { id: DSH_ACCOUNT_PRESET_ID, preset: dshAccountPreset },
-        ]}
-      />,
-    );
-    const host = await screen.findByTestId("host");
-    expect(
-      within(host).getByText("providerPreset.loginWith.deepseek"),
-    ).toBeInTheDocument();
-    expect(
-      within(host).queryByText("providerPreset.loginWith.claude"),
-    ).not.toBeInTheDocument();
-    for (const locale of [zh, zhTW, en, ja, tr]) {
-      expect(
-        (locale.providerPreset.loginWith as Record<string, string>).deepseek,
-      ).toContain("DeepSeek");
-    }
-    await userEvent
-      .setup()
-      .click(
-        within(host).getByRole("button", { name: "dsh.account.presetName" }),
-      );
-    expect(onPresetChange).toHaveBeenCalledWith(DSH_ACCOUNT_PRESET_ID);
-  });
-
-  it("shows the WorkBuddy account subtitle for the WorkBuddy official preset", async () => {
-    render(
-      <TwoSteps
-        appId="workbuddy"
-        onPresetChange={vi.fn()}
-        presetEntries={[
-          { id: "workbuddy-official", preset: workbuddyOfficialPreset },
-        ]}
-      />,
-    );
-    const host = await screen.findByTestId("host");
-    expect(
-      within(host).getByText("providerPreset.loginWith.workbuddy"),
-    ).toBeInTheDocument();
-    expect(
-      within(host).queryByText("providerPreset.loginWith.claude"),
-    ).not.toBeInTheDocument();
-    for (const locale of [zh, zhTW, en, ja, tr]) {
-      expect(
-        (locale.providerPreset.loginWith as Record<string, string>).workbuddy,
-      ).toContain("WorkBuddy");
-    }
-  });
-
-  it("shows the CodeBuddy account subtitle for the CodeBuddy official preset", async () => {
-    const codebuddyOfficialPreset = codebuddyProviderPresets.find(
-      (preset) => preset.category === "official",
-    )!;
-    render(
-      <TwoSteps
-        appId="codebuddy"
-        onPresetChange={vi.fn()}
-        presetEntries={[
-          { id: "codebuddy-official", preset: codebuddyOfficialPreset },
-        ]}
-      />,
-    );
-    const host = await screen.findByTestId("host");
-    expect(
-      within(host).getByText("providerPreset.loginWith.codebuddy"),
-    ).toBeInTheDocument();
-    expect(
-      within(host).queryByText("providerPreset.loginWith.claude"),
-    ).not.toBeInTheDocument();
-    for (const locale of [zh, zhTW, en, ja, tr]) {
-      expect(
-        (locale.providerPreset.loginWith as Record<string, string>).codebuddy,
-      ).toContain("CodeBuddy");
-    }
   });
 
   it("filters by category and keeps the search text when clicking around", async () => {

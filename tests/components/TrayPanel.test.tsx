@@ -789,15 +789,15 @@ describe("TrayPanel window layout", () => {
       apps: [
         {
           ...state.apps[0],
-          app: "opencode",
-          name: "OpenCode",
+          app: "copilot",
+          name: "GitHub Copilot CLI",
           current: null,
           mode: "1 added",
           checkedText: "Added",
           rows: [
             {
               kind: "provider",
-              id: "prov:opencode:a",
+              id: "prov:copilot:a",
               text: "Alpha",
               enabled: true,
               checked: true,
@@ -816,7 +816,7 @@ describe("TrayPanel window layout", () => {
     vi.mocked(trayPanelApi.placement).mockResolvedValue(windows);
     renderPanel();
     const row = await screen.findByRole("button", {
-      name: "OpenCode 1 added",
+      name: "GitHub Copilot CLI 1 added",
     });
 
     fireEvent.click(row);
@@ -1126,8 +1126,8 @@ describe("TrayPanel compact quota presentation", () => {
         },
         {
           ...state.apps[0],
-          app: "gemini",
-          name: "Gemini CLI",
+          app: "agy",
+          name: "Antigravity CLI",
           current: "Google",
           quota: {
             lines: [
@@ -1170,7 +1170,7 @@ describe("TrayPanel compact quota presentation", () => {
     expect(screen.getByText("↻×2")).toHaveAttribute("title", "2 resets");
     expect(screen.getByText(/^↻1d/)).toBeVisible();
 
-    // 无重置时间的块（Gemini CLI）与带重置时间的块共用四列网格，进度条对齐
+    // 无重置时间的块（Antigravity CLI）与带重置时间的块共用四列网格，进度条对齐
     const grids = container.querySelectorAll("[data-quota-grid]");
     expect(grids).toHaveLength(2);
     grids.forEach((grid) => {

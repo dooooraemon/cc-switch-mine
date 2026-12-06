@@ -24,11 +24,8 @@ const relayUrl = "https://relay.example.test";
 const unrelatedAccounts = {
   agy_oauth: "agy@example.test",
   claude_official: "claude@example.test",
-  codebuddy_oauth: "codebuddy@example.test",
   codex_oauth: "codex@example.test",
   github_copilot: "copilot@example.test",
-  workbuddy_account: "workbuddy@example.test",
-  xai_oauth: "grok@example.test",
 } satisfies Record<ManagedAuthProvider, string>;
 
 const providers = Object.keys(unrelatedAccounts) as ManagedAuthProvider[];

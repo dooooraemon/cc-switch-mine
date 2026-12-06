@@ -23,7 +23,6 @@ use crate::store::AppState;
 
 use super::agy_direct;
 use super::claude_editor::{ConflictPolicy, EditorView, JsonChange};
-use super::gemini_editor::diff_objects;
 
 /// 编辑器显示的 `config.json` 放在行的这个键下；存行前去掉。
 pub const LIVE_CONFIG_KEY: &str = "liveConfig";
@@ -138,6 +137,31 @@ pub(crate) fn plan_save(
             on_conflict,
         },
     })
+}
+
+/// 两边都是对象就往下比；否则整个值算一处改动。先按原有顺序，新加的键排在后面。
+fn diff_objects(
+    parent: &KeyPath,
+    before: &Map<String, Value>,
+    after: &Map<String, Value>,
+    changes: &mut Vec<JsonChange>,
+) {
+    let keys = before
+        .keys()
+        .chain(after.keys().filter(|key| !before.contains_key(*key)));
+    for key in keys {
+        match (before.get(key), after.get(key)) {
+            (Some(Value::Object(old)), Some(Value::Object(new))) => {
+                diff_objects(&parent.child(key), old, new, changes)
+            }
+            (old, new) if old != new => changes.push(JsonChange {
+                path: parent.child(key),
+                before: old.cloned(),
+                after: new.cloned(),
+            }),
+            _ => {}
+        }
+    }
 }
 
 /// 写 `config.json`：先按三方比较应用编辑器的全局改动，再换关键字段。全局改动不含

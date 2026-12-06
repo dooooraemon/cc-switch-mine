@@ -33,38 +33,6 @@ export const PLUGIN_APP_FEATURES: Record<PluginApp, PluginAppFeatures> = {
     confirmInstall: false,
     restartNote: "session",
   },
-  // `grok plugin install` 不带 --trust 不装
-  grokbuild: {
-    marketplaces: true,
-    refresh: true,
-    update: true,
-    confirmInstall: true,
-    restartNote: "session",
-  },
-  // 没有更新命令；正式版只有官方市场
-  mcode: {
-    marketplaces: false,
-    refresh: false,
-    update: false,
-    confirmInstall: false,
-    restartNote: "session",
-  },
-  // 目录是 ClawHub 托管的，不能增删市场；安装要确认插件声明的权限
-  openclaw: {
-    marketplaces: false,
-    refresh: true,
-    update: true,
-    confirmInstall: true,
-    restartNote: "gateway",
-  },
-  // 插件是 Pi 包：目录取自 npm（pi-package 关键词），没有市场；包能执行代码，安装前先确认
-  pi: {
-    marketplaces: false,
-    refresh: true,
-    update: true,
-    confirmInstall: true,
-    restartNote: "session",
-  },
   // 官方与合作伙伴目录由 gstatic 托管，没有自定义市场；安装和更新走 `agy plugin install`
   agy: {
     marketplaces: false,
@@ -94,17 +62,11 @@ export const PLUGIN_IN_USE = "PLUGIN_IN_USE";
 export const PLUGIN_CLI_NAME: Record<PluginApp, string> = {
   claude: "claude",
   codex: "codex",
-  grokbuild: "grok",
-  mcode: "mcode",
-  openclaw: "openclaw",
-  pi: "pi",
   agy: "agy",
 };
 
 /** 各 CLI 的登录命令，提示用户去终端登录时用。 */
-export const PLUGIN_LOGIN_COMMAND: Partial<Record<PluginApp, string>> = {
-  mcode: "mcode login",
-};
+export const PLUGIN_LOGIN_COMMAND: Partial<Record<PluginApp, string>> = {};
 
 export interface PluginEntry {
   /** 交给 CLI 的 id：多数应用是 `name@marketplace`，Grok Build 是插件名，OpenClaw 是插件 id 或 ClawHub 包名，Pi 是包来源（`npm:<包名>`） */

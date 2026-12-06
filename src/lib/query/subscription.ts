@@ -7,8 +7,6 @@ import {
   type UseQueryResult,
 } from "@tanstack/react-query";
 import { subscriptionApi } from "@/lib/api/subscription";
-import { kimiOAuthApi } from "@/lib/api/kimiOAuth";
-import { authApi } from "@/lib/api";
 import type { AppId } from "@/lib/api/types";
 import type { ProviderMeta } from "@/types";
 import type {
@@ -247,13 +245,6 @@ export async function invalidateManagedAuthQuotaCaches(
     } else if (accountId) {
       quotaKeys.push(["copilot", "quota", accountId]);
     }
-  } else if (authProvider === "xai_oauth") {
-    quotaKeys.push(["xai_oauth", "quota", "default"]);
-    if (allAccounts) {
-      quotaKeys.push(["xai_oauth", "quota"]);
-    } else if (accountId) {
-      quotaKeys.push(["xai_oauth", "quota", accountId]);
-    }
   } else if (authProvider === "claude_official") {
     statusKeys.push(["claude_official", "default_plan"]);
     quotaKeys.push(subscriptionKeys.quota("claude"));
@@ -261,12 +252,6 @@ export async function invalidateManagedAuthQuotaCaches(
       quotaKeys.push(["claude_official", "quota"]);
     } else if (accountId) {
       quotaKeys.push(["claude_official", "quota", accountId]);
-    }
-  } else if (authProvider === "codebuddy_oauth") {
-    if (allAccounts) {
-      quotaKeys.push(["codebuddy_oauth", "quota"]);
-    } else if (accountId) {
-      quotaKeys.push(["codebuddy_oauth", "quota", accountId]);
     }
   }
 
@@ -278,21 +263,6 @@ export async function invalidateManagedAuthQuotaCaches(
   await Promise.all(
     statusKeys.map((queryKey) => queryClient.invalidateQueries({ queryKey })),
   );
-}
-
-/**
- * Grok 的 CLI 登录（~/.grok/auth.json）可能被后端改写之后要重读的缓存：
- * 切到/保存绑了 xAI 账号的 Grok 官方卡会把原登录收进授权中心再换号，
- * 移除/登出 xAI 账号也可能把 CLI 登录换掉。授权中心的 xAI 列表和
- * 没绑号的 Grok 官方卡（查 CLI 当前登录的号）都要重读。
- */
-export async function invalidateGrokCliLoginCaches(queryClient: QueryClient) {
-  await queryClient.invalidateQueries({
-    queryKey: managedAuthStatusQueryKey("xai_oauth"),
-  });
-  await queryClient.invalidateQueries({
-    queryKey: subscriptionKeys.quota("grokbuild"),
-  });
 }
 
 /**
@@ -460,51 +430,6 @@ export function useCodexOauthQuota(
   return useCodexOauthQuotaByAccountId(accountId, options);
 }
 
-/**
- * xAI OAuth (SuperGrok 反代) 订阅额度查询 hook
- *
- * 与 `useCodexOauthQuota` 平行：数据走 cc-switch 自管的 xAI OAuth token，
- * 而不是 Grok CLI 的 ~/.grok/auth.json；后端复用同一个 grok.com 账单端点，
- * 因此与 Grok Build 分区的官方订阅显示同一份额度。
- */
-export function useXaiOauthQuota(
-  meta: ProviderMeta | undefined,
-  options: UseCodexOauthQuotaOptions = {},
-) {
-  const accountId = resolveManagedAccountId(meta, PROVIDER_TYPES.XAI_OAUTH);
-  return useXaiOauthQuotaByAccountId(accountId, options);
-}
-
-/**
- * xAI OAuth 订阅额度（按账号 ID）：授权中心逐个账号显示额度时用。
- * Query key 与 `useXaiOauthQuota` 一致，绑定同一账号的供应商卡片共用缓存。
- */
-export function useXaiOauthQuotaByAccountId(
-  accountId: string | null,
-  options: UseCodexOauthQuotaOptions = {},
-) {
-  const {
-    enabled = true,
-    autoQuery = false,
-    autoQueryIntervalMinutes = 5,
-  } = options;
-  const policy = useQuotaPolicy();
-  const autoAllowed = policy.autoAllowed;
-  const query = useQuery({
-    queryKey: ["xai_oauth", "quota", accountId ?? "default"],
-    queryFn: () => subscriptionApi.getXaiOauthQuota(accountId),
-    enabled: autoAllowed && enabled,
-    ...autoRefetch(autoAllowed && autoQuery, autoQueryIntervalMinutes),
-    staleTime:
-      autoQueryIntervalMinutes > 0
-        ? Math.max(autoQueryIntervalMinutes, 1) * 60 * 1000
-        : REFETCH_INTERVAL,
-    retry: 1,
-  });
-
-  return useQuotaKeepLastGood(query, accountId ?? "default", policy);
-}
-
 let agyForceRefreshEpoch = 0;
 
 /** 授权中心「全部刷新」时调用：让下一次 Antigravity 额度重查跳过后端短时缓存。 */
@@ -575,69 +500,6 @@ export function useAgyAccountLastQuota(accountId: string, enabled = true) {
     refetchOnWindowFocus: false,
     retry: false,
   });
-}
-
-/**
- * Kimi 官方账号的剩余额度（按授权中心账号 ID，也就是它的供应商 ID）。
- * 令牌快过期时后端会拿 Kimi 同款文件锁续期；授权中心那一行和官方卡共用同一份缓存。
- */
-export function useKimiAccountQuota(
-  accountId: string,
-  options: UseCodexOauthQuotaOptions = {},
-) {
-  const {
-    enabled = true,
-    autoQuery = false,
-    autoQueryIntervalMinutes = 5,
-  } = options;
-  const policy = useQuotaPolicy();
-  const autoAllowed = policy.autoAllowed;
-  const query = useQuery({
-    queryKey: ["kimi_oauth", "quota", accountId],
-    queryFn: () => kimiOAuthApi.quota(accountId),
-    enabled: autoAllowed && enabled,
-    ...autoRefetch(autoAllowed && autoQuery, autoQueryIntervalMinutes),
-    staleTime: REFETCH_INTERVAL,
-    retry: 1,
-  });
-
-  return useQuotaKeepLastGood(query, accountId, policy);
-}
-
-let codebuddyForceRefreshEpoch = 0;
-
-/** 授权中心「全部刷新」时调用：让下一次 CodeBuddy 额度重查同样跳过后端 5 分钟缓存。 */
-export function markCodebuddyQuotaForceRefresh() {
-  codebuddyForceRefreshEpoch += 1;
-}
-
-/**
- * CodeBuddy 账号的套餐与积分（按授权中心账号 ID，用该账号副本里的令牌只读查询）。
- * 后端 5 分钟内走缓存；`refresh()` 与授权中心「全部刷新」会跳过缓存重查。
- */
-export function useCodebuddyAccountQuota(accountId: string, lang: string) {
-  const force = useRef(false);
-  const seenForceEpoch = useRef(codebuddyForceRefreshEpoch);
-  const policy = useQuotaPolicy();
-  const query = useQuery({
-    queryKey: ["codebuddy_oauth", "quota", accountId, lang],
-    queryFn: () => {
-      const skipCache =
-        force.current || seenForceEpoch.current !== codebuddyForceRefreshEpoch;
-      force.current = false;
-      seenForceEpoch.current = codebuddyForceRefreshEpoch;
-      return authApi.codebuddyAccountQuota(accountId, lang, skipCache);
-    },
-    enabled: policy.autoAllowed,
-    staleTime: REFETCH_INTERVAL,
-    refetchOnWindowFocus: false,
-    retry: 1,
-  });
-  const refresh = () => {
-    force.current = true;
-    return query.refetch();
-  };
-  return { ...query, refresh, manualIdle: isManualIdle(policy, query) };
 }
 
 /**

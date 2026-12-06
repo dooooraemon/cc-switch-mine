@@ -677,69 +677,6 @@ describe("useManagedAuth", () => {
     );
   });
 
-  // 移除/登出的 xAI 号若正是 Grok CLI 当前登录，后端会让出 CLI 登录；
-  // 没绑号的 Grok 官方卡查的就是 CLI 当前登录，成功失败都要重查
-  it.each([
-    ["remove", false],
-    ["remove", true],
-    ["logout", false],
-    ["logout", true],
-  ] as const)(
-    "invalidates the Grok CLI quota after xAI %s (failed=%s)",
-    async (operation, fails) => {
-      const queryClient = new QueryClient({
-        defaultOptions: {
-          queries: { retry: false },
-          mutations: { retry: false },
-        },
-      });
-      const quotaKey = ["subscription", "quota", "grokbuild"];
-      queryClient.setQueryData(quotaKey, { success: true, tiers: [] });
-      const { result } = renderHook(() => useManagedAuth("xai_oauth"), {
-        wrapper: createWrapper(queryClient),
-      });
-      await waitFor(() => expect(result.current.isStatusSuccess).toBe(true));
-      if (fails) {
-        (operation === "remove"
-          ? apiMocks.authRemoveAccount
-          : apiMocks.authLogout
-        ).mockRejectedValue(new Error("boom"));
-      }
-      act(() =>
-        operation === "remove"
-          ? result.current.removeAccount("acct-1")
-          : result.current.logout(),
-      );
-      await waitFor(() =>
-        expect(queryClient.getQueryState(quotaKey)?.isInvalidated).toBe(true),
-      );
-    },
-  );
-
-  it("leaves the Grok CLI quota alone for other providers", async () => {
-    const queryClient = new QueryClient({
-      defaultOptions: {
-        queries: { retry: false },
-        mutations: { retry: false },
-      },
-    });
-    const quotaKey = ["subscription", "quota", "grokbuild"];
-    queryClient.setQueryData(quotaKey, { success: true, tiers: [] });
-    queryClient.setQueryData(["providers", "codex"], { current: "x" });
-    const { result } = renderHook(() => useManagedAuth("codex_oauth"), {
-      wrapper: createWrapper(queryClient),
-    });
-    await waitFor(() => expect(result.current.isStatusSuccess).toBe(true));
-    act(() => result.current.removeAccount("acct-1"));
-    await waitFor(() => expect(toastMocks.success).toHaveBeenCalled());
-    await waitFor(() =>
-      expect(
-        queryClient.getQueryState(["providers", "codex"])?.isInvalidated,
-      ).toBe(true),
-    );
-    expect(queryClient.getQueryState(quotaKey)?.isInvalidated).toBe(false);
-  });
-
   it("refreshes agy_oauth login status on window focus even within staleTime", async () => {
     apiMocks.authGetStatus
       .mockResolvedValueOnce({
@@ -1174,7 +1111,6 @@ describe("useManagedAuth", () => {
       plan: "max",
     });
     queryClient.setQueryData(["subscription", "quota", "claude"], { ok: 1 });
-    queryClient.setQueryData(["xai_oauth", "quota", "default"], { ok: 1 });
     queryClient.setQueryData(["subscription", "quota", "agy"], { ok: 1 });
     queryClient.setQueryData(["agy_oauth", "last_quota", "acct-1"], { ok: 1 });
 
@@ -1194,17 +1130,6 @@ describe("useManagedAuth", () => {
         queryClient.getQueryData(["subscription", "quota", "claude"]),
       ).toBeUndefined();
     });
-
-    const xai = renderHook(() => useManagedAuth("xai_oauth"), {
-      wrapper: createWrapper(queryClient),
-    });
-    await waitFor(() => expect(xai.result.current.isStatusSuccess).toBe(true));
-    act(() => xai.result.current.setDefaultAccount("acct-1"));
-    await waitFor(() =>
-      expect(
-        queryClient.getQueryData(["xai_oauth", "quota", "default"]),
-      ).toBeUndefined(),
-    );
 
     const agy = renderHook(() => useManagedAuth("agy_oauth"), {
       wrapper: createWrapper(queryClient),

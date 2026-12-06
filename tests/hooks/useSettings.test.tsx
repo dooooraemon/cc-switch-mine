@@ -15,7 +15,6 @@ const getCurrentMock = vi.fn();
 const getAllMock = vi.fn();
 const getQueryDataMock = vi.fn();
 const invalidateQueriesMock = vi.fn(async (_arg?: unknown) => {});
-const invalidatePiDirectoryCachesMock = vi.fn();
 const toastErrorMock = vi.fn();
 const toastSuccessMock = vi.fn();
 
@@ -44,8 +43,6 @@ vi.mock("@/hooks/useSettingsMetadata", () => ({
 }));
 
 vi.mock("@/lib/query", () => ({
-  invalidatePiDirectoryCaches: (...args: unknown[]) =>
-    invalidatePiDirectoryCachesMock(...args),
   useSettingsQuery: (...args: unknown[]) => useSettingsQueryMock(...args),
   useSaveSettingsMutation: () => ({
     mutateAsync: mutateAsyncMock,
@@ -93,12 +90,10 @@ const createSettingsFormMock = (overrides: Record<string, unknown> = {}) => ({
     enableClaudePluginIntegration: false,
     skipClaudeOnboarding: true,
     claudeConfigDir: "/claude",
+    claudeDesktopConfigDir: "/claude-desktop",
     codexConfigDir: "/codex",
-    geminiConfigDir: "/gemini",
-    opencodeConfigDir: "/opencode",
-    openclawConfigDir: "/openclaw",
-    hermesConfigDir: "/hermes",
-    piConfigDir: "/pi",
+    agyConfigDir: "/agy",
+    copilotConfigDir: "/copilot",
     language: "zh",
   },
   isLoading: false,
@@ -116,12 +111,10 @@ const createDirectorySettingsMock = (
   resolvedDirs: {
     appConfig: "/home/mock/.cc-switch",
     claude: "/default/claude",
+    "claude-desktop": "/default/claude-desktop",
     codex: "/default/codex",
-    gemini: "/default/gemini",
-    opencode: "/default/opencode",
-    openclaw: "/default/openclaw",
-    hermes: "/default/hermes",
-    pi: "/default/pi",
+    agy: "/default/agy",
+    copilot: "/default/copilot",
   },
   isLoading: false,
   initialAppConfigDir: undefined,
@@ -154,7 +147,6 @@ describe("useSettings hook", () => {
     applyClaudeOnboardingSkipMock.mockReset();
     clearClaudeOnboardingSkipMock.mockReset();
     syncCurrentProvidersLiveMock.mockReset();
-    invalidatePiDirectoryCachesMock.mockReset();
     getCurrentMock.mockReset();
     getAllMock.mockReset();
     getQueryDataMock.mockReset();
@@ -168,12 +160,10 @@ describe("useSettings hook", () => {
       enableClaudePluginIntegration: false,
       skipClaudeOnboarding: true,
       claudeConfigDir: "/server/claude",
+      claudeDesktopConfigDir: "/server/claude-desktop",
       codexConfigDir: "/server/codex",
-      geminiConfigDir: "/server/gemini",
-      opencodeConfigDir: "/server/opencode",
-      openclawConfigDir: "/server/openclaw",
-      hermesConfigDir: "/server/hermes",
-      piConfigDir: "/server/pi",
+      agyConfigDir: "/server/agy",
+      copilotConfigDir: "/server/copilot",
       language: "zh",
     };
 
@@ -265,10 +255,8 @@ describe("useSettings hook", () => {
       enableClaudePluginIntegration: false,
       claudeConfigDir: "/server/claude",
       codexConfigDir: undefined,
-      geminiConfigDir: "/server/gemini",
-      opencodeConfigDir: "/server/opencode",
-      openclawConfigDir: "/server/openclaw",
-      language: "en",
+      agyConfigDir: "/server/agy",
+      language: "zh",
     };
     useSettingsQueryMock.mockReturnValue({
       data: serverSettings,
@@ -280,11 +268,11 @@ describe("useSettings hook", () => {
         ...serverSettings,
         claudeConfigDir: "  /custom/claude  ",
         codexConfigDir: "   ",
-        openclawConfigDir: "  /custom/openclaw  ",
-        language: "en",
+        agyConfigDir: "  /custom/agy  ",
+        language: "zh",
         enableClaudePluginIntegration: true, // 状态从 false 变为 true
       },
-      initialLanguage: "en",
+      initialLanguage: "zh",
     });
 
     directorySettingsMock = createDirectorySettingsMock({
@@ -308,15 +296,15 @@ describe("useSettings hook", () => {
     const payload = mutateAsyncMock.mock.calls[0][0] as Settings;
     expect(payload.claudeConfigDir).toBe("/custom/claude");
     expect(payload.codexConfigDir).toBeUndefined();
-    expect(payload.openclawConfigDir).toBe("/custom/openclaw");
-    expect(payload.language).toBe("en");
+    expect(payload.agyConfigDir).toBe("/custom/agy");
+    expect(payload.language).toBe("zh");
     expect(setAppConfigDirOverrideMock).toHaveBeenCalledWith("/override/app");
     // 状态改变，应该调用 API
     expect(applyClaudePluginConfigMock).toHaveBeenCalledWith({
       official: false,
     });
     expect(metadataMock.setRequiresRestart).toHaveBeenCalledWith(true);
-    expect(window.localStorage.getItem("language")).toBe("en");
+    expect(window.localStorage.getItem("language")).toBe("zh");
     expect(toastErrorMock).not.toHaveBeenCalled();
     // 插件同步已包含 syncCurrentProvidersLiveSafe，目录变更不再重复调用
     expect(syncCurrentProvidersLiveMock).toHaveBeenCalledTimes(1);
@@ -369,23 +357,8 @@ describe("useSettings hook", () => {
     ["claudeConfigDir", 1],
     ["claudeDesktopConfigDir", 1],
     ["codexConfigDir", 1],
-    ["geminiConfigDir", 1],
-    ["grokConfigDir", 1],
-    ["opencodeConfigDir", 1],
-    ["openclawConfigDir", 1],
-    ["hermesConfigDir", 1],
-    ["piConfigDir", 0],
-    ["mcodeConfigDir", 0],
-    ["kimiConfigDir", 0],
-    ["dshConfigDir", 0],
     ["agyConfigDir", 1],
-    ["ompConfigDir", 0],
     ["copilotConfigDir", 0],
-    ["workbuddyConfigDir", 1],
-    ["codebuddyConfigDir", 0],
-    ["zcodeConfigDir", 1],
-    ["qoderConfigDir", 0],
-    ["qoderCnConfigDir", 0],
   ] as const)(
     "saves a changed %s and projects providers %i time(s)",
     async (field, syncCalls) => {
@@ -411,13 +384,8 @@ describe("useSettings hook", () => {
       settings: {
         ...serverSettings,
         claudeDesktopConfigDir: "/custom/desktop",
-        mcodeConfigDir: "/custom/mcode",
-        kimiConfigDir: "/custom/kimi",
         agyConfigDir: "/custom/agy",
         copilotConfigDir: "/custom/copilot",
-        workbuddyConfigDir: "/custom/workbuddy",
-        codebuddyConfigDir: "/custom/codebuddy",
-        qoderConfigDir: "/custom/qoder",
       },
     });
 
@@ -434,71 +402,15 @@ describe("useSettings hook", () => {
       expect.arrayContaining([
         ["providers", "claude-desktop"],
         ["claudeDesktopStatus"],
-        ["providers", "mcode"],
-        ["plugins", "mcode", "installed"],
-        ["providers", "kimi"],
         ["providers", "agy"],
         ["plugins", "agy", "installed"],
         ["agy-desktop-status"],
         ["providers", "copilot"],
         ["copilot", "cli-signed-in-account"],
-        ["providers", "workbuddy"],
-        ["config-status", "workbuddy"],
-        ["providers", "codebuddy"],
-        ["providers", "qoder"],
-        ["qoder"],
         ["skills", "installed"],
         ["sessions"],
       ]),
     );
-  });
-
-  it("invalidates Qoder caches when qoderCnConfigDir changes", async () => {
-    invalidateQueriesMock.mockClear();
-    settingsFormMock = createSettingsFormMock({
-      settings: {
-        ...serverSettings,
-        qoderCnConfigDir: "/custom/qoder-cn",
-      },
-    });
-
-    const { result } = renderHook(() => useSettings());
-
-    await act(async () => {
-      await result.current.saveSettings(undefined, { silent: true });
-    });
-
-    const invalidatedKeys = invalidateQueriesMock.mock.calls.map(
-      ([arg]) => (arg as { queryKey: unknown[] }).queryKey,
-    );
-    expect(invalidatedKeys).toEqual(
-      expect.arrayContaining([
-        ["providers", "qoder"],
-        ["qoder"],
-        ["skills", "installed"],
-        ["sessions"],
-      ]),
-    );
-  });
-
-  it("sanitizes the Pi directory without projecting providers", async () => {
-    settingsFormMock = createSettingsFormMock({
-      settings: {
-        ...serverSettings,
-        piConfigDir: "  /custom/pi  ",
-      },
-    });
-
-    const { result } = renderHook(() => useSettings());
-
-    await act(async () => {
-      await result.current.saveSettings(undefined, { silent: true });
-    });
-
-    const payload = mutateAsyncMock.mock.calls[0][0] as Settings;
-    expect(payload.piConfigDir).toBe("/custom/pi");
-    expect(syncCurrentProvidersLiveMock).not.toHaveBeenCalled();
-    expect(invalidatePiDirectoryCachesMock).toHaveBeenCalledTimes(1);
   });
 
   it("auto-saves the persisted directory, not an unsaved draft", async () => {
@@ -506,8 +418,8 @@ describe("useSettings hook", () => {
     // auto-save (a General tab toggle) must not smuggle the half-typed path in.
     serverSettings = {
       ...serverSettings,
-      ompConfigDir: "/server/omp",
-      hermesConfigDir: "/server/hermes",
+      copilotConfigDir: "/server/copilot",
+      agyConfigDir: "/server/agy",
     };
     useSettingsQueryMock.mockReturnValue({
       data: serverSettings,
@@ -516,8 +428,8 @@ describe("useSettings hook", () => {
     settingsFormMock = createSettingsFormMock({
       settings: {
         ...serverSettings,
-        ompConfigDir: "/draft/omp",
-        hermesConfigDir: "/draft/hermes",
+        copilotConfigDir: "/draft/copilot",
+        agyConfigDir: "/draft/agy",
       },
     });
 
@@ -528,8 +440,8 @@ describe("useSettings hook", () => {
     });
 
     const payload = mutateAsyncMock.mock.calls[0][0] as Settings;
-    expect(payload.ompConfigDir).toBe("/server/omp");
-    expect(payload.hermesConfigDir).toBe("/server/hermes");
+    expect(payload.copilotConfigDir).toBe("/server/copilot");
+    expect(payload.agyConfigDir).toBe("/server/agy");
   });
 
   it("shows toast when Claude plugin sync fails but continues flow", async () => {
@@ -643,13 +555,10 @@ describe("useSettings hook", () => {
     );
     expect(directorySettingsMock.resetAllDirectories).toHaveBeenCalledWith({
       claude: "/server/claude",
+      "claude-desktop": "/server/claude-desktop",
       codex: undefined,
-      gemini: "/server/gemini",
-      grokbuild: undefined,
-      opencode: "/server/opencode",
-      openclaw: "/server/openclaw",
-      hermes: "/server/hermes",
-      pi: "/server/pi",
+      agy: "/server/agy",
+      copilot: "/server/copilot",
     });
     expect(metadataMock.setRequiresRestart).toHaveBeenCalledWith(false);
   });

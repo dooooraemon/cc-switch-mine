@@ -1,13 +1,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
 import { useSettingsQuery } from "@/lib/query";
-import {
-  DEFAULT_LANGUAGE,
-  isLanguage,
-  isTraditionalChineseTag,
-  normalizeLanguageTag,
-  type Language,
-} from "@/i18n/languages";
+import { DEFAULT_LANGUAGE, type Language } from "@/i18n/languages";
 import type { Settings } from "@/types";
 import { sanitizeDirectoryFields } from "@/config/directoryApps";
 
@@ -15,23 +9,9 @@ export type SettingsFormState = Omit<Settings, "language"> & {
   language: Language;
 };
 
-const normalizeLanguage = (lang?: string | null): Language => {
-  if (!lang) return DEFAULT_LANGUAGE;
-  const normalized = normalizeLanguageTag(lang);
-  if (isTraditionalChineseTag(normalized)) return "zh-TW";
-  return isLanguage(normalized) ? normalized : DEFAULT_LANGUAGE;
-};
+const normalizeLanguage = (_lang?: string | null): Language => DEFAULT_LANGUAGE;
 
-const isSupportedLanguage = (lang?: string | null): boolean => {
-  if (!lang) return false;
-  const normalized = normalizeLanguageTag(lang);
-  return isLanguage(normalized) || normalized.startsWith("zh-");
-};
-
-function normalizeSettings(
-  data: Settings,
-  readPersistedLanguage: () => Language,
-): SettingsFormState {
+function normalizeSettings(data: Settings): SettingsFormState {
   return {
     ...data,
     showInTray: data.showInTray ?? true,
@@ -45,7 +25,7 @@ function normalizeSettings(
     unifyCodexSessionHistory: data.unifyCodexSessionHistory ?? false,
     codexStackClassicTools: data.codexStackClassicTools ?? true,
     ...sanitizeDirectoryFields(data),
-    language: normalizeLanguage(data.language ?? readPersistedLanguage()),
+    language: DEFAULT_LANGUAGE,
   };
 }
 
@@ -61,40 +41,27 @@ export interface UseSettingsFormResult {
 
 /**
  * useSettingsForm - 表单状态管理
- * 负责：
- * - 表单数据状态
- * - 表单字段更新
- * - 语言同步
- * - 表单重置
  */
 export function useSettingsForm(): UseSettingsFormResult {
   const { i18n } = useTranslation();
   const { data, isLoading } = useSettingsQuery();
 
-  const readPersistedLanguage = useCallback((): Language => {
-    if (typeof window !== "undefined") {
-      const stored = window.localStorage.getItem("language");
-      if (isSupportedLanguage(stored)) {
-        return normalizeLanguage(stored);
-      }
-    }
-    return normalizeLanguage(i18n.language);
-  }, [i18n]);
+  const readPersistedLanguage = useCallback(
+    (): Language => DEFAULT_LANGUAGE,
+    [],
+  );
 
   const savedSettings = useMemo(
-    () => (data ? normalizeSettings(data, readPersistedLanguage) : null),
-    [data, readPersistedLanguage],
+    () => (data ? normalizeSettings(data) : null),
+    [data],
   );
   const [settingsState, setSettingsState] = useState(savedSettings);
-  const initialLanguageRef = useRef(
-    savedSettings?.language ?? DEFAULT_LANGUAGE,
-  );
+  const initialLanguageRef = useRef<Language>(DEFAULT_LANGUAGE);
 
   const syncLanguage = useCallback(
-    (lang: Language) => {
-      const current = normalizeLanguage(i18n.language);
-      if (current !== lang) {
-        void i18n.changeLanguage(lang);
+    (_lang: Language) => {
+      if (i18n.language !== DEFAULT_LANGUAGE) {
+        void i18n.changeLanguage(DEFAULT_LANGUAGE);
       }
     },
     [i18n],
@@ -104,8 +71,8 @@ export function useSettingsForm(): UseSettingsFormResult {
   useEffect(() => {
     if (!savedSettings) return;
     setSettingsState(savedSettings);
-    initialLanguageRef.current = savedSettings.language;
-    syncLanguage(savedSettings.language);
+    initialLanguageRef.current = DEFAULT_LANGUAGE;
+    syncLanguage(DEFAULT_LANGUAGE);
   }, [savedSettings, syncLanguage]);
 
   const updateSettings = useCallback(
@@ -122,34 +89,33 @@ export function useSettingsForm(): UseSettingsFormResult {
             preserveCodexOfficialAuthOnSwitch: false,
             unifyCodexSessionHistory: false,
             codexStackClassicTools: true,
-            language: readPersistedLanguage(),
+            language: DEFAULT_LANGUAGE,
           } as SettingsFormState);
 
         const next: SettingsFormState = {
           ...base,
           ...updates,
+          language: normalizeLanguage(updates.language),
         };
 
         if (updates.language) {
-          const normalized = normalizeLanguage(updates.language);
-          next.language = normalized;
-          syncLanguage(normalized);
+          syncLanguage(DEFAULT_LANGUAGE);
         }
 
         return next;
       });
     },
-    [readPersistedLanguage, syncLanguage],
+    [syncLanguage],
   );
 
   const resetSettings = useCallback(
     (serverData: Settings | null) => {
       if (!serverData) return;
 
-      setSettingsState(normalizeSettings(serverData, readPersistedLanguage));
-      syncLanguage(initialLanguageRef.current);
+      setSettingsState(normalizeSettings(serverData));
+      syncLanguage(DEFAULT_LANGUAGE);
     },
-    [readPersistedLanguage, syncLanguage],
+    [syncLanguage],
   );
 
   return {

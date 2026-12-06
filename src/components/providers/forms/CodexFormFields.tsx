@@ -69,7 +69,6 @@ import {
   REASONING_LEVELS as CODEX_REASONING_LEVELS,
   ReasoningLevelsPicker,
 } from "./shared/ReasoningLevelsPicker";
-import { XaiOAuthSection } from "./XaiOAuthSection";
 import {
   copilotGetModels,
   copilotGetModelsForAccount,
@@ -82,7 +81,6 @@ import {
 } from "@/lib/copilot-model-options";
 import {
   fetchModelsForConfig,
-  fetchXaiOauthModels,
   modelFetchRequestHeaders,
   showFetchModelsError,
   type FetchedModel,
@@ -156,11 +154,6 @@ interface CodexFormFieldsProps {
   isCopilotAuthenticated?: boolean;
   selectedGitHubAccountId?: string | null;
   onGitHubAccountSelect?: (accountId: string | null) => void;
-  // xAI OAuth 托管预设（Grok 订阅）：隐藏 API Key / 端点输入，挂账号选择区块
-  isXaiOauthPreset?: boolean;
-  isXaiOauthAuthenticated?: boolean;
-  selectedXaiAccountId?: string | null;
-  onXaiAccountSelect?: (accountId: string | null) => void;
   // API Key
   codexApiKey: string;
   onApiKeyChange: (key: string) => void;
@@ -428,10 +421,6 @@ export function CodexFormFields({
   isCopilotAuthenticated,
   selectedGitHubAccountId,
   onGitHubAccountSelect,
-  isXaiOauthPreset,
-  isXaiOauthAuthenticated,
-  selectedXaiAccountId,
-  onXaiAccountSelect,
   codexApiKey,
   onApiKeyChange,
   category,
@@ -523,9 +512,6 @@ export function CodexFormFields({
     isCopilotAuthenticated,
     selectedGitHubAccountId,
     localProxyHeadersOverride,
-    isXaiOauthPreset,
-    isXaiOauthAuthenticated,
-    selectedXaiAccountId,
   ]);
   // 思考能力随 Chat 格式显示（仅 Chat Completions 转换路径用得上）；模型映射常驻
   //（填了才生成 catalog）。两者都已与「路由接管」概念解耦。
@@ -536,13 +522,9 @@ export function CodexFormFields({
     : apiFormat;
   const isChatFormat = effectiveApiFormat === "openai_chat";
   const isAnthropicFormat = effectiveApiFormat === "anthropic";
-  // Grok Build 复用本表单，但语义与 Codex 有差异（无模型映射、协议由 TOML 的
-  // api_backend 声明、请求体也不是 Codex 发出的）——提示文案按 appId 分流，
-  // 对应词条在 grokBuild.* 下。
-  const isGrokBuild = appId === "grokbuild";
   const canEditCatalog = Boolean(onCatalogModelsChange);
   // 有模型列表的卡（两种布局）：列表第一行就是默认模型，没有单独的默认模型框；列表为空时
-  // 直连布局才显示默认模型框。Grok Build 没有列表，官方卡不显示列表。
+  // 直连布局才显示默认模型框。官方卡不显示列表。
   const firstRowIsDefault = canEditCatalog && category !== "official";
   const canEditReasoning = Boolean(onCodexChatReasoningChange);
   const supportsThinking =
@@ -566,20 +548,14 @@ export function CodexFormFields({
     promptCacheRouting !== "auto" ||
     !!maxOutputTokens ||
     isFullUrl;
-  const [advancedExpanded, setAdvancedExpanded] = useState(
-    isXaiOauthPreset ? false : hasAnyAdvancedValue,
-  );
+  const [advancedExpanded, setAdvancedExpanded] = useState(hasAnyAdvancedValue);
 
-  // 预设/编辑加载填充高级值后自动展开（仅从折叠→展开，不会自动折叠）；
-  // xAI OAuth 托管预设的高级值都是预设自带的，无需展示，保持折叠
+  // 预设/编辑加载填充高级值后自动展开（仅从折叠→展开，不会自动折叠）
   useEffect(() => {
-    if (isXaiOauthPreset) {
-      return;
-    }
     if (hasAnyAdvancedValue) {
       setAdvancedExpanded(true);
     }
-  }, [hasAnyAdvancedValue, isXaiOauthPreset]);
+  }, [hasAnyAdvancedValue]);
 
   // Stack 布局的高级区（思考能力、Anthropic 专有项、User-Agent、请求覆盖）：填了 UA 或请求
   // 覆盖才展开，其余多是预设自带的。
@@ -820,25 +796,6 @@ export function CodexFormFields({
       return;
     }
 
-    // xAI OAuth 托管预设：不走 base_url + key 的 /models 探测，
-    // 直接用托管账号 token 拉取（与 Claude 表单同一后端命令）
-    if (isXaiOauthPreset) {
-      if (!isXaiOauthAuthenticated) {
-        toast.error(
-          t("xaiOauth.loginRequired", {
-            defaultValue: "请先登录 xAI 账号",
-          }),
-        );
-        return;
-      }
-      runModelFetch(
-        () => fetchXaiOauthModels(selectedXaiAccountId ?? null),
-        receiveFetchedModels,
-        "[XaiOAuth] Failed to fetch models:",
-      );
-      return;
-    }
-
     if (!codexBaseUrl || !codexApiKey) {
       showFetchModelsError(null, t, {
         hasApiKey: !!codexApiKey,
@@ -877,9 +834,6 @@ export function CodexFormFields({
     onCatalogModelsChange,
     onModelChange,
     localProxyHeadersOverride,
-    isXaiOauthPreset,
-    isXaiOauthAuthenticated,
-    selectedXaiAccountId,
     t,
   ]);
 
@@ -1392,15 +1346,10 @@ export function CodexFormFields({
         t("codexConfig.maxOutputTokensLabel", {
           defaultValue: "最大输出 tokens",
         }),
-        isGrokBuild
-          ? t("grokBuild.maxOutputTokensHint", {
-              defaultValue:
-                "默认上限 32000，思考也算在内。网关的输出上限更低时会报 400，在这里填它支持的值。这里的值会作为 Anthropic 的 max_tokens 发出。",
-            })
-          : t("codexConfig.maxOutputTokensHint", {
-              defaultValue:
-                "Codex 不带输出上限，默认按 32000 发出，思考也算在内。网关的输出上限更低时会报 400，在这里填它支持的值。这里的值会作为 Anthropic 的 max_tokens 发出。",
-            }),
+        t("codexConfig.maxOutputTokensHint", {
+          defaultValue:
+            "Codex 不带输出上限，默认按 32000 发出，思考也算在内。网关的输出上限更低时会报 400，在这里填它支持的值。这里的值会作为 Anthropic 的 max_tokens 发出。",
+        }),
         "codex-anthropic-max-output-tokens",
       )}
       <Input
@@ -1495,15 +1444,10 @@ export function CodexFormFields({
           t("codexConfig.reasoningEffortToggle", {
             defaultValue: "支持思考等级",
           }),
-          isGrokBuild
-            ? t("grokBuild.reasoningEffortHint", {
-                defaultValue:
-                  "上游支持 low/high/max 等思考深度时打开。会同时打开思考模式，并把请求中的 reasoning effort 转成上游 Chat 参数。",
-              })
-            : t("codexConfig.reasoningEffortHint", {
-                defaultValue:
-                  "上游支持 low/high/max 等思考深度时打开。会同时打开思考模式，并把 Codex 的 reasoning.effort 转成上游 Chat 参数。",
-              }),
+          t("codexConfig.reasoningEffortHint", {
+            defaultValue:
+              "上游支持 low/high/max 等思考深度时打开。会同时打开思考模式，并把 Codex 的 reasoning.effort 转成上游 Chat 参数。",
+          }),
         )}
         <Switch
           checked={supportsEffort}
@@ -1521,13 +1465,9 @@ export function CodexFormFields({
   const userAgentAndOverrides = isCopilotPreset ? null : (
     <>
       <p className="text-xs leading-relaxed text-fg-2">
-        {isGrokBuild
-          ? t("grokBuild.routeOnlySettingsHint", {
-              defaultValue: "以下设置只在路由模式下生效。",
-            })
-          : t("codexConfig.routeOnlySettingsHint", {
-              defaultValue: "以下设置只在路由、聚合模式下生效。",
-            })}
+        {t("codexConfig.routeOnlySettingsHint", {
+          defaultValue: "以下设置只在路由、聚合模式下生效。",
+        })}
       </p>
       {onBillingMultiplierChange && (
         <BillingMultiplierField
@@ -1752,21 +1692,13 @@ export function CodexFormFields({
           requireExplicitSelection={codexOauthRequireExplicitSelection}
         />
       )}
-
-      {/* xAI OAuth 认证（Grok 订阅托管账号） */}
-      {isXaiOauthPreset && (
-        <XaiOAuthSection
-          selectedAccountId={selectedXaiAccountId}
-          onAccountSelect={onXaiAccountSelect}
-        />
-      )}
     </>
   );
 
   const apiKeySection = (
     <>
       {/* Codex API Key 输入框（托管 OAuth 预设无需 Key） */}
-      {!isCopilotPreset && !isCodexOauthPreset && !isXaiOauthPreset && (
+      {!isCopilotPreset && !isCodexOauthPreset && (
         <ApiKeySection
           id="codexApiKey"
           label="API Key"
@@ -1794,7 +1726,7 @@ export function CodexFormFields({
   const endpointSection = (
     <>
       {/* Codex Base URL 输入框（托管 OAuth 端点由 adapter 硬定向，不展示） */}
-      {shouldShowSpeedTest && !isCopilotPreset && !isXaiOauthPreset && (
+      {shouldShowSpeedTest && !isCopilotPreset && (
         <EndpointField
           id="codexBaseUrl"
           label={t("codexConfig.apiUrlLabel")}
@@ -1809,8 +1741,7 @@ export function CodexFormFields({
   );
 
   // 完整 URL 跟着地址框（托管 OAuth 端点由 adapter 硬定向，没有这个开关）。
-  const showFullUrlToggle =
-    shouldShowSpeedTest && !isCopilotPreset && !isXaiOauthPreset;
+  const showFullUrlToggle = shouldShowSpeedTest && !isCopilotPreset;
   const fullUrlToggle = (
     <FullUrlToggle
       checked={isFullUrl}
@@ -1963,14 +1894,10 @@ export function CodexFormFields({
       <div className="space-y-1.5">
         {labelWithHelp(
           t("codexConfig.defaultModelLabel", { defaultValue: "默认模型" }),
-          isGrokBuild
-            ? t("grokBuild.defaultModelHint", {
-                defaultValue: "Grok Build 默认请求的模型，随时可改。",
-              })
-            : t("codexConfig.defaultModelHint", {
-                defaultValue:
-                  "Codex 默认请求的模型。添加模型列表后，列表第一行就是默认模型。",
-              }),
+          t("codexConfig.defaultModelHint", {
+            defaultValue:
+              "Codex 默认请求的模型。添加模型列表后，列表第一行就是默认模型。",
+          }),
           "codexDefaultModel",
         )}
         <div className="flex gap-1">
@@ -1978,15 +1905,9 @@ export function CodexFormFields({
             id="codexDefaultModel"
             value={codexModel}
             onChange={(event) => onModelChange(event.target.value)}
-            placeholder={
-              isGrokBuild
-                ? t("grokBuild.defaultModelPlaceholder", {
-                    defaultValue: "例如: grok-4.7",
-                  })
-                : t("codexConfig.defaultModelPlaceholder", {
-                    defaultValue: "例如: gpt-5.6",
-                  })
-            }
+            placeholder={t("codexConfig.defaultModelPlaceholder", {
+              defaultValue: "例如: gpt-5.6",
+            })}
             className="flex-1"
           />
           {/* 有模型列表时用列表上的「获取模型列表」，这里不再放一个。 */}
@@ -2020,7 +1941,7 @@ export function CodexFormFields({
     );
 
   if (variant === "stack") {
-    const showFormatFields = shouldShowSpeedTest && !isXaiOauthPreset;
+    const showFormatFields = shouldShowSpeedTest;
     const showReasoning = isChatFormat && canEditReasoning;
     // Copilot 不显示 UA 和请求覆盖，Responses 格式下高级区就空了。
     const hasStackAdvancedContent =
@@ -2392,7 +2313,7 @@ export function CodexFormFields({
           <CollapsibleContent className="space-y-3 pt-3">
             {/* Copilot supports automatic capability routing or an explicit protocol;
                 other providers retain their existing format controls. */}
-            {(shouldShowSpeedTest || isCopilotPreset) && !isXaiOauthPreset && (
+            {(shouldShowSpeedTest || isCopilotPreset) && (
               <div className="space-y-3">
                 {upstreamFormatSelect}
                 {isAnthropicFormat && anthropicAuthFieldSelect}

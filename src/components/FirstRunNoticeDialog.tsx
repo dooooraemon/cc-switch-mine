@@ -47,7 +47,6 @@ export function FirstRunNoticeDialog({
     setClosed(true);
     if (!settings) return;
     try {
-      const { webdavSync: _, ...rest } = settings;
       // 教程讲的就是当前界面，「界面改版了」弹窗一并记成已看过；更新摘要只替新装和
       // 3.x 升上来的用户记掉，4.x 老用户看完教程接着看摘要。
       // firstRunNoticeConfirmed 一起写，降级回旧版也不再弹欢迎框。
@@ -60,7 +59,7 @@ export function FirstRunNoticeDialog({
           }
         : {};
       await settingsApi.save({
-        ...rest,
+        ...settings,
         onboardingTourSeen: true,
         firstRunNoticeConfirmed: true,
         newLayoutNoticeConfirmed: true,

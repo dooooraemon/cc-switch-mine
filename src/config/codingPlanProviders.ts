@@ -12,7 +12,6 @@
 import { createUsageScript } from "@/types";
 import { TEMPLATE_TYPES } from "@/config/constants";
 import { extractCodexBaseUrl } from "@/utils/codexConfigUtils";
-import { extractGrokBuildBaseUrl } from "@/utils/grokBuildConfig";
 import { urlHostPattern } from "@/utils/urlHostPattern";
 
 export interface CodingPlanProviderEntry {
@@ -159,32 +158,6 @@ export function extractBaseUrlForUsageDetection(
           ? settingsConfig.config
           : null,
       );
-      break;
-    case "gemini":
-      raw = settingsConfig.env?.GOOGLE_GEMINI_BASE_URL;
-      break;
-    case "grokbuild":
-      raw =
-        typeof settingsConfig.config === "string"
-          ? extractGrokBuildBaseUrl(settingsConfig.config)
-          : null;
-      break;
-    case "opencode":
-    case "mcode":
-    case "dsh":
-    case "zcode":
-      raw = settingsConfig.options?.baseURL;
-      break;
-    case "pi":
-    case "omp":
-    case "openclaw":
-      raw = settingsConfig.baseUrl;
-      break;
-    case "kimi":
-      raw = settingsConfig.provider?.base_url;
-      break;
-    case "hermes":
-      raw = settingsConfig.base_url;
       break;
     default:
       return null;

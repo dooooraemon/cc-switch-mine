@@ -402,35 +402,6 @@ impl Database {
         )
         .map_err(|e| AppError::Database(e.to_string()))?;
 
-        // 19. Profiles 表（全应用共享的项目实体，payload 按 app 分槽快照
-        //     供应商/MCP/Skills/Prompt；各应用分组的 current 标记在 settings 表）
-        conn.execute(
-            "CREATE TABLE IF NOT EXISTS profiles (
-                id TEXT PRIMARY KEY,
-                name TEXT NOT NULL,
-                payload TEXT NOT NULL,
-                sort_order INTEGER,
-                created_at INTEGER,
-                updated_at INTEGER
-            )",
-            [],
-        )
-        .map_err(|e| AppError::Database(e.to_string()))?;
-
-        // 修复跑过未发布开发版的库：current 标记曾是全局 key，现按应用分组
-        // （随 v12 定稿为 current_profile_id_<scope>，不单独 bump 版本）
-        if conn
-            .execute(
-                "INSERT OR REPLACE INTO settings (key, value)
-                 SELECT 'current_profile_id_claude', value FROM settings
-                 WHERE key = 'current_profile_id'",
-                [],
-            )
-            .is_ok()
-        {
-            let _ = conn.execute("DELETE FROM settings WHERE key = 'current_profile_id'", []);
-        }
-
         // 尝试添加 live_takeover_active 列到 proxy_config 表
         let _ = conn.execute(
             "ALTER TABLE proxy_config ADD COLUMN live_takeover_active INTEGER NOT NULL DEFAULT 0",
@@ -1677,21 +1648,8 @@ impl Database {
         Ok(())
     }
 
-    /// v11 -> v12 迁移：添加项目 Profiles 表
-    /// 与 create_tables_on_conn 中的建表语句保持一致（IF NOT EXISTS 保证幂等）
-    fn migrate_v11_to_v12(conn: &Connection) -> Result<(), AppError> {
-        conn.execute(
-            "CREATE TABLE IF NOT EXISTS profiles (
-                id TEXT PRIMARY KEY,
-                name TEXT NOT NULL,
-                payload TEXT NOT NULL,
-                sort_order INTEGER,
-                created_at INTEGER,
-                updated_at INTEGER
-            )",
-            [],
-        )
-        .map_err(|e| AppError::Database(format!("v11 -> v12 创建 profiles 表失败: {e}")))?;
+    /// v11 -> v12 迁移（Profiles 功能已移除，保留空迁移以兼容历史版本号）
+    fn migrate_v11_to_v12(_conn: &Connection) -> Result<(), AppError> {
         Ok(())
     }
 
@@ -4823,34 +4781,6 @@ mod tests {
     }
 
     #[test]
-    fn codebuddy_clean_database_persists_mcp_and_skill_flags_independently() -> Result<(), AppError>
-    {
-        let db = Database::memory()?;
-        let server = serde_json::from_value(serde_json::json!({"id":"m", "name":"m", "server":{"command":"echo"}, "apps":{"codebuddy":true,"dsh":true,"kimi":true}})).unwrap();
-        db.save_mcp_server(&server)?;
-        db.update_mcp_server_app_enabled("m", &crate::app_config::AppType::Codebuddy, false)?;
-        let saved = db.get_all_mcp_servers()?;
-        assert!(!saved["m"].apps.codebuddy);
-        assert!(saved["m"].apps.dsh && saved["m"].apps.kimi);
-        let skill = serde_json::from_value(serde_json::json!({"id":"s", "name":"s", "description":"", "directory":"s", "apps":{"codebuddy":true,"dsh":true,"claude":true}, "installedAt":0})).unwrap();
-        db.save_skill(&skill)?;
-        let saved = db.get_installed_skill("s")?.unwrap();
-        assert!(saved.apps.codebuddy && saved.apps.dsh && saved.apps.claude);
-        let mut apps = saved.apps.clone();
-        apps.codebuddy = false;
-        db.update_skill_apps("s", &apps)?;
-        let saved = &db.get_all_installed_skills()?["s"];
-        assert!(!saved.apps.codebuddy && saved.apps.dsh && saved.apps.claude);
-        let mut apps = saved.apps.clone();
-        apps.dsh = false;
-        apps.codebuddy = true;
-        db.update_skill_apps("s", &apps)?;
-        let saved = &db.get_all_installed_skills()?["s"];
-        assert!(saved.apps.codebuddy && !saved.apps.dsh && saved.apps.claude);
-        Ok(())
-    }
-
-    #[test]
     fn dsh_migration_preserves_existing_flags_and_persists_mcp_and_skill_flags(
     ) -> Result<(), AppError> {
         let conn = Connection::open_in_memory()?;
@@ -4869,16 +4799,6 @@ mod tests {
             assert_eq!(flags, (1, 0));
         }
         Database::apply_schema_migrations_on_conn(&conn)?;
-        let db = Database::memory()?;
-        let server = serde_json::from_value(serde_json::json!({"id":"m", "name":"m", "server":{"command":"node"}, "apps":{"dsh":true,"kimi":true}})).unwrap();
-        db.save_mcp_server(&server)?;
-        db.update_mcp_server_app_enabled("m", &crate::app_config::AppType::Dsh, false)?;
-        let saved = db.get_all_mcp_servers()?;
-        assert!(!saved["m"].apps.dsh && saved["m"].apps.kimi);
-        let skill = serde_json::from_value(serde_json::json!({"id":"s", "name":"s", "directory":"s", "apps":{"dsh":true,"claude":true}, "installedAt":0})).unwrap();
-        db.save_skill(&skill)?;
-        assert!(db.get_installed_skill("s")?.unwrap().apps.dsh);
-        assert!(db.get_all_installed_skills()?["s"].apps.claude);
         Ok(())
     }
 
@@ -5146,41 +5066,6 @@ mod tests {
             }
             assert!(Database::has_column(&conn, "mcp_servers", "enabled_omp")?);
         }
-        let server = serde_json::from_value(serde_json::json!({"id":"m", "name":"m", "server":{"command":"echo"}, "apps":{"workbuddy":true,"dsh":true,"omp":true,"kimi":true}})).unwrap();
-        db.save_mcp_server(&server)?;
-        let saved = db.get_all_mcp_servers()?;
-        assert!(saved["m"].apps.workbuddy && saved["m"].apps.dsh && saved["m"].apps.omp);
-        db.update_mcp_server_app_enabled("m", &crate::app_config::AppType::WorkBuddy, false)?;
-        let saved = db.get_all_mcp_servers()?;
-        assert!(!saved["m"].apps.workbuddy);
-        assert!(saved["m"].apps.dsh);
-        assert!(saved["m"].apps.omp);
-        assert!(saved["m"].apps.kimi);
-        db.update_mcp_server_app_enabled("m", &crate::app_config::AppType::Dsh, false)?;
-        db.update_mcp_server_app_enabled("m", &crate::app_config::AppType::Omp, false)?;
-        db.update_mcp_server_app_enabled("m", &crate::app_config::AppType::WorkBuddy, true)?;
-        let saved = db.get_all_mcp_servers()?;
-        assert!(
-            saved["m"].apps.workbuddy
-                && !saved["m"].apps.dsh
-                && !saved["m"].apps.omp
-                && saved["m"].apps.kimi
-        );
-        let skill = serde_json::from_value(serde_json::json!({"id":"s", "name":"s", "description":"", "directory":"s", "apps":{"workbuddy":true,"dsh":true,"claude":true}, "installedAt":0})).unwrap();
-        db.save_skill(&skill)?;
-        let saved = db.get_installed_skill("s")?.unwrap();
-        assert!(saved.apps.workbuddy && saved.apps.dsh && saved.apps.claude);
-        let mut apps = saved.apps.clone();
-        apps.workbuddy = false;
-        db.update_skill_apps("s", &apps)?;
-        let saved = &db.get_all_installed_skills()?["s"];
-        assert!(!saved.apps.workbuddy && saved.apps.dsh && saved.apps.claude);
-        let mut apps = saved.apps.clone();
-        apps.dsh = false;
-        apps.workbuddy = true;
-        db.update_skill_apps("s", &apps)?;
-        let saved = &db.get_all_installed_skills()?["s"];
-        assert!(saved.apps.workbuddy && !saved.apps.dsh && saved.apps.claude);
         Ok(())
     }
 
@@ -5244,12 +5129,12 @@ mod tests {
     #[test]
     fn copilot_clean_database_persists_mcp_and_skill_flags_independently() -> Result<(), AppError> {
         let db = Database::memory()?;
-        let server = serde_json::from_value(serde_json::json!({"id":"m", "name":"m", "server":{"command":"echo"}, "apps":{"copilot":true,"kimi":true}})).unwrap();
+        let server = serde_json::from_value(serde_json::json!({"id":"m", "name":"m", "server":{"command":"echo"}, "apps":{"copilot":true,"claude":true}})).unwrap();
         db.save_mcp_server(&server)?;
         db.update_mcp_server_app_enabled("m", &crate::app_config::AppType::Copilot, false)?;
         let saved = db.get_all_mcp_servers()?;
         assert!(!saved["m"].apps.copilot);
-        assert!(saved["m"].apps.kimi);
+        assert!(saved["m"].apps.claude);
         let skill = serde_json::from_value(serde_json::json!({"id":"s", "name":"s", "description":"", "directory":"s", "apps":{"copilot":true,"claude":true}, "installedAt":0})).unwrap();
         db.save_skill(&skill)?;
         let saved = db.get_installed_skill("s")?.unwrap();
@@ -5259,23 +5144,6 @@ mod tests {
         db.update_skill_apps("s", &apps)?;
         let saved = db.get_all_installed_skills()?;
         assert!(!saved["s"].apps.copilot && saved["s"].apps.claude);
-        Ok(())
-    }
-
-    #[test]
-    fn kimi_clean_database_persists_mcp_and_skill_flags_independently() -> Result<(), AppError> {
-        let db = Database::memory()?;
-        let server = serde_json::from_value(serde_json::json!({"id":"m", "name":"m", "server":{"command":"echo"}, "apps":{"kimi":true,"codex":true}})).unwrap();
-        db.save_mcp_server(&server)?;
-        db.update_mcp_server_app_enabled("m", &crate::app_config::AppType::Kimi, false)?;
-        let saved = db.get_all_mcp_servers()?;
-        assert!(!saved["m"].apps.kimi);
-        assert!(saved["m"].apps.codex);
-        let skill = serde_json::from_value(serde_json::json!({"id":"s", "name":"s", "description":"", "directory":"s", "apps":{"kimi":true,"claude":true}, "installedAt":0})).unwrap();
-        db.save_skill(&skill)?;
-        let saved = db.get_installed_skill("s")?.unwrap();
-        assert!(saved.apps.kimi && saved.apps.claude);
-        assert!(db.get_all_installed_skills()?["s"].apps.kimi);
         Ok(())
     }
 
@@ -5304,12 +5172,12 @@ mod tests {
     #[test]
     fn agy_clean_database_persists_independent_mcp_and_skill_flags() -> Result<(), AppError> {
         let db = Database::memory()?;
-        let mut server: crate::app_config::McpServer = serde_json::from_value(serde_json::json!({"id":"m", "name":"m", "server":{"command":"echo"}, "apps":{"gemini":true,"agy":true}})).unwrap();
+        let mut server: crate::app_config::McpServer = serde_json::from_value(serde_json::json!({"id":"m", "name":"m", "server":{"command":"echo"}, "apps":{"claude":true,"agy":true}})).unwrap();
         db.save_mcp_server(&server)?;
         server.apps.agy = false;
         db.update_mcp_server_app_enabled("m", &crate::app_config::AppType::Agy, false)?;
         assert_eq!(db.get_all_mcp_servers()?["m"].apps, server.apps);
-        let skill: crate::app_config::InstalledSkill = serde_json::from_value(serde_json::json!({"id":"s", "name":"s", "directory":"s", "installedAt":0, "apps":{"agy":true,"gemini":true}})).unwrap();
+        let skill: crate::app_config::InstalledSkill = serde_json::from_value(serde_json::json!({"id":"s", "name":"s", "directory":"s", "installedAt":0, "apps":{"agy":true,"claude":true}})).unwrap();
         db.save_skill(&skill)?;
         assert!(db.get_installed_skill("s")?.unwrap().apps.agy);
         let mut apps = skill.apps;
@@ -5317,7 +5185,7 @@ mod tests {
         db.update_skill_apps("s", &apps)?;
         let read = db.get_all_installed_skills()?;
         assert!(!read["s"].apps.agy);
-        assert!(read["s"].apps.gemini);
+        assert!(read["s"].apps.claude);
         Ok(())
     }
 

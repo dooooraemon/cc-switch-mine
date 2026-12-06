@@ -425,14 +425,7 @@ fn build_wsl_env_argv(extra_env: &[(&str, String)]) -> Result<Vec<String>, Strin
         // 换不了（不是 WSL 路径）就不传，让工具用它自己的默认目录。
         let linux_value = if matches!(
             *key,
-            "OPENCODE_CONFIG_DIR"
-                | "CODEX_HOME"
-                | "CLAUDE_CONFIG_DIR"
-                | "GROK_HOME"
-                | AGY_CONFIG_DIR_ENV
-                | "OPENCLAW_STATE_DIR"
-                | "OPENCLAW_CONFIG_PATH"
-                | "PI_CODING_AGENT_DIR"
+            "CODEX_HOME" | "CLAUDE_CONFIG_DIR" | AGY_CONFIG_DIR_ENV
         ) {
             let Some(value) = wsl_unc_path_to_linux(Path::new(value)) else {
                 continue;
@@ -611,55 +604,34 @@ mod tests {
     #[test]
     fn wsl_env_translates_unc_config_paths_and_skips_host_paths() {
         let extra_env = [
-            (
-                "OPENCODE_CONFIG_DIR",
-                r"\\wsl$\Ubuntu\home\Jane Doe\.config\opencode".to_string(),
-            ),
             ("CODEX_HOME", r"\\wsl$\Ubuntu\home\jane\.codex".to_string()),
             (
                 "CLAUDE_CONFIG_DIR",
                 r"\\wsl.localhost\Ubuntu\home\jane\claude-alt".to_string(),
             ),
-            ("GROK_HOME", r"\\wsl$\Ubuntu\home\jane\.grok".to_string()),
             (
                 AGY_CONFIG_DIR_ENV,
                 r"\\wsl$\Ubuntu\home\Jane Doe\custom 'gemini'".to_string(),
             ),
-            (
-                "OPENCLAW_STATE_DIR",
-                r"\\wsl$\Ubuntu\home\jane\.openclaw".to_string(),
-            ),
-            (
-                "OPENCLAW_CONFIG_PATH",
-                r"\\wsl$\Ubuntu\home\jane\.openclaw\openclaw.json".to_string(),
-            ),
-            ("OPENCODE_DISABLE_PROJECT_CONFIG", "true".to_string()),
+            ("CC_SWITCH_TEST_FLAG", "true".to_string()),
         ];
         assert_eq!(
             build_wsl_env_argv(&extra_env).unwrap(),
             vec![
-                "OPENCODE_CONFIG_DIR=/home/Jane Doe/.config/opencode".to_string(),
                 "CODEX_HOME=/home/jane/.codex".to_string(),
                 "CLAUDE_CONFIG_DIR=/home/jane/claude-alt".to_string(),
-                "GROK_HOME=/home/jane/.grok".to_string(),
                 "CC_SWITCH_AGY_CONFIG_DIR=/home/Jane Doe/custom 'gemini'".to_string(),
-                "OPENCLAW_STATE_DIR=/home/jane/.openclaw".to_string(),
-                "OPENCLAW_CONFIG_PATH=/home/jane/.openclaw/openclaw.json".to_string(),
-                "OPENCODE_DISABLE_PROJECT_CONFIG=true".to_string(),
+                "CC_SWITCH_TEST_FLAG=true".to_string(),
             ]
         );
 
         let host_paths = [
-            (
-                "OPENCODE_CONFIG_DIR",
-                r"C:\Users\Jane Doe\.config\opencode".to_string(),
-            ),
             ("CODEX_HOME", r"C:\Users\jane\.codex".to_string()),
-            ("OPENCODE_DISABLE_PROJECT_CONFIG", "true".to_string()),
+            ("CC_SWITCH_TEST_FLAG", "true".to_string()),
         ];
         assert_eq!(
             build_wsl_env_argv(&host_paths).unwrap(),
-            vec!["OPENCODE_DISABLE_PROJECT_CONFIG=true".to_string()]
+            vec!["CC_SWITCH_TEST_FLAG=true".to_string()]
         );
     }
 
@@ -676,7 +648,7 @@ mod tests {
         .unwrap();
         let path = format!("{};{}", bin.display(), effective_path_string());
         for extension in ["cmd", "bat"] {
-            let entry = bin.join(format!("opencode.{extension}"));
+            let entry = bin.join(format!("codex.{extension}"));
             std::fs::write(
                 &entry,
                 "@echo off\r\necho arg=%~1\r\necho env=%CC_SWITCH_CAPTURE_TEST%\r\necho captured-stderr 1>&2\r\ncmd /D /C cc_switch_capture_helper.cmd\r\nexit /b %errorlevel%\r\n",

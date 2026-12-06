@@ -113,22 +113,8 @@ const APP_SHORT_NAME: Record<AppId, string> = {
   claude: "Claude",
   "claude-desktop": "Desktop",
   codex: "Codex",
-  gemini: "Gemini",
-  grokbuild: "Grok",
-  opencode: "OpenCode",
-  openclaw: "OpenClaw",
-  hermes: "Hermes",
-  pi: "Pi",
-  mcode: "MiniMax",
-  kimi: "Kimi",
-  dsh: "DSH",
-  qoder: "Qoder CLI",
   agy: "Antigravity",
-  omp: "omp",
   copilot: "Copilot",
-  workbuddy: "WorkBuddy",
-  codebuddy: "CodeBuddy",
-  zcode: "ZCode",
 };
 
 export function appShortName(appType: string): string {

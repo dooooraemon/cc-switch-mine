@@ -207,65 +207,25 @@ export interface UsageRangeSelection {
  * dashboard through session importers. `openclaw` / `hermes` appear only as
  * managed apps elsewhere.
  */
-export type AppType =
-  | "claude"
-  | "codex"
-  | "gemini"
-  | "grokbuild"
-  | "opencode"
-  | "pi"
-  | "mcode"
-  | "kimi"
-  | "dsh"
-  | "agy"
-  | "omp"
-  | "copilot"
-  | "workbuddy"
-  | "codebuddy"
-  | "zcode"
-  | "qoder";
+export type AppType = "claude" | "codex" | "agy" | "copilot";
 
 export type AppTypeFilter = "all" | AppType;
 
 export const KNOWN_APP_TYPES: ReadonlyArray<AppType> = [
   "claude",
   "codex",
-  "gemini",
-  "grokbuild",
-  "opencode",
-  "pi",
-  "mcode",
-  "kimi",
-  "dsh",
   "agy",
-  "omp",
   "copilot",
-  "workbuddy",
-  "codebuddy",
-  "zcode",
-  "qoder",
 ];
 
-const NO_CACHE_WRITE_APP_TYPES: ReadonlySet<string> = new Set([
-  "gemini",
-  "grokbuild",
-]);
+const NO_CACHE_WRITE_APP_TYPES: ReadonlySet<string> = new Set();
 
 /** Session import stores 0 cache writes for these apps, so a 0 in the log means "not reported". */
 export function omitsCacheWrites(appType: string): boolean {
   return NO_CACHE_WRITE_APP_TYPES.has(appType);
 }
 
-// Pi and Oh My Pi sessions can mix Anthropic and OpenAI APIs, but the dashboard
-// aggregates only by app type. Treat cache-write coverage as partial.
-const PARTIAL_CACHE_WRITE_APP_TYPES: ReadonlySet<string> = new Set([
-  "pi",
-  "omp",
-  "mcode",
-  "kimi",
-  "workbuddy",
-  "codebuddy",
-]);
+const PARTIAL_CACHE_WRITE_APP_TYPES: ReadonlySet<string> = new Set();
 
 export type CacheWriteAvailability = "ok" | "partial" | "na";
 

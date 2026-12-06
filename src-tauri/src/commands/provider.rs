@@ -5,7 +5,6 @@ use super::run_db_task;
 use crate::app_config::AppType;
 use crate::commands::agy_account::AgyAccountState;
 use crate::commands::copilot::CopilotAuthState;
-use crate::commands::xai_oauth::XaiOAuthState;
 use crate::error::AppError;
 use crate::provider::{ClaudeDesktopMode, Provider, ProviderMeta};
 use crate::provider_kind::ProviderKind;
@@ -269,46 +268,6 @@ pub async fn switch_provider(
 }
 
 fn import_default_config_internal(state: &AppState, app_type: AppType) -> Result<bool, AppError> {
-    if matches!(app_type, AppType::GrokBuild) {
-        // 官方登录态（live 语法合法且无自定义模型表）+ 用户手动导入：
-        // 导入的正确结果是让 Grok Official 成为当前供应商，而非报错。
-        // 只挂在命令层 = 只有手动动作可达；启动自动导入走 service 层、
-        // 官方态照旧报错静默跳过，删掉的官方条目不会被重启复活
-        //（全项目惯例：启动自动导入只产出 default，从不产出官方条目）。
-        if let Ok(settings) = crate::grok_config::read_grok_live_settings() {
-            let config = settings
-                .get("config")
-                .and_then(serde_json::Value::as_str)
-                .unwrap_or_default();
-            if crate::grok_config::is_official_live_config(config) {
-                state.db.ensure_official_seed_by_id(
-                    crate::database::GROKBUILD_OFFICIAL_PROVIDER_ID,
-                    AppType::GrokBuild,
-                )?;
-                state.db.set_current_provider(
-                    &app_type,
-                    crate::database::GROKBUILD_OFFICIAL_PROVIDER_ID,
-                )?;
-                crate::settings::set_current_provider(
-                    &app_type,
-                    Some(crate::database::GROKBUILD_OFFICIAL_PROVIDER_ID),
-                )?;
-                return Ok(true);
-            }
-        }
-
-        // Safety net: 与 claude-desktop 导入同语义 —— 用户主动点导入是"重新
-        // 整理该表"的隐式信号，把官方入口补回来。覆盖导入必然失败的场景
-        //（live 文件缺失 / TOML 语法错误 / 残缺的自定义配置），避免
-        // "报错 + 空列表"死胡同。失败只 warn，不影响导入主流程。
-        if let Err(e) = state.db.ensure_official_seed_by_id(
-            crate::database::GROKBUILD_OFFICIAL_PROVIDER_ID,
-            AppType::GrokBuild,
-        ) {
-            log::warn!("Failed to ensure grokbuild-official seed during import: {e}");
-        }
-    }
-
     let imported = ProviderService::import_default_config(state, app_type.clone())?;
 
     if imported {
@@ -426,19 +385,6 @@ pub async fn ensure_claude_desktop_official_provider(
         state.db.ensure_official_seed_by_id(
             crate::database::CLAUDE_DESKTOP_OFFICIAL_PROVIDER_ID,
             AppType::ClaudeDesktop,
-        )
-    })
-    .await
-}
-
-#[tauri::command]
-pub async fn ensure_grokbuild_official_provider(
-    state: State<'_, AppState>,
-) -> Result<bool, String> {
-    run_db_task(&state, |state| {
-        state.db.ensure_official_seed_by_id(
-            crate::database::GROKBUILD_OFFICIAL_PROVIDER_ID,
-            AppType::GrokBuild,
         )
     })
     .await
@@ -583,7 +529,6 @@ pub async fn queryProviderUsage(
     app_handle: tauri::AppHandle,
     state: State<'_, AppState>,
     copilot_state: State<'_, CopilotAuthState>,
-    xai_state: State<'_, XaiOAuthState>,
     #[allow(non_snake_case)] providerId: String, // 使用 camelCase 匹配前端
     app: String,
 ) -> Result<crate::provider::UsageResult, String> {
@@ -599,7 +544,6 @@ pub async fn queryProviderUsage(
     let inner = query_provider_usage_inner(
         &state,
         &copilot_state,
-        &xai_state,
         app_type.clone(),
         &providerId,
     )
@@ -669,7 +613,6 @@ fn resolve_coding_plan_credentials(
 async fn query_provider_usage_inner(
     state: &AppState,
     copilot_state: &CopilotAuthState,
-    xai_state: &XaiOAuthState,
     app_type: AppType,
     provider_id: &str,
 ) -> Result<crate::provider::UsageResult, String> {
@@ -854,36 +797,9 @@ async fn query_provider_usage_inner(
             });
         }
 
-        // xAI OAuth 托管供应商的额度属绑定的 SuperGrok 账号，而非所在 app 的
-        // CLI 凭据（对 codex/claude 而言 CLI 凭据是 ChatGPT/Claude 订阅，跨了
-        // 订阅体系，查出来的数字张冠李戴）。
-        // 绑了授权中心账号的 Grok 官方卡同理：额度就是这个号的。
-        let xai_account = match provider {
-            Some(p) if p.is_xai_oauth() => Some(
-                p.meta
-                    .as_ref()
-                    .and_then(|m| m.managed_account_id_for("xai_oauth")),
-            ),
-            Some(p) if matches!(app_type, AppType::GrokBuild) => {
-                crate::services::provider::grok_direct::bound_account(p).map(Some)
-            }
-            _ => None,
-        };
-        let quota = if let Some(account_id) = xai_account {
-            crate::commands::xai_oauth::query_xai_oauth_quota_for(xai_state, account_id, false)
-                .await?
-        } else if matches!(app_type, AppType::GrokBuild) {
-            crate::commands::xai_oauth::query_grokbuild_quota_with_managed_fallback(
-                Some(xai_state),
-                false,
-            )
+        let quota = crate::services::subscription::get_subscription_quota(app_type.as_str())
             .await
-            .map_err(|e| format!("Failed to query subscription quota: {e}"))?
-        } else {
-            crate::services::subscription::get_subscription_quota(app_type.as_str())
-                .await
-                .map_err(|e| format!("Failed to query subscription quota: {e}"))?
-        };
+            .map_err(|e| format!("Failed to query subscription quota: {e}"))?;
 
         if !quota.success {
             return Ok(crate::provider::UsageResult {
@@ -1123,36 +1039,6 @@ pub async fn sync_universal_provider(
 
     Ok(result)
 }
-
-#[tauri::command]
-pub async fn import_opencode_providers_from_live(
-    state: State<'_, AppState>,
-) -> Result<usize, String> {
-    run_db_task(&state, |state| {
-        crate::services::provider::import_opencode_providers_from_live(state)
-    })
-    .await
-}
-
-#[tauri::command]
-pub fn get_opencode_live_provider_ids() -> Result<Vec<String>, AppError> {
-    crate::opencode_config::get_providers().map(|providers| providers.keys().cloned().collect())
-}
-
-/// OpenCode 顶层 `model`（`<provider>/<model>`）
-#[tauri::command]
-pub fn get_opencode_default_model() -> Result<Option<String>, AppError> {
-    crate::opencode_config::get_default_model()
-}
-
-#[tauri::command]
-pub fn set_opencode_default_model(model: String) -> Result<(), AppError> {
-    crate::opencode_config::set_default_model(&model)
-}
-
-// ============================================================================
-// OpenClaw 专属命令 → 已迁移至 commands/openclaw.rs
-// ============================================================================
 
 #[cfg(test)]
 mod import_claude_desktop_tests {

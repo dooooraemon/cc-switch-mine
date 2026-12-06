@@ -261,9 +261,7 @@ mod switching {
 
     #[test]
     #[serial]
-    fn cloud_snapshot_waits_for_a_failed_binding_save_to_roll_back() {
-        use crate::services::sync_protocol::sync_mutex;
-
+    fn failed_binding_save_rolls_back_db_state() {
         // Own test home, as in the test above.
         let _home = TestHome::new();
 
@@ -271,7 +269,6 @@ mod switching {
 
         impl AgyLoginStore for CancelUnlock {
             fn read(&self) -> Result<Option<String>, AppError> {
-                assert!(sync_mutex().try_lock().is_err());
                 Err(AppError::Message("keychain unlock cancelled".into()))
             }
 
@@ -298,7 +295,7 @@ mod switching {
         let snapshot = || {
             state
                 .db
-                .export_sql_string_for_sync()
+                .export_sql_string()
                 .unwrap()
                 .lines()
                 .filter(|line| !line.starts_with("-- 生成时间:"))
@@ -310,7 +307,6 @@ mod switching {
         let error = save_from_editor(&state, &manager, official_card("bob"), None).unwrap_err();
         assert_eq!(error.to_string(), "keychain unlock cancelled");
 
-        let _sync_guard = sync_mutex().blocking_lock();
         assert_eq!(snapshot(), before);
     }
 

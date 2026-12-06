@@ -17,54 +17,25 @@ import { createPortal } from "react-dom";
 import { AnimatePresence, motion } from "framer-motion";
 import { Search, X } from "lucide-react";
 import { useTranslation } from "react-i18next";
-import { useQuery, useMutation, useQueryClient } from "@tanstack/react-query";
+import { useMutation, useQueryClient } from "@tanstack/react-query";
 import { toast } from "@/lib/toast";
-import type { OpenClawProviderConfig, Provider } from "@/types";
-import { getOpencodeDeclaredModels } from "@/components/providers/forms/helpers/opencodeFormUtils";
+import type { Provider } from "@/types";
 import type { AppId } from "@/lib/api";
 import { providersApi } from "@/lib/api/providers";
 import { CLAUDE_DESKTOP_STATUS_QUERY_KEY } from "@/lib/query/queries";
-import {
-  extractErrorMessage,
-  translatePiProviderMutationError,
-} from "@/utils/errorUtils";
+import { extractErrorMessage } from "@/utils/errorUtils";
 import { useDragSort } from "@/hooks/useDragSort";
-import {
-  useOpenClawLiveProviderIds,
-  useOpenClawDefaultModel,
-} from "@/hooks/useOpenClaw";
-import {
-  useHermesLiveProviderIds,
-  useHermesModelConfig,
-} from "@/hooks/useHermes";
-import { useZcodeLiveProviderIds } from "@/hooks/useZcode";
 import { useStreamCheck } from "@/hooks/useStreamCheck";
 import { ProviderCard } from "@/components/providers/ProviderCard";
 import { ProviderEmptyState } from "@/components/providers/ProviderEmptyState";
 import { UnreadableEntriesNotice } from "@/components/common/UnreadableEntriesNotice";
-import {
-  useCurrentOmoProviderId,
-  useCurrentOmoSlimProviderId,
-} from "@/lib/query/omo";
 import { Input } from "@/components/ui/input";
 import { Button } from "@/components/ui/button";
 import { HelpTip } from "@/components/ui/help-tip";
-import { Notice } from "@/components/ui/notice";
 import { cn } from "@/lib/utils";
 import { isTextEditableTarget } from "@/utils/domUtils";
 import { extractProviderBaseUrl } from "@/utils/codexConfigUtils";
-import { usePiCurrentState } from "@/lib/query/pi";
-import { useQoderOfficialCards } from "@/lib/query/qoder";
-import { useCodebuddyOfficialCards } from "@/lib/query/codebuddy";
 import { isOfficialAccount } from "@/utils/providerCapabilities";
-import { isHermesReadOnlyProvider } from "@/config/hermesProviderMeta";
-import { isWorkBuddyOfficial } from "@/components/providers/workbuddyOfficial";
-import { useWorkBuddyOfficial } from "@/components/providers/useWorkBuddyOfficial";
-import {
-  DshAccountCard,
-  accountName as dshAccountName,
-  useDshAccountStatus,
-} from "@/components/providers/DshAccount";
 import {
   buildAdditiveSections,
   buildSwitchSections,
@@ -72,9 +43,8 @@ import {
   type ProviderSection,
   type SwitchModeInput,
 } from "@/components/providers/presentation";
-import { appHas } from "@/config/appSpecs";
 
-/** 切换式应用（Claude Code / Codex / Gemini CLI / Grok Build）的模式状态和动作，由供应商页传入。 */
+/** 切换式应用（Claude Code / Codex / Antigravity）的模式状态和动作，由供应商页传入。 */
 export type SwitchModeProps = Omit<SwitchModeInput, "app" | "t" | "providers">;
 
 const verticalDragModifiers: Modifier[] = [
@@ -85,20 +55,16 @@ interface ProviderListProps {
   providers: Record<string, Provider>;
   currentProviderId: string;
   appId: AppId;
-  /** 直连切换 / 共存式的添加 / Pi 的启用 / Claude Desktop 的切换 */
+  /** 直连切换 / 共存式的添加 / Claude Desktop 的切换 */
   onSwitch: (provider: Provider) => void;
   onEdit: (provider: Provider) => void;
   onDelete: (provider: Provider) => void;
   onRemoveFromConfig?: (provider: Provider) => void;
-  onDisableOmo?: () => void;
-  onDisableOmoSlim?: () => void;
   onDuplicate: (provider: Provider) => void;
   onConfigureUsage?: (provider: Provider) => void;
   onOpenWebsite: (url: string) => void;
   onOpenTerminal?: (provider: Provider) => void;
   onCreate?: () => void;
-  /** OpenClaw 的默认模型、Hermes 的当前供应商 */
-  onSetAsDefault?: (provider: Provider, modelId?: string) => void;
   /** 切换式应用必传：按模式 tab 算卡片 */
   switchMode?: SwitchModeProps;
   isLoading?: boolean;
@@ -120,14 +86,11 @@ export function ProviderList({
   onEdit,
   onDelete,
   onRemoveFromConfig,
-  onDisableOmo,
-  onDisableOmoSlim,
   onDuplicate,
   onConfigureUsage,
   onOpenWebsite,
   onOpenTerminal,
   onCreate,
-  onSetAsDefault,
   switchMode,
   isLoading = false,
   searchOpen,
@@ -141,123 +104,14 @@ export function ProviderList({
     appId,
   );
 
-  const {
-    data: opencodeLiveIds,
-    isPending: isOpencodeLiveIdsPending,
-    error: opencodeLiveIdsError,
-  } = useQuery({
-    queryKey: ["opencodeLiveProviderIds"],
-    queryFn: () => providersApi.getOpenCodeLiveProviderIds(),
-    enabled: appId === "opencode",
-  });
-  const { data: opencodeDefaultModel } = useQuery({
-    queryKey: ["opencodeDefaultModel"],
-    queryFn: () => providersApi.getOpenCodeDefaultModel(),
-    enabled: appId === "opencode",
-  });
-  const {
-    data: openclawLiveIds,
-    isPending: isOpenclawLiveIdsPending,
-    error: openclawLiveIdsError,
-  } = useOpenClawLiveProviderIds(appId === "openclaw");
-  const {
-    data: hermesLiveIds,
-    isPending: isHermesLiveIdsPending,
-    error: hermesLiveIdsError,
-  } = useHermesLiveProviderIds(appId === "hermes");
-  const {
-    data: zcodeLiveIds,
-    isPending: isZcodeLiveIdsPending,
-    error: zcodeLiveIdsError,
-  } = useZcodeLiveProviderIds(appId === "zcode");
-  const { data: hermesModelConfig } = useHermesModelConfig(appId === "hermes");
-  const { data: openclawDefaultModel } = useOpenClawDefaultModel(
-    appId === "openclaw",
-  );
-  const isOpenCode = appId === "opencode";
-  const { data: currentOmoId } = useCurrentOmoProviderId(isOpenCode);
-  const { data: currentOmoSlimId } = useCurrentOmoSlimProviderId(isOpenCode);
-  const {
-    data: piCurrentState,
-    isSuccess: isPiCurrentStateSuccess,
-    isPending: isPiCurrentStatePending,
-    isError: isPiCurrentStateError,
-    error: piCurrentStateError,
-  } = usePiCurrentState(
-    appHas(appId, "piFamily"),
-    appId === "omp" ? "omp" : "pi",
-  );
-  const isPiStateReady = !appHas(appId, "piFamily") || isPiCurrentStateSuccess;
-  // WorkBuddy 官方登录卡：有这种卡时才去读账号和运行状态
-  const hasWorkBuddyOfficial =
-    appId === "workbuddy" &&
-    Object.values(providers).some((provider) => isWorkBuddyOfficial(provider));
-  const { state: workbuddyOfficial, switchTo: switchWorkBuddyAccount } =
-    useWorkBuddyOfficial(hasWorkBuddyOfficial);
-  // CodeBuddy 官方登录卡：绑定的账号是不是 CodeBuddy 现在登着的号（决定「已添加 / 可添加」）、卡片上的「添加」
-  const hasCodebuddyOfficial =
-    appId === "codebuddy" &&
-    Object.values(providers).some(
-      (provider) => provider.category === "official",
-    );
-  const { state: codebuddyAccounts, switchAccount: switchCodebuddyAccount } =
-    useCodebuddyOfficialCards(hasCodebuddyOfficial);
-  // Qoder 官方账号卡：绑定的号是不是 Qoder 现在登着的号（决定「已添加 / 可添加」）、卡片上的「添加」
-  const hasQoderOfficial =
-    appId === "qoder" &&
-    Object.values(providers).some(
-      (provider) => provider.category === "official",
-    );
-  const { state: qoderAccounts, switchAccount: switchQoderAccount } =
-    useQoderOfficialCards(hasQoderOfficial);
-  // 累加式应用要等 live 里有哪些供应商读回来（成功或失败）才知道卡片该进哪个分区；
-  // 在那之前按加载中画骨架，不然卡片先全落进「可添加」，读回来再整体搬到「已添加」。
-  // 一张卡都没有时不用等，直接出空状态
-  const isLiveMembershipPending =
-    (appId === "opencode" && isOpencodeLiveIdsPending) ||
-    (appId === "openclaw" && isOpenclawLiveIdsPending) ||
-    (appId === "hermes" && isHermesLiveIdsPending) ||
-    (appId === "zcode" && isZcodeLiveIdsPending) ||
-    (appHas(appId, "piFamily") && isPiCurrentStatePending);
-
   const isInConfig = useCallback(
     (provider: Provider): boolean => {
-      switch (appId) {
-        case "kimi":
-        case "qoder":
-        case "dsh":
-        case "mcode":
-        case "codebuddy":
-        case "copilot":
-        case "workbuddy":
-          return provider.meta?.liveConfigManaged === true;
-        case "opencode":
-          return opencodeLiveIds?.includes(provider.id) ?? false;
-        case "openclaw":
-          return openclawLiveIds?.includes(provider.id) ?? false;
-        case "hermes":
-          return hermesLiveIds?.includes(provider.id) ?? false;
-        case "zcode":
-          return zcodeLiveIds?.includes(provider.id) ?? false;
-        case "pi":
-        case "omp":
-          return isPiStateReady
-            ? (piCurrentState?.enabledProviderIds.includes(provider.id) ??
-                false)
-            : false;
-        default:
-          return true;
+      if (appId === "copilot") {
+        return provider.meta?.liveConfigManaged === true;
       }
+      return true;
     },
-    [
-      appId,
-      opencodeLiveIds,
-      openclawLiveIds,
-      hermesLiveIds,
-      zcodeLiveIds,
-      isPiStateReady,
-      piCurrentState,
-    ],
+    [appId],
   );
 
   const handleTest = useCallback(
@@ -270,18 +124,6 @@ export function ProviderList({
   const queryClient = useQueryClient();
   const importMutation = useMutation({
     mutationFn: async (): Promise<boolean> => {
-      if (appId === "opencode") {
-        return (await providersApi.importOpenCodeFromLive()) > 0;
-      }
-      if (appId === "openclaw") {
-        return (await providersApi.importOpenClawFromLive()) > 0;
-      }
-      if (appId === "hermes") {
-        return (await providersApi.importHermesFromLive()) > 0;
-      }
-      if (appId === "zcode") {
-        return (await providersApi.importZCodeFromLive()) > 0;
-      }
       if (appId === "claude-desktop") {
         return (await providersApi.importClaudeDesktopFromClaude()) > 0;
       }
@@ -378,19 +220,6 @@ export function ProviderList({
 
   const searchKeyword = isSearchOpen ? searchTerm.trim().toLowerCase() : "";
 
-  // DSH 登录了 DeepSeek 账号时，「已添加」最前面画一张官方账号卡（不是供应商行，见 DshAccountCard）
-  const { data: dshAccount } = useDshAccountStatus(appId === "dsh");
-  const dshAccountCard =
-    appId === "dsh" && dshAccount?.signedIn ? dshAccount : null;
-  const showDshAccountCard = Boolean(
-    dshAccountCard &&
-      (!searchKeyword ||
-        ["deepseek", dshAccountName(dshAccountCard, "")]
-          .join("\n")
-          .toLowerCase()
-          .includes(searchKeyword)),
-  );
-
   // 关掉面板就不再过滤：搜索词留着，下次打开还在，但列表不会悄悄少几家
   const filteredProviders = useMemo(() => {
     const keyword = searchKeyword;
@@ -444,73 +273,18 @@ export function ProviderList({
         },
       });
     }
-    const defaultPrimary =
-      (appId === "openclaw"
-        ? openclawDefaultModel?.primary
-        : appId === "opencode"
-          ? opencodeDefaultModel
-          : null) ?? "";
-    const slash = defaultPrimary.indexOf("/");
     return buildAdditiveSections({
       app: appId,
       t,
       providers: filteredProviders,
       isInConfig,
-      currentOmoId,
-      currentOmoSlimId,
-      defaultModel:
-        slash > 0
-          ? {
-              providerId: defaultPrimary.slice(0, slash),
-              model: defaultPrimary.slice(slash + 1),
-            }
-          : null,
-      defaultModelOptions: (provider) => {
-        if (appId === "opencode") {
-          return getOpencodeDeclaredModels(
-            provider.id,
-            provider.settingsConfig,
-          );
-        }
-        const config = provider.settingsConfig as OpenClawProviderConfig;
-        if (!Array.isArray(config?.models)) return [];
-        return config.models
-          .filter((model) => typeof model.id === "string" && model.id.trim())
-          .map((model) => ({ id: model.id, name: model.name }));
-      },
-      hermesCurrentId: hermesModelConfig?.provider ?? null,
-      // Hermes 删掉的 dict 条目不再归它管（导入不会清理，只读就删不掉）；
-      // 读不到 Hermes 配置时无从判断，仍按托管处理
-      isHermesManaged: (provider) =>
-        isHermesReadOnlyProvider(provider.settingsConfig) &&
-        (!hermesLiveIds ||
-          !!hermesLiveIdsError ||
-          hermesLiveIds.includes(provider.id)),
-      piStateUnavailable: appHas(appId, "piFamily") && !isPiStateReady,
-      kimiCurrentId: currentProviderId,
-      workbuddyOfficial,
-      codebuddyAccounts,
       copilotDefaultId: appId === "copilot" ? currentProviderId : null,
-      qoderCurrentId: appId === "qoder" ? currentProviderId : null,
-      qoderAccounts,
-      extraAdded: showDshAccountCard ? 1 : 0,
       actions: {
         add: onSwitch,
         remove: (provider) =>
           onRemoveFromConfig
             ? onRemoveFromConfig(provider)
             : onDelete(provider),
-        disableOmo: (provider) =>
-          provider.category === "omo-slim"
-            ? onDisableOmoSlim?.()
-            : onDisableOmo?.(),
-        setDefault: (provider, modelId) => onSetAsDefault?.(provider, modelId),
-        switchAccount: (provider) =>
-          appId === "codebuddy"
-            ? switchCodebuddyAccount(provider)
-            : appId === "qoder"
-              ? switchQoderAccount(provider)
-              : void switchWorkBuddyAccount(provider),
         openTerminal: (provider) => onOpenTerminal?.(provider),
       },
     });
@@ -522,78 +296,11 @@ export function ProviderList({
     filteredProviders,
     onSwitch,
     onOpenTerminal,
-    openclawDefaultModel?.primary,
-    opencodeDefaultModel,
     isInConfig,
-    currentOmoId,
-    currentOmoSlimId,
-    hermesLiveIds,
-    hermesLiveIdsError,
-    hermesModelConfig?.provider,
-    isPiStateReady,
     currentProviderId,
-    codebuddyAccounts,
-    switchCodebuddyAccount,
-    qoderAccounts,
-    switchQoderAccount,
-    showDshAccountCard,
     onRemoveFromConfig,
     onDelete,
-    onDisableOmo,
-    onDisableOmoSlim,
-    onSetAsDefault,
-    workbuddyOfficial,
-    switchWorkBuddyAccount,
   ]);
-
-  const piStateRawError =
-    appHas(appId, "piFamily") && isPiCurrentStateError
-      ? extractErrorMessage(piCurrentStateError)
-      : "";
-  const piStateError =
-    translatePiProviderMutationError(piStateRawError, t) || piStateRawError;
-  const piStateErrorNotice =
-    appHas(appId, "piFamily") && isPiCurrentStateError ? (
-      <Notice
-        tone="warning"
-        title={t(`${appId}.current.readFailed`, {
-          defaultValue: "无法读取 Pi 当前配置",
-        })}
-      >
-        {t(`${appId}.current.stateUnavailableHint`)}
-        {piStateError ? ` ${piStateError}` : ""}
-      </Notice>
-    ) : null;
-
-  // 累加式应用读不了 live 配置（如 YAML 写坏了）时，列表和空状态看起来跟没配置过一样，
-  // 添加 / 移除又会报错，所以在顶部说清楚
-  const liveIdsError =
-    appId === "opencode"
-      ? opencodeLiveIdsError
-      : appId === "openclaw"
-        ? openclawLiveIdsError
-        : appId === "hermes"
-          ? hermesLiveIdsError
-          : appId === "zcode"
-            ? zcodeLiveIdsError
-            : null;
-  const liveIdsErrorMessage = liveIdsError
-    ? extractErrorMessage(liveIdsError)
-    : "";
-  const liveConfigErrorNotice = liveIdsError ? (
-    <Notice
-      tone="warning"
-      title={t("provider.liveConfigReadFailed", {
-        app: t(`apps.${appId}`),
-        defaultValue: "无法读取 {{app}} 配置文件",
-      })}
-    >
-      {t("provider.liveConfigReadFailedHint", {
-        defaultValue: "修好配置文件之前，添加、移除供应商都会失败。",
-      })}
-      {liveIdsErrorMessage ? ` ${liveIdsErrorMessage}` : ""}
-    </Notice>
-  ) : null;
 
   // 库里读不出来的供应商不在 providers 里（不能编辑、切换），单独列出、只能删除
   const unreadableNotice = (
@@ -605,7 +312,7 @@ export function ProviderList({
     />
   );
 
-  if (isLoading || (isLiveMembershipPending && sortedProviders.length > 0)) {
+  if (isLoading) {
     return (
       <div className="space-y-2">
         {[0, 1, 2].map((index) => (
@@ -618,40 +325,22 @@ export function ProviderList({
     );
   }
 
-  if (sortedProviders.length === 0 && !dshAccountCard) {
+  if (sortedProviders.length === 0) {
     return (
       <div className="space-y-4">
-        {piStateErrorNotice}
-        {liveConfigErrorNotice}
         {unreadableNotice}
         <ProviderEmptyState
           appId={appId}
-          onCreate={appHas(appId, "piFamily") ? undefined : onCreate}
-          onImport={
-            appHas(appId, "piFamily") ||
-            appId === "mcode" ||
-            appId === "kimi" ||
-            appId === "qoder" ||
-            appId === "dsh" ||
-            appId === "workbuddy" ||
-            appId === "codebuddy"
-              ? undefined
-              : () => importMutation.mutate()
-          }
+          onCreate={onCreate}
+          onImport={() => importMutation.mutate()}
         />
       </div>
     );
   }
 
-  // 「当前」只用来决定官方订阅 / OAuth 额度自动刷新：Pi 没有当前项，OMO / Hermes 各看自己的当前项；
   // Copilot CLI 没有「启用」，只有官方卡有额度，额度一律照常显示
   const isCurrentFor = (provider: Provider) => {
-    if (appHas(appId, "piFamily")) return false;
     if (appId === "copilot") return true;
-    if (provider.category === "omo") return provider.id === currentOmoId;
-    if (provider.category === "omo-slim")
-      return provider.id === currentOmoSlimId;
-    if (appId === "hermes") return provider.id === hermesModelConfig?.provider;
     return provider.id === currentProviderId;
   };
 
@@ -756,15 +445,13 @@ export function ProviderList({
   const liftLeadTitle =
     !hostedSearch &&
     Boolean(leadSection?.title) &&
-    (filteredProviders.length > 0 || showDshAccountCard);
+    filteredProviders.length > 0;
   const showListHeader =
     !hostedSearch && (Boolean(leadSection?.title) || isSearchOpen);
 
   // 卡片列表铺满主区域，和页头同宽
   return (
     <div className="space-y-4">
-      {piStateErrorNotice}
-      {liveConfigErrorNotice}
       {unreadableNotice}
       {searchSlot && createPortal(searchField, searchSlot)}
       {showListHeader && (
@@ -781,7 +468,7 @@ export function ProviderList({
         </div>
       )}
 
-      {filteredProviders.length === 0 && !showDshAccountCard ? (
+      {filteredProviders.length === 0 ? (
         <div className="rounded-panel border border-dashed border-border px-6 py-8 text-center text-body text-fg-2">
           {t("provider.noSearchResults", {
             defaultValue: "No providers match your search.",
@@ -799,12 +486,7 @@ export function ProviderList({
               {section.title && !(index === 0 && liftLeadTitle) && (
                 <div className="pt-1">{renderSectionTitle(section)}</div>
               )}
-              {section.key === "added" &&
-                showDshAccountCard &&
-                dshAccountCard && <DshAccountCard status={dshAccountCard} />}
-              {section.items.length === 0 &&
-              section.emptyText &&
-              !(section.key === "added" && showDshAccountCard) ? (
+              {section.items.length === 0 && section.emptyText ? (
                 <div className="rounded-panel border border-dashed border-border px-4 py-3 text-caption text-fg-3">
                   {section.emptyText}
                 </div>

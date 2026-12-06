@@ -200,7 +200,7 @@ export function UsageTab({
   refreshKey: number;
   visible: boolean;
 }) {
-  const { t, i18n } = useTranslation();
+  const { t } = useTranslation();
   const { money, moneyTick, rate } = useMoneyFormat();
   // 柱形图 / 曲线面积图跟主窗口用量「设置」里选的一样
   const { data: settings } = useSettingsQuery();
@@ -212,9 +212,7 @@ export function UsageTab({
   const [metric, setMetric] = useState<Metric>(() =>
     remembered(METRIC_KEY, METRICS, "tokens"),
   );
-  const locale = getLocaleFromLanguage(
-    i18n.resolvedLanguage || i18n.language || "en",
-  );
+  const locale = getLocaleFromLanguage("zh");
 
   const { data, isLoading } = useQuery({
     queryKey: ["tray-panel-usage", range, refreshKey],

@@ -286,30 +286,12 @@ pub(super) async fn fetch_npm_dist_tags(
 enum PrefetchedLatest {
     /// npm dist-tags：选哪个 tag 要看本地版本，等本地探测结束后由 `resolve_latest` 定。
     Npm(Option<serde_json::Map<String, serde_json::Value>>),
-    /// OpenCode 1.x（`opencode-ai`）与 2.x（`@opencode/cli`）两条线的 dist-tags，并发拉回，
-    /// 等本地版本出来再按主版本挑（见 `misc::OPENCODE_V2_NPM`）。
-    OpenCode {
-        v1: Option<serde_json::Map<String, serde_json::Value>>,
-        v2: Option<serde_json::Map<String, serde_json::Value>>,
-    },
-    /// Hermes 的 GitHub Release；取不到时再按本地版本走 PyPI 兜底。
-    Hermes(Option<String>),
     Resolved(Option<String>),
 }
 
 async fn prefetch_latest(client: &reqwest::Client, tool: &str) -> PrefetchedLatest {
     match (tool, tool_spec(tool).npm_package) {
-        ("hermes", _) => PrefetchedLatest::Hermes(
-            fetch_github_latest_version(client, "NousResearch/hermes-agent").await,
-        ),
         ("agy", _) => PrefetchedLatest::Resolved(fetch_agy_latest_version(client).await),
-        ("opencode", Some(package)) => {
-            let (v1, v2) = tokio::join!(
-                fetch_npm_dist_tags(client, package),
-                fetch_npm_dist_tags(client, OPENCODE_V2_NPM.name),
-            );
-            PrefetchedLatest::OpenCode { v1, v2 }
-        }
         (_, Some(package)) => PrefetchedLatest::Npm(fetch_npm_dist_tags(client, package).await),
         (_, None) => PrefetchedLatest::Resolved(None),
     }
@@ -318,17 +300,10 @@ async fn prefetch_latest(client: &reqwest::Client, tool: &str) -> PrefetchedLate
 /// 结合本地版本得出要展示的"最新版本"。
 ///
 /// npm 工具取 `latest`,本地版本领先时按工具的预发布通道(见 `ToolSpec::npm_prerelease_tags`)
-/// 补选 —— 复用同一次 registry 响应,无额外请求;OpenCode 按本地主版本在 1.x / 2.x 两个包里挑,
-/// 1.x 取不到时退到 GitHub。
-/// Hermes 以 GitHub Releases 为主、PyPI 兜底:
-/// cc-switch 安装/升级 Hermes 走的是官方 install.sh（`git clone` main 分支）与
-/// `hermes update`（`git pull`），整条链路与 PyPI 无关；而 PyPI 的 `hermes-agent`
-/// 自 0.19.0（2026-07-20）起停更，上游只在 GitHub Releases 发版
-/// （#6475 / #6618 / #7033：「最新版本」长期停在 0.19.0、比当前还旧、升级按钮不出现）。
-/// 仅当 GitHub 不可达或被限流时才退到 PyPI，且该值已被本地超过时不展示，宁可显示未知。
+/// 补选 —— 复用同一次 registry 响应,无额外请求;
 /// Claude Code 另按用户选的更新通道挑（见 `pick_claude_latest_version`）。
 async fn resolve_latest(
-    client: &reqwest::Client,
+    _client: &reqwest::Client,
     tool: &str,
     prefetched: PrefetchedLatest,
     local_version: Option<&str>,
@@ -340,20 +315,6 @@ async fn resolve_latest(
         PrefetchedLatest::Npm(dist_tags) => dist_tags.and_then(|tags| {
             pick_latest_version(&tags, tool_spec(tool).npm_prerelease_tags, local_version)
         }),
-        PrefetchedLatest::OpenCode { v1, v2 } => {
-            let picked = pick_opencode_latest(v1.as_ref(), v2.as_ref(), local_version);
-            // GitHub 的 releases/latest 标在 1.x 上，只能给 1.x 兜底。
-            if picked.is_none() && !local_version.is_some_and(is_opencode_v2_version) {
-                fetch_github_latest_version(client, "anomalyco/opencode").await
-            } else {
-                picked
-            }
-        }
-        PrefetchedLatest::Hermes(Some(version)) => Some(version),
-        PrefetchedLatest::Hermes(None) => drop_latest_behind_local(
-            fetch_pypi_latest_version(client, "hermes-agent").await,
-            local_version,
-        ),
         PrefetchedLatest::Resolved(version) => version,
     }
 }
@@ -415,28 +376,6 @@ fn pick_claude_latest_version(
     )
 }
 
-/// OpenCode 的「最新版本」跟着本地那条线走：装的是 2.x 看 `@opencode/cli`，否则（含没装、
-/// 版本认不出）看 1.x 的 `opencode-ai`。2.x 用户若拿 1.x 的 latest 比，永远「已是最新」。
-fn pick_opencode_latest(
-    v1: Option<&serde_json::Map<String, serde_json::Value>>,
-    v2: Option<&serde_json::Map<String, serde_json::Value>>,
-    local_version: Option<&str>,
-) -> Option<String> {
-    if local_version.is_some_and(is_opencode_v2_version) {
-        return v2.and_then(|tags| pick_latest_version(tags, &[], local_version));
-    }
-    v1.and_then(|tags| {
-        pick_latest_version(
-            tags,
-            tool_spec("opencode").npm_prerelease_tags,
-            local_version,
-        )
-    })
-}
-
-/// 版本探测请求的请求级超时。全局客户端是给代理转发用的（总超时 600s / 连接 30s），
-/// 探测 latest 若沿用它，api.github.com / pypi.org 被阻断或握手后挂起时，Hermes 卡片
-/// 与「刷新 / 全部升级」按钮会一直等；探测拿不到就退到下一来源或显示未知即可。
 pub(super) const LATEST_PROBE_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(15);
 
 /// Helper function to fetch latest version from GitHub releases
@@ -470,74 +409,11 @@ async fn fetch_agy_latest_version(client: &reqwest::Client) -> Option<String> {
         .and_then(release_display_version)
 }
 
-async fn fetch_github_latest_version(client: &reqwest::Client, repo: &str) -> Option<String> {
-    let url = format!("https://api.github.com/repos/{repo}/releases/latest");
-    let resp = client
-        .get(&url)
-        .header("User-Agent", "cc-switch")
-        .header("Accept", "application/vnd.github+json")
-        .timeout(LATEST_PROBE_TIMEOUT)
-        .send()
-        .await
-        .ok()?;
-    let json = resp.json::<serde_json::Value>().await.ok()?;
-    github_release_version_from_json(&json)
-}
-
-/// 从 GitHub latest release 的 JSON 中提取展示用版本号。
-///
-/// 优先取 release `name` 里能解析为语义版本的数字，其次才是 `tag_name`（去 `v` 前缀）：
-/// Hermes 的 tag 是日历式（`v2026.8.31`），CLI 自报的语义版本 `0.21.0` 只出现在
-/// name（"Hermes Agent v0.21.0 (v2026.8.31)"）里。两条路都经 `release_display_version`
-/// 过滤——日历式数字若被当成版本号，前端三段解析会成功（2026 > 0）并永久判定
-/// "有可用更新"，点升级后版本不变又触发"版本未变"误报；拿不到语义版本宁可返回
-/// None，让调用方退到别的来源。限流（403 JSON 只有 message）同样落到 None。
-fn github_release_version_from_json(json: &serde_json::Value) -> Option<String> {
-    let from_name = json
-        .get("name")
-        .and_then(|v| v.as_str())
-        .and_then(|name| release_display_version(&extract_version(name)));
-    from_name.or_else(|| {
-        json.get("tag_name")
-            .and_then(|v| v.as_str())
-            .and_then(|tag| release_display_version(tag.strip_prefix('v').unwrap_or(tag)))
-    })
-}
-
 /// 只接受能按语义版本解析、且首段不像年份（< 1000）的字符串作展示版本。
 fn release_display_version(candidate: &str) -> Option<String> {
     match parse_semver(candidate) {
         Some(([major, ..], _)) if major < 1000 => Some(candidate.to_string()),
         _ => None,
-    }
-}
-
-/// 兜底来源给出的 latest 若已被本地版本严格超过，则不展示（返回 None）——
-/// 展示一个比当前还旧的"最新版本"只会复现用户报告的"最新 < 当前"矛盾。
-/// 任一侧无法解析时按"未领先"保守处理，照常展示。
-fn drop_latest_behind_local(latest: Option<String>, local_version: Option<&str>) -> Option<String> {
-    let latest = latest?;
-    let local_leads = local_version
-        .and_then(|local| compare_semver(local, &latest))
-        .is_some_and(|ord| ord == std::cmp::Ordering::Greater);
-    (!local_leads).then_some(latest)
-}
-
-/// Helper function to fetch latest version from PyPI
-async fn fetch_pypi_latest_version(client: &reqwest::Client, package: &str) -> Option<String> {
-    let url = format!("https://pypi.org/pypi/{package}/json");
-    match client.get(&url).timeout(LATEST_PROBE_TIMEOUT).send().await {
-        Ok(resp) => {
-            if let Ok(json) = resp.json::<serde_json::Value>().await {
-                json.get("info")
-                    .and_then(|info| info.get("version"))
-                    .and_then(|v| v.as_str())
-                    .map(|s| s.to_string())
-            } else {
-                None
-            }
-        }
-        Err(_) => None,
     }
 }
 
@@ -868,63 +744,6 @@ mod tests {
     }
 
     #[test]
-    fn github_release_version_extracts_semver_and_rejects_calendar_or_errors() {
-        for (payload, expected) in [
-            (
-                serde_json::json!({ "name": "Hermes Agent v0.20.4 (2026.8.18)", "tag_name": "v2026.8.18" }),
-                Some("0.20.4"),
-            ),
-            (
-                serde_json::json!({ "name": "Hermes Agent v0.21.0 (v2026.8.31)", "tag_name": "v2026.8.31" }),
-                Some("0.21.0"),
-            ),
-            (
-                serde_json::json!({ "name": "August refresh", "tag_name": "v1.18.18" }),
-                Some("1.18.18"),
-            ),
-            (serde_json::json!({ "tag_name": "v1.2.3" }), Some("1.2.3")),
-            (
-                serde_json::json!({ "name": "Hermes Agent (2026.8.31)", "tag_name": "v2026.8.31" }),
-                None,
-            ),
-            (serde_json::json!({ "tag_name": "v2026.8.16.2" }), None),
-            (
-                serde_json::json!({ "message": "API rate limit exceeded for 1.2.3.4." }),
-                None,
-            ),
-            (serde_json::json!({}), None),
-        ] {
-            assert_eq!(
-                github_release_version_from_json(&payload).as_deref(),
-                expected,
-                "{payload}"
-            );
-        }
-    }
-
-    #[test]
-    fn drop_latest_behind_local_hides_stale_fallback() {
-        let pypi = || Some("0.19.0".to_string());
-        assert_eq!(drop_latest_behind_local(pypi(), Some("0.21.0")), None);
-        assert_eq!(
-            drop_latest_behind_local(pypi(), Some("0.19.0")).as_deref(),
-            Some("0.19.0")
-        );
-        assert_eq!(
-            drop_latest_behind_local(pypi(), Some("0.18.2")).as_deref(),
-            Some("0.19.0")
-        );
-        assert_eq!(
-            drop_latest_behind_local(pypi(), None).as_deref(),
-            Some("0.19.0")
-        );
-        assert_eq!(
-            drop_latest_behind_local(pypi(), Some("unknown")).as_deref(),
-            Some("0.19.0")
-        );
-    }
-
-    #[test]
     fn claude_latest_follows_stable_channel() {
         use serde_json::json;
         let tags = json!({ "latest": "2.1.259", "stable": "2.1.236", "next": "2.1.260" });
@@ -983,36 +802,6 @@ mod tests {
             pick_latest_version(dirty.as_object().unwrap(), &["beta"], Some("0.200.0")).as_deref(),
             Some("0.135.0")
         );
-    }
-
-    /// 2.x 是另一个 npm 包：拿 1.x 的 latest 比，2.x 用户永远「已是最新」、收不到 2.x 的更新。
-    #[test]
-    fn opencode_latest_follows_the_installed_release_line() {
-        // 2026-11-25 两个包的真实 dist-tags（节选）。
-        let v1 = serde_json::json!({ "latest": "1.19.6", "beta": "0.0.0-beta-202608110357" });
-        let v2 = serde_json::json!({ "latest": "2.4.2", "beta": "0.0.0-beta-19507" });
-        let (v1, v2) = (v1.as_object(), v2.as_object());
-        assert_eq!(extract_version("opencode v2.4.1"), "2.4.1");
-
-        assert_eq!(
-            pick_opencode_latest(v1, v2, Some("2.4.1")).as_deref(),
-            Some("2.4.2")
-        );
-        assert_eq!(
-            pick_opencode_latest(v1, v2, Some("1.19.5")).as_deref(),
-            Some("1.19.6")
-        );
-        // 没装、版本认不出：安装按钮装的是 1.x，就按 1.x 看。
-        assert_eq!(
-            pick_opencode_latest(v1, v2, None).as_deref(),
-            Some("1.19.6")
-        );
-        assert_eq!(
-            pick_opencode_latest(v1, v2, Some("dev")).as_deref(),
-            Some("1.19.6")
-        );
-        // 2.x 那条线取不到时不回退 1.x 的版本。
-        assert_eq!(pick_opencode_latest(v1, None, Some("2.4.1")), None);
     }
 
     #[cfg(not(target_os = "windows"))]

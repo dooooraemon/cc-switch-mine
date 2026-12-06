@@ -30,36 +30,36 @@ describe("providers query freshness", () => {
     const wrapper = ({ children }: PropsWithChildren) => (
       <QueryClientProvider client={client}>{children}</QueryClientProvider>
     );
-    const piCalls = () =>
-      vi.mocked(providersApi.getAll).mock.calls.filter(([app]) => app === "pi")
-        .length;
-    return { client, wrapper, piCalls };
+    const copilotCalls = () =>
+      vi
+        .mocked(providersApi.getAll)
+        .mock.calls.filter(([app]) => app === "copilot").length;
+    return { client, wrapper, copilotCalls };
   };
 
   it("rereads a native-file app's list as soon as the window regains focus", async () => {
-    const { client, wrapper, piCalls } = setup();
-    renderHook(() => useQuery(providersQueryOptions("pi")), { wrapper });
-    await waitFor(() => expect(piCalls()).toBe(1));
+    const { client, wrapper, copilotCalls } = setup();
+    renderHook(() => useQuery(providersQueryOptions("copilot")), { wrapper });
+    await waitFor(() => expect(copilotCalls()).toBe(1));
 
-    // 用户切到终端改了 Pi 的 models.json，几秒后切回来
     act(() => focusManager.setFocused(false));
     act(() => focusManager.setFocused(true));
 
-    await waitFor(() => expect(piCalls()).toBe(2));
+    await waitFor(() => expect(copilotCalls()).toBe(2));
     client.clear();
   });
 
   it("lets the auth center reuse a list fetched moments ago", async () => {
     const { client, wrapper } = setup();
-    renderHook(() => useQuery(providersQueryOptions("codebuddy")), {
+    renderHook(() => useQuery(providersQueryOptions("agy")), {
       wrapper,
     });
     await waitFor(() =>
-      expect(providersApi.getAll).toHaveBeenCalledWith("codebuddy"),
+      expect(providersApi.getAll).toHaveBeenCalledWith("agy"),
     );
     const before = vi.mocked(providersApi.getAll).mock.calls.length;
 
-    renderHook(() => useManagedAccountUsers("codebuddy_oauth", null), {
+    renderHook(() => useManagedAccountUsers("agy_oauth", null), {
       wrapper,
     });
     await act(async () => {});

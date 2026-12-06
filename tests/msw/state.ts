@@ -14,10 +14,6 @@ import {
 
 type ProvidersByApp = Record<AppId, Record<string, Provider>>;
 type CurrentProviderState = Record<AppId, string>;
-type LiveProviderIdsByApp = Record<
-  "opencode" | "openclaw" | "hermes",
-  string[]
->;
 
 const createDefaultProviders = (): ProvidersByApp => ({
   claude: {
@@ -57,67 +53,20 @@ const createDefaultProviders = (): ProvidersByApp => ({
       createdAt: Date.now() + 1,
     },
   },
-  gemini: {
-    "gemini-1": {
-      id: "gemini-1",
-      name: "Gemini Default",
-      settingsConfig: {
-        env: {
-          GEMINI_API_KEY: "test-key",
-          GOOGLE_GEMINI_BASE_URL: "https://generativelanguage.googleapis.com",
-        },
-      },
-      category: "official",
-      sortIndex: 0,
-      createdAt: Date.now(),
-    },
-  },
-  grokbuild: {},
-  opencode: {},
-  openclaw: {},
-  hermes: {},
-  pi: {},
-  mcode: {},
-  kimi: {},
-  dsh: {},
   agy: {},
-  omp: {},
   copilot: {},
-  workbuddy: {},
-  codebuddy: {},
-  zcode: {},
-  qoder: {},
 });
 
 const createDefaultCurrent = (): CurrentProviderState => ({
   claude: "claude-1",
   "claude-desktop": "",
   codex: "codex-1",
-  gemini: "gemini-1",
-  grokbuild: "",
-  opencode: "",
-  openclaw: "",
-  hermes: "",
-  pi: "",
-  mcode: "",
-  kimi: "",
-  dsh: "",
   agy: "",
-  omp: "",
   copilot: "",
-  workbuddy: "",
-  codebuddy: "",
-  zcode: "",
-  qoder: "",
 });
 
 let providers = createDefaultProviders();
 let current = createDefaultCurrent();
-let liveProviderIds: LiveProviderIdsByApp = {
-  opencode: [],
-  openclaw: [],
-  hermes: [],
-};
 let settingsState: Settings = {
   showInTray: true,
   minimizeToTrayOnClose: true,
@@ -204,21 +153,6 @@ export interface CustomIconFixture {
 
 let customIconsState: CustomIconFixture[] = [];
 
-export interface WorkBuddyModelOwnerFixture {
-  id: string;
-  owner: string | null;
-}
-let workbuddyModelOwnersState: WorkBuddyModelOwnerFixture[] = [];
-
-export const getWorkBuddyModelOwners = () =>
-  deepClone(workbuddyModelOwnersState);
-
-export const setWorkBuddyModelOwners = (
-  owners: WorkBuddyModelOwnerFixture[],
-) => {
-  workbuddyModelOwnersState = deepClone(owners);
-};
-
 export const listCustomIcons = () => deepClone(customIconsState);
 
 export const setCustomIcons = (icons: CustomIconFixture[]) => {
@@ -253,14 +187,8 @@ export const deleteCustomIcon = (id: string) => {
 export const resetProviderState = () => {
   pendingDeepLink = null;
   customIconsState = [];
-  workbuddyModelOwnersState = [];
   providers = createDefaultProviders();
   current = createDefaultCurrent();
-  liveProviderIds = {
-    opencode: [],
-    openclaw: [],
-    hermes: [],
-  };
   sessionsState = createDefaultSessions();
   sessionMessagesState = createDefaultSessionMessages();
   settingsState = {
@@ -279,26 +207,8 @@ export const getProviders = (appType: AppId) =>
 
 export const getCurrentProviderId = (appType: AppId) => current[appType] ?? "";
 
-export const getLiveProviderIds = (
-  appType: "opencode" | "openclaw" | "hermes",
-) => [...liveProviderIds[appType]];
-
-export const setLiveProviderIds = (
-  appType: "opencode" | "openclaw" | "hermes",
-  ids: string[],
-) => {
-  liveProviderIds[appType] = [...ids];
-};
-
 export const setCurrentProviderId = (appType: AppId, providerId: string) => {
   current[appType] = providerId;
-};
-
-export const setProviders = (
-  appType: AppId,
-  data: Record<string, Provider>,
-) => {
-  providers[appType] = deepClone(data) as Record<string, Provider>;
 };
 
 export const addProvider = (appType: AppId, provider: Provider) => {

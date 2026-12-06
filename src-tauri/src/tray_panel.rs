@@ -106,160 +106,25 @@ pub struct PanelTexts {
 }
 
 impl PanelTexts {
-    pub fn from_language(language: &str) -> Self {
-        match language {
-            "en" => Self {
-                switch_provider: "Switch provider",
-                search_placeholder: "Search providers…",
-                in_use: "In use",
-                no_match: "No matching providers",
-                open_main: "Open main window",
-                quit: "Quit",
-                settings: "Settings",
-                lightweight_mode: "Lightweight mode",
-                open_panel: "Open quick panel",
-                config_tab: "Configuration",
-                usage_tab: "Usage",
-                resets_in: "Resets in {when}",
-                duration_days: "{n}d",
-                duration_hours: "{n}h",
-                duration_minutes: "{n}m",
-                duration_sep: " ",
-                reset_credits: "{count} resets available",
-            },
-            "tr" => Self {
-                switch_provider: "Sağlayıcı değiştir",
-                search_placeholder: "Sağlayıcı ara…",
-                in_use: "Kullanımda",
-                no_match: "Eşleşen sağlayıcı yok",
-                open_main: "Ana pencereyi aç",
-                quit: "Çık",
-                settings: "Ayarlar",
-                lightweight_mode: "Hafif mod",
-                open_panel: "Hızlı paneli aç",
-                config_tab: "Yapılandırma",
-                usage_tab: "Kullanım",
-                resets_in: "{when} içinde sıfırlanır",
-                duration_days: "{n} g",
-                duration_hours: "{n} sa",
-                duration_minutes: "{n} dk",
-                duration_sep: " ",
-                reset_credits: "{count} sıfırlama hakkı var",
-            },
-            "de" => Self {
-                switch_provider: "Anbieter wechseln",
-                search_placeholder: "Anbieter suchen…",
-                in_use: "Aktiv",
-                no_match: "Keine passenden Anbieter",
-                open_main: "Hauptfenster öffnen",
-                quit: "Beenden",
-                settings: "Optionen",
-                lightweight_mode: "Lightweight-Modus",
-                open_panel: "Schnellpanel öffnen",
-                config_tab: "Konfiguration",
-                usage_tab: "Nutzung",
-                resets_in: "Zurückgesetzt in {when}",
-                duration_days: "{n} T.",
-                duration_hours: "{n} Std.",
-                duration_minutes: "{n} Min.",
-                duration_sep: " ",
-                reset_credits: "{count} Zurücksetzungen verfügbar",
-            },
-            "ru" => Self {
-                switch_provider: "Сменить провайдера",
-                search_placeholder: "Поиск провайдеров…",
-                in_use: "Используется",
-                no_match: "Нет подходящих провайдеров",
-                open_main: "Открыть главное окно",
-                quit: "Выйти",
-                settings: "Настройки",
-                lightweight_mode: "Облегчённый режим",
-                open_panel: "Открыть быструю панель",
-                config_tab: "Конфигурация",
-                usage_tab: "Использование",
-                resets_in: "Сброс через {when}",
-                duration_days: "{n} д",
-                duration_hours: "{n} ч",
-                duration_minutes: "{n} мин",
-                duration_sep: " ",
-                reset_credits: "Доступно сбросов: {count}",
-            },
-            "ko" => Self {
-                switch_provider: "공급자 전환",
-                search_placeholder: "공급자 검색…",
-                in_use: "사용 중",
-                no_match: "일치하는 공급자 없음",
-                open_main: "메인 창 열기",
-                quit: "종료",
-                settings: "설정",
-                lightweight_mode: "경량 모드",
-                open_panel: "빠른 패널 열기",
-                config_tab: "설정",
-                usage_tab: "사용량",
-                resets_in: "{when} 후 초기화",
-                duration_days: "{n}일",
-                duration_hours: "{n}시간",
-                duration_minutes: "{n}분",
-                duration_sep: " ",
-                reset_credits: "초기화 {count}회 가능",
-            },
-            "ja" => Self {
-                switch_provider: "プロバイダーを切り替え",
-                search_placeholder: "プロバイダーを検索…",
-                in_use: "使用中",
-                no_match: "一致するプロバイダーはありません",
-                open_main: "メインウィンドウを開く",
-                quit: "終了",
-                settings: "設定",
-                lightweight_mode: "軽量モード",
-                open_panel: "クイックパネルを開く",
-                config_tab: "構成",
-                usage_tab: "使用量",
-                resets_in: "{when}後にリセット",
-                duration_days: "{n}日",
-                duration_hours: "{n}時間",
-                duration_minutes: "{n}分",
-                duration_sep: "",
-                reset_credits: "リセット可能 {count} 回",
-            },
-            "zh-TW" => Self {
-                switch_provider: "切換供應商",
-                search_placeholder: "搜尋供應商…",
-                in_use: "使用中",
-                no_match: "沒有符合的供應商",
-                open_main: "開啟主視窗",
-                quit: "結束",
-                settings: "設定",
-                lightweight_mode: "輕量模式",
-                open_panel: "開啟快捷面板",
-                config_tab: "配置",
-                usage_tab: "用量",
-                resets_in: "{when}後重置",
-                duration_days: "{n}天",
-                duration_hours: "{n}小時",
-                duration_minutes: "{n}分",
-                duration_sep: "",
-                reset_credits: "可重置 {count} 次",
-            },
-            _ => Self {
-                switch_provider: "切换供应商",
-                search_placeholder: "搜索供应商…",
-                in_use: "使用中",
-                no_match: "没有匹配的供应商",
-                open_main: "打开主窗口",
-                quit: "退出",
-                settings: "设置",
-                lightweight_mode: "轻量模式",
-                open_panel: "打开快捷面板",
-                config_tab: "配置",
-                usage_tab: "用量",
-                resets_in: "{when}后重置",
-                duration_days: "{n}天",
-                duration_hours: "{n}小时",
-                duration_minutes: "{n}分",
-                duration_sep: "",
-                reset_credits: "可重置 {count} 次",
-            },
+    pub fn from_language(_language: &str) -> Self {
+        Self {
+            switch_provider: "切换供应商",
+            search_placeholder: "搜索供应商…",
+            in_use: "使用中",
+            no_match: "没有匹配的供应商",
+            open_main: "打开主窗口",
+            quit: "退出",
+            settings: "设置",
+            lightweight_mode: "轻量模式",
+            open_panel: "打开快捷面板",
+            config_tab: "配置",
+            usage_tab: "用量",
+            resets_in: "{when}后重置",
+            duration_days: "{n}天",
+            duration_hours: "{n}小时",
+            duration_minutes: "{n}分",
+            duration_sep: "",
+            reset_credits: "可重置 {count} 次",
         }
     }
 
@@ -1308,8 +1173,7 @@ pub fn tray_panel_hide(app: AppHandle) {
 /// `WebviewWindowBuilder::build()` 会死锁（WebView2 限制）。原生菜单的事件回调没有这个问题。
 #[tauri::command]
 pub async fn tray_panel_action(app: AppHandle, id: String) {
-    let stays_open =
-        id.starts_with("prov:") || id.starts_with("profile_") || id == "lightweight_mode";
+    let stays_open = id.starts_with("prov:") || id == "lightweight_mode";
     if !stays_open {
         hide_panel(&app);
     }
@@ -1365,9 +1229,9 @@ mod tests {
             PanelTexts::from_language("en"),
         );
         let json = serde_json::to_value(&placement).unwrap();
-        assert_eq!(json["texts"]["quit"], "Quit");
-        assert_eq!(json["texts"]["openMain"], "Open main window");
-        assert_eq!(json["texts"]["lightweightMode"], "Lightweight mode");
+        assert_eq!(json["texts"]["quit"], "退出");
+        assert_eq!(json["texts"]["openMain"], "打开主窗口");
+        assert_eq!(json["texts"]["lightweightMode"], "轻量模式");
     }
 
     #[test]

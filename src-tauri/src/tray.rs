@@ -1,9 +1,9 @@
 //! 托盘菜单（v7）
 //!
 //! 结构：问题区（出问题才有）→ 反馈行（托盘里刚做完要重启才生效的操作）→ 打开 CC Switch →
-//! 切换式应用的子菜单（Claude Code、Claude Desktop、Codex、Gemini CLI、Grok Build；在「应用」页
-//! 隐藏的不列）→ 轻量模式 → 打开官方网站 / 退出 CC Switch。累加式应用（OpenCode / OpenClaw /
-//! Hermes / Pi / MiniMax Code）不进托盘；托盘里不切模式、不启停路由服务。
+//! 切换式应用的子菜单（Claude Code、Claude Desktop、Codex、Antigravity；在「应用」页
+//! 隐藏的不列）→ 轻量模式 → 打开官方网站 / 退出 CC Switch。累加式应用（Copilot CLI）
+//! 不进托盘；托盘里不切模式、不启停路由服务。
 //!
 //! 分三层：`collect_*` 从数据库和设备状态读出快照，`build_menu_model` 把快照变成纯数据的菜单
 //! 模型（单测覆盖这一层），`attach_*` 把模型挂到 Tauri 原生菜单上。
@@ -80,8 +80,6 @@ pub struct TrayTexts {
     pub quit_stops_routing: &'static str,
     /// 自动更新已下好新版本时的菜单项：`{version}`
     pub install_update: &'static str,
-    pub projects_label: &'static str,
-    pub no_project_label: &'static str,
     pub header_direct: &'static str,
     pub header_route: &'static str,
     pub header_failover: &'static str,
@@ -117,8 +115,6 @@ pub struct TrayTexts {
     pub feedback_switched: &'static str,
     /// 反馈行：聚合换默认
     pub feedback_stack_default: &'static str,
-    /// 反馈行：应用项目
-    pub feedback_profile: &'static str,
     /// 反馈行：累加式应用添加了一家
     pub feedback_added: &'static str,
     pub tier_five_hour: &'static str,
@@ -129,9 +125,6 @@ pub struct TrayTexts {
     pub tier_kimi_monthly_code: &'static str,
     pub tier_thirty_day: &'static str,
     pub tier_credits: &'static str,
-    pub tier_gemini_pro: &'static str,
-    pub tier_gemini_flash: &'static str,
-    pub tier_gemini_flash_lite: &'static str,
     pub tier_premium: &'static str,
     /// Antigravity 各档（模型名不翻译，窗口照主界面 `subscription.agy*`）；Claude/GPT 共用的那组
     /// 照主界面短档名 `subscription.short.agyThirdParty*` 只写 Claude，长了面板一行放不下重置时间
@@ -157,629 +150,91 @@ pub struct TrayTexts {
     pub quota_used: bool,
 }
 
-/// 将系统区域标识映射为托盘支持的语言码。
-///
-/// 镜像前端 `i18n/getInitialLanguage` 的判定顺序，确保首次安装
-/// （`settings.language` 尚未写入）时托盘语言与界面语言一致：
-/// 繁中系统（zh-TW/HK/MO/Hant）→ `zh-TW`，其余 zh → `zh`，
-/// 日文 → `ja`，韩文 → `ko`，土耳其文 → `tr`，俄文 → `ru`，德文 → `de`，英文 → `en`，其他语言回退到 `en`，
-/// 区域为空时回退到 `zh`（与前端默认一致）。
-fn map_locale_to_tray_language(locale: &str) -> &'static str {
-    let locale = locale.to_lowercase();
-    if locale == "zh" {
-        "zh"
-    } else if locale == "zh-tw"
-        || locale.starts_with("zh-tw-")
-        || locale == "zh-hk"
-        || locale.starts_with("zh-hk-")
-        || locale == "zh-mo"
-        || locale.starts_with("zh-mo-")
-        || locale == "zh-hant"
-        || locale.starts_with("zh-hant-")
-    {
-        "zh-TW"
-    } else if locale == "zh" || locale.starts_with("zh-") {
-        "zh"
-    } else if locale == "ja" || locale.starts_with("ja-") {
-        "ja"
-    } else if locale == "ko" || locale.starts_with("ko-") {
-        "ko"
-    } else if locale == "tr" || locale.starts_with("tr-") {
-        "tr"
-    } else if locale == "ru" || locale.starts_with("ru-") {
-        "ru"
-    } else if locale == "de" || locale.starts_with("de-") {
-        "de"
-    } else if locale.is_empty() {
-        "zh"
-    } else {
-        "en"
-    }
-}
-
-/// 读取系统区域并映射为托盘语言码；取不到区域时回退到 `zh`。
-pub(crate) fn detect_system_tray_language() -> &'static str {
-    sys_locale::get_locale()
-        .as_deref()
-        .map(map_locale_to_tray_language)
-        .unwrap_or("zh")
+/// 将系统区域标识映射为托盘支持的语言码（仅支持简体中文 `zh`）。
+#[cfg_attr(not(test), allow(dead_code))]
+fn map_locale_to_tray_language(_locale: &str) -> &'static str {
+    "zh"
 }
 
 impl TrayTexts {
-    pub fn from_language(language: &str) -> Self {
-        match language {
-            "en" => Self {
-                show_main: "Open CC Switch",
-                open_website: "Open official website",
-                lightweight_mode: "Lightweight mode",
-                quit: "Quit CC Switch",
-                quit_stops_routing: "Quit CC Switch (stops the routing service)",
-                install_update: "Restart to update to v{version}",
-                projects_label: "Projects",
-                no_project_label: "No project",
-                header_direct: "Direct",
-                header_route: "Routing",
-                header_failover: "Routing · Failover on",
-                header_stack: "Aggregation · Default provider",
-                header_stack_default: "Aggregation · Default: {name}",
-                failover_note: "Picked from the queue automatically; change it on the app page",
-                mode_route: "Routing",
-                mode_stack: "Aggregation",
-                needs_routing_suffix: " (needs routing)…",
-                official_blocked_suffix: " (official plans don't go through routing)",
-                direct_only_suffix: " (direct connection only)",
-                open_app_page: "Open {app} page",
-                add_provider: "Add provider…",
-                almost_out: "almost out",
-                needs_attention: "needs attention",
-                problem_service_down: "The routing service isn't running (port {port})",
-                problem_attach_failed:
-                    "{app}: {mode} couldn't reconnect at startup; back to direct",
-                problem_switch_failed: "{app} didn't switch: {reason}",
-                problem_more: "{count} more issues — open CC Switch to see them",
-                tooltip_problem: "CC Switch · Needs attention: {problem}",
-                feedback_switched: "{app} switched to {name}. Restart {app} to apply",
-                feedback_stack_default:
-                    "{app}'s default provider is now {name}. Restart {app} to apply",
-                feedback_profile: "Applied project \u{201c}{name}\u{201d} to {app}",
-                feedback_added: "Added {name} to {app}",
-                header_additive: "Click one to add it to the config",
-                additive_unavailable: "Can't read the config file",
-                added_count: "{count} added",
-                added_label: "Added",
-                tier_five_hour: "5-hour",
-                tier_weekly: "Weekly",
-                tier_fable: "Fable",
-                tier_monthly: "Monthly",
-                tier_kimi_monthly_total: "Monthly total",
-                tier_kimi_monthly_code: "Monthly coding",
-                tier_thirty_day: "30-day",
-                tier_credits: "Credits",
-                tier_gemini_pro: "Pro",
-                tier_gemini_flash: "Flash",
-                tier_gemini_flash_lite: "Flash Lite",
-                tier_premium: "Credits",
-                tier_agy_gemini_five_hour: "Gemini 5-hour",
-                tier_agy_gemini_weekly: "Gemini weekly",
-                tier_agy_third_party_five_hour: "Claude 5-hour",
-                tier_agy_third_party_weekly: "Claude weekly",
-                tier_agy_argon_weekly: "Argon weekly",
-                tier_left: "{label} {value}% left",
-                tier_used: "{label} {value}% used",
-                tier_used_up: "{label} used up",
-                balance: "Balance {value}",
-                plan_expired: "Plan expired",
-                used_amount: "Used {value}",
-                quota_failed: "Quota unavailable",
-                quota_failed_login_expired: "Quota unavailable: sign-in expired",
-                quota_failed_token_refresh_pending: "Quota unavailable: token refresh pending",
-                reset_on_date: "{label} quota resets {when}",
-                reset_at_time: "{label} quota resets at {when}",
-                date_format: "%b %-d",
-                quota_used: false,
-            },
-            "ko" => Self {
-                show_main: "CC Switch 열기",
-                open_website: "공식 웹사이트 열기",
-                lightweight_mode: "경량 모드",
-                quit: "CC Switch 종료",
-                quit_stops_routing: "CC Switch 종료 (라우팅 서비스 중지)",
-                install_update: "재시작하여 v{version}(으)로 업데이트",
-                projects_label: "프로젝트",
-                no_project_label: "프로젝트 없음",
-                header_direct: "직접 연결",
-                header_route: "라우팅",
-                header_failover: "라우팅 · 장애 조치 켜짐",
-                header_stack: "통합 · 기본 공급자",
-                header_stack_default: "통합 · 기본값: {name}",
-                failover_note: "대기열에서 자동으로 선택됩니다. 앱 페이지에서 변경하세요",
-                mode_route: "라우팅",
-                mode_stack: "통합",
-                needs_routing_suffix: " (라우팅 필요)…",
-                official_blocked_suffix: " (공식 요금제는 라우팅을 사용하지 않음)",
-                direct_only_suffix: " (직접 연결만 가능)",
-                open_app_page: "{app} 페이지 열기",
-                add_provider: "공급자 추가…",
-                almost_out: "거의 소진됨",
-                needs_attention: "확인 필요",
-                problem_service_down: "라우팅 서비스가 실행 중이 아닙니다 (포트 {port})",
-                problem_attach_failed: "{app}: 이전 {mode} 연결에 실패하여 직접 연결로 돌아갔습니다",
-                problem_switch_failed: "{app} 전환 실패: {reason}",
-                problem_more: "문제 {count}개 더 있음 — CC Switch에서 확인하세요",
-                tooltip_problem: "CC Switch · 확인 필요: {problem}",
-                feedback_switched: "{app}의 공급자가 {name}(으)로 전환되었습니다. 적용하려면 {app}을(를) 다시 시작하세요",
-                feedback_stack_default: "{app}의 기본 공급자가 {name}(으)로 변경되었습니다. 적용하려면 {app}을(를) 다시 시작하세요",
-                feedback_profile: "{app}에 {name} 프로젝트를 적용했습니다",
-                feedback_added: "{name}을(를) {app}에 추가했습니다",
-                header_additive: "클릭하여 설정에 추가하세요",
-                additive_unavailable: "설정 파일을 읽을 수 없습니다",
-                added_count: "{count}개 추가됨",
-                added_label: "추가됨",
-                tier_five_hour: "5시간",
-                tier_weekly: "주간",
-                tier_fable: "Fable",
-                tier_monthly: "월간",
-                tier_kimi_monthly_total: "월간 총 사용량",
-                tier_kimi_monthly_code: "월간 코딩",
-                tier_thirty_day: "30일",
-                tier_credits: "크레딧",
-                tier_gemini_pro: "Pro",
-                tier_gemini_flash: "Flash",
-                tier_gemini_flash_lite: "Flash Lite",
-                tier_premium: "프리미엄 요청",
-                tier_agy_gemini_five_hour: "Gemini 5시간",
-                tier_agy_gemini_weekly: "Gemini 주간",
-                tier_agy_third_party_five_hour: "Claude 5시간",
-                tier_agy_third_party_weekly: "Claude 주간",
-                tier_agy_argon_weekly: "Argon 주간",
-                tier_left: "{label} {value}% 남음",
-                tier_used: "{label} {value}% 사용",
-                tier_used_up: "{label} 소진됨",
-                balance: "잔액 {value}",
-                plan_expired: "요금제 만료됨",
-                used_amount: "{value} 사용",
-                quota_failed: "할당량 조회 실패",
-                quota_failed_login_expired: "할당량 조회 실패: 로그인 만료",
-                quota_failed_token_refresh_pending: "할당량 조회 실패: 토큰 갱신 대기 중",
-                reset_on_date: "{when}에 {label} 할당량 초기화",
-                reset_at_time: "{when}에 {label} 할당량 초기화",
-                date_format: "%-m월 %-d일",
-                quota_used: false,
-            },
-            "de" => Self {
-                show_main: "CC Switch öffnen",
-                open_website: "Offizielle Website öffnen",
-                lightweight_mode: "Lightweight-Modus",
-                quit: "CC Switch beenden",
-                quit_stops_routing: "CC Switch beenden (Routing-Dienst wird gestoppt)",
-                install_update: "Neu starten und auf v{version} aktualisieren",
-                projects_label: "Projekte",
-                no_project_label: "Kein Projekt",
-                header_direct: "Direkt",
-                header_route: "Routing",
-                header_failover: "Routing · Failover aktiv",
-                header_stack: "Aggregation · Standardanbieter",
-                header_stack_default: "Aggregation · Standard: {name}",
-                failover_note: "Wird automatisch aus der Warteschlange gewählt; änderbar auf der App-Seite",
-                mode_route: "Routing",
-                mode_stack: "Aggregation",
-                needs_routing_suffix: " (benötigt Routing)…",
-                official_blocked_suffix: " (offizielle Tarife laufen nicht über Routing)",
-                direct_only_suffix: " (nur Direktverbindung)",
-                open_app_page: "Seite von {app} öffnen",
-                add_provider: "Anbieter hinzufügen…",
-                almost_out: "fast aufgebraucht",
-                needs_attention: "erfordert Aufmerksamkeit",
-                problem_service_down: "Der Routing-Dienst läuft nicht (Port {port})",
-                problem_attach_failed:
-                    "{app}: {mode} konnte beim Start nicht wieder verbunden werden; zurück auf Direkt",
-                problem_switch_failed: "{app} wurde nicht umgeschaltet: {reason}",
-                problem_more: "{count} weitere Probleme – zum Ansehen CC Switch öffnen",
-                tooltip_problem: "CC Switch · Erfordert Aufmerksamkeit: {problem}",
-                feedback_switched: "{app} auf {name} umgeschaltet. {app} neu starten, um es zu übernehmen",
-                feedback_stack_default:
-                    "Standardanbieter von {app} ist jetzt {name}. {app} neu starten, um es zu übernehmen",
-                feedback_profile: "Projekt \u{201e}{name}\u{201c} auf {app} angewendet",
-                feedback_added: "{name} zu {app} hinzugefügt",
-                header_additive: "Zum Hinzufügen zur Konfiguration anklicken",
-                additive_unavailable: "Konfigurationsdatei kann nicht gelesen werden",
-                added_count: "{count} hinzugefügt",
-                added_label: "Hinzugefügt",
-                tier_five_hour: "5 Stunden",
-                tier_weekly: "Woche",
-                tier_fable: "Fable",
-                tier_monthly: "Monat",
-                tier_kimi_monthly_total: "Monat gesamt",
-                tier_kimi_monthly_code: "Monat Coding",
-                tier_thirty_day: "30 Tage",
-                tier_credits: "Credits",
-                tier_gemini_pro: "Pro",
-                tier_gemini_flash: "Flash",
-                tier_gemini_flash_lite: "Flash Lite",
-                tier_premium: "Credits",
-                tier_agy_gemini_five_hour: "Gemini 5 Stunden",
-                tier_agy_gemini_weekly: "Gemini wöchentlich",
-                tier_agy_third_party_five_hour: "Claude 5 Stunden",
-                tier_agy_third_party_weekly: "Claude wöchentlich",
-                tier_agy_argon_weekly: "Argon wöchentlich",
-                tier_left: "{label}: {value} % übrig",
-                tier_used: "{label}: {value} % verbraucht",
-                tier_used_up: "{label}: aufgebraucht",
-                balance: "Guthaben {value}",
-                plan_expired: "Tarif abgelaufen",
-                used_amount: "{value} verbraucht",
-                quota_failed: "Kontingent unbekannt",
-                quota_failed_login_expired: "Kontingent unbekannt: Anmeldung abgelaufen",
-                quota_failed_token_refresh_pending: "Kontingent unbekannt: Token-Aktualisierung ausstehend",
-                reset_on_date: "Kontingent {label} wird am {when} zurückgesetzt",
-                reset_at_time: "Kontingent {label} wird um {when} zurückgesetzt",
-                date_format: "%-d.%-m.",
-                quota_used: false,
-            },
-            "ru" => Self {
-                show_main: "Открыть CC Switch",
-                open_website: "Открыть официальный сайт",
-                lightweight_mode: "Облегчённый режим",
-                quit: "Выйти из CC Switch",
-                quit_stops_routing: "Выйти из CC Switch (служба маршрутизации остановится)",
-                install_update: "Перезапустить и обновить до v{version}",
-                projects_label: "Проекты",
-                no_project_label: "Без проекта",
-                header_direct: "Напрямую",
-                header_route: "Маршрутизация",
-                header_failover: "Маршрутизация · резервное переключение включено",
-                header_stack: "Агрегация · провайдер по умолчанию",
-                header_stack_default: "Агрегация · по умолчанию: {name}",
-                failover_note: "Выбирается из очереди автоматически; изменить можно на странице приложения",
-                mode_route: "Маршрутизация",
-                mode_stack: "Агрегация",
-                needs_routing_suffix: " (нужна маршрутизация)…",
-                official_blocked_suffix: " (официальные планы не идут через маршрутизацию)",
-                direct_only_suffix: " (только прямое подключение)",
-                open_app_page: "Открыть страницу {app}",
-                add_provider: "Добавить провайдера…",
-                almost_out: "почти исчерпано",
-                needs_attention: "требует внимания",
-                problem_service_down: "Служба маршрутизации не запущена (порт {port})",
-                problem_attach_failed: "{app}: не удалось переподключить {mode} при запуске; включено прямое подключение",
-                problem_switch_failed: "{app} не переключился: {reason}",
-                problem_more: "Ещё проблем: {count} — откройте CC Switch, чтобы посмотреть",
-                tooltip_problem: "CC Switch · Требует внимания: {problem}",
-                feedback_switched: "{app} переключён на {name}. Перезапустите {app}, чтобы применить",
-                feedback_stack_default: "Провайдер по умолчанию для {app} теперь {name}. Перезапустите {app}, чтобы применить",
-                feedback_profile: "Проект \u{00ab}{name}\u{00bb} применён к {app}",
-                feedback_added: "{name} добавлен в {app}",
-                header_additive: "Нажмите, чтобы добавить в конфигурацию",
-                additive_unavailable: "Не удалось прочитать файл конфигурации",
-                added_count: "Добавлено: {count}",
-                added_label: "Добавлено",
-                tier_five_hour: "5 часов",
-                tier_weekly: "Неделя",
-                tier_fable: "Fable",
-                tier_monthly: "Месяц",
-                tier_kimi_monthly_total: "Всего за месяц",
-                tier_kimi_monthly_code: "Кодинг за месяц",
-                tier_thirty_day: "30 дней",
-                tier_credits: "Кредиты",
-                tier_gemini_pro: "Pro",
-                tier_gemini_flash: "Flash",
-                tier_gemini_flash_lite: "Flash Lite",
-                tier_premium: "Credits",
-                tier_agy_gemini_five_hour: "Gemini, 5 часов",
-                tier_agy_gemini_weekly: "Gemini, неделя",
-                tier_agy_third_party_five_hour: "Claude, 5 часов",
-                tier_agy_third_party_weekly: "Claude, неделя",
-                tier_agy_argon_weekly: "Argon, неделя",
-                tier_left: "{label}: осталось {value}%",
-                tier_used: "{label}: использовано {value}%",
-                tier_used_up: "{label}: исчерпано",
-                balance: "Баланс {value}",
-                plan_expired: "Срок плана истёк",
-                used_amount: "Использовано {value}",
-                quota_failed: "Квота недоступна",
-                quota_failed_login_expired: "Квота недоступна: срок входа истёк",
-                quota_failed_token_refresh_pending: "Квота недоступна: ожидается обновление токена",
-                reset_on_date: "Квота {label} сбросится {when}",
-                reset_at_time: "Квота {label} сбросится в {when}",
-                date_format: "%d.%m",
-                quota_used: false,
-            },
-            "tr" => Self {
-                show_main: "CC Switch'i aç",
-                open_website: "Resmî web sitesini aç",
-                lightweight_mode: "Hafif mod",
-                quit: "CC Switch'ten çık",
-                quit_stops_routing: "CC Switch'ten çık (yönlendirme hizmeti durur)",
-                install_update: "Yeniden başlat ve v{version} sürümüne güncelle",
-                projects_label: "Projeler",
-                no_project_label: "Proje yok",
-                header_direct: "Doğrudan",
-                header_route: "Yönlendirme",
-                header_failover: "Yönlendirme · Yedek sağlayıcıya geçiş açık",
-                header_stack: "Birleştirme · Varsayılan sağlayıcı",
-                header_stack_default: "Birleştirme · Varsayılan: {name}",
-                failover_note: "Kuyruktan otomatik seçilir; uygulama sayfasından değiştirebilirsiniz",
-                mode_route: "Yönlendirme",
-                mode_stack: "Birleştirme",
-                needs_routing_suffix: " (yönlendirme gerekir)…",
-                official_blocked_suffix: " (resmî abonelikler yönlendirmeyi kullanmaz)",
-                direct_only_suffix: " (yalnızca doğrudan bağlantı)",
-                open_app_page: "{app} sayfasını aç",
-                add_provider: "Sağlayıcı ekle…",
-                almost_out: "bitmek üzere",
-                needs_attention: "ilgilenilmesi gerekiyor",
-                problem_service_down: "Yönlendirme hizmeti çalışmıyor (port {port})",
-                problem_attach_failed: "{app}: {mode} başlangıçta yeniden bağlanamadı; doğrudan bağlantıya dönüldü",
-                problem_switch_failed: "{app} geçiş yapamadı: {reason}",
-                problem_more: "{count} sorun daha var — görmek için CC Switch'i açın",
-                tooltip_problem: "CC Switch · İlgilenilmesi gerekiyor: {problem}",
-                feedback_switched: "{app}, {name} sağlayıcısına geçti. Uygulamak için {app} uygulamasını yeniden başlatın",
-                feedback_stack_default: "{app} için varsayılan sağlayıcı artık {name}. Uygulamak için {app} uygulamasını yeniden başlatın",
-                feedback_profile: "{name} projesi {app} uygulamasına uygulandı",
-                feedback_added: "{name}, {app} uygulamasına eklendi",
-                header_additive: "Yapılandırmaya eklemek için tıklayın",
-                additive_unavailable: "Yapılandırma dosyası okunamıyor",
-                added_count: "{count} eklendi",
-                added_label: "Eklendi",
-                tier_five_hour: "5 saatlik",
-                tier_weekly: "Haftalık",
-                tier_fable: "Fable",
-                tier_monthly: "Aylık",
-                tier_kimi_monthly_total: "Aylık toplam",
-                tier_kimi_monthly_code: "Aylık kodlama",
-                tier_thirty_day: "30 günlük",
-                tier_credits: "Krediler",
-                tier_gemini_pro: "Pro",
-                tier_gemini_flash: "Flash",
-                tier_gemini_flash_lite: "Flash Lite",
-                tier_premium: "Credits",
-                tier_agy_gemini_five_hour: "Gemini 5 saatlik",
-                tier_agy_gemini_weekly: "Gemini haftalık",
-                tier_agy_third_party_five_hour: "Claude 5 saatlik",
-                tier_agy_third_party_weekly: "Claude haftalık",
-                tier_agy_argon_weekly: "Argon haftalık",
-                tier_left: "{label} %{value} kaldı",
-                tier_used: "{label} %{value} kullanıldı",
-                tier_used_up: "{label} tükendi",
-                balance: "Bakiye {value}",
-                plan_expired: "Planın süresi doldu",
-                used_amount: "Kullanılan: {value}",
-                quota_failed: "Kota bilgisi alınamıyor",
-                quota_failed_login_expired: "Kota bilgisi alınamıyor: oturumun süresi doldu",
-                quota_failed_token_refresh_pending: "Kota bilgisi alınamıyor: token yenilenmesi bekleniyor",
-                reset_on_date: "{label} kotası {when} tarihinde sıfırlanır",
-                reset_at_time: "{label} kotası {when} saatinde sıfırlanır",
-                date_format: "%d.%m",
-                quota_used: false,
-            },
-            "ja" => Self {
-                show_main: "CC Switch を開く",
-                open_website: "公式サイトを開く",
-                lightweight_mode: "軽量モード",
-                quit: "CC Switch を終了",
-                quit_stops_routing: "CC Switch を終了（ルーティングサービスが停止します）",
-                install_update: "再起動して v{version} に更新",
-                projects_label: "プロジェクト",
-                no_project_label: "プロジェクトを使用しない",
-                header_direct: "直接接続",
-                header_route: "ルーティング",
-                header_failover: "ルーティング · フェイルオーバー有効",
-                header_stack: "集約 · デフォルトのプロバイダー",
-                header_stack_default: "集約 · デフォルト：{name}",
-                failover_note: "キューの順に自動で選ばれます（変更はアプリのページで）",
-                mode_route: "ルーティング",
-                mode_stack: "集約",
-                needs_routing_suffix: "（ルーティングが必要）…",
-                official_blocked_suffix: "（公式サブスクリプションはルーティングを通りません）",
-                direct_only_suffix: "（直接接続のみ）",
-                open_app_page: "{app} のページを開く",
-                add_provider: "プロバイダーを追加…",
-                almost_out: "残りわずか",
-                needs_attention: "対応が必要",
-                problem_service_down: "ルーティングサービスが動いていません（ポート {port}）",
-                problem_attach_failed: "{app}：前回の{mode}に再接続できず、直接接続に戻りました",
-                problem_switch_failed: "{app} を切り替えられませんでした：{reason}",
-                problem_more:
-                    "ほかに {count} 件の問題があります。CC Switch を開いて確認してください",
-                tooltip_problem: "CC Switch · 対応が必要：{problem}",
-                feedback_switched:
-                    "{app} を {name} に切り替えました。反映するには {app} を再起動してください",
-                feedback_stack_default: "{app} のデフォルトのプロバイダーを {name} に変更しました。反映するには {app} を再起動してください",
-                feedback_profile: "プロジェクト「{name}」を {app} に適用しました",
-                feedback_added: "{name} を {app} に追加しました",
-                header_additive: "クリックして設定に追加",
-                additive_unavailable: "設定ファイルを読み取れません",
-                added_count: "{count} 件追加済み",
-                added_label: "追加済み",
-                tier_five_hour: "5時間",
-                tier_weekly: "週間",
-                tier_fable: "Fable",
-                tier_monthly: "月間",
-                tier_kimi_monthly_total: "月間合計",
-                tier_kimi_monthly_code: "月間コーディング",
-                tier_thirty_day: "30日間",
-                tier_credits: "クレジット",
-                tier_gemini_pro: "Pro",
-                tier_gemini_flash: "Flash",
-                tier_gemini_flash_lite: "Flash Lite",
-                tier_premium: "Credits",
-                tier_agy_gemini_five_hour: "Gemini 5時間",
-                tier_agy_gemini_weekly: "Gemini 週間",
-                tier_agy_third_party_five_hour: "Claude 5時間",
-                tier_agy_third_party_weekly: "Claude 週間",
-                tier_agy_argon_weekly: "Argon 週間",
-                tier_left: "{label} 残り {value}%",
-                tier_used: "{label} 使用済み {value}%",
-                tier_used_up: "{label} 使い切り",
-                balance: "残高 {value}",
-                plan_expired: "プラン期限切れ",
-                used_amount: "使用 {value}",
-                quota_failed: "残量を取得できません",
-                quota_failed_login_expired: "残量を取得できません：ログインの期限切れ",
-                quota_failed_token_refresh_pending: "残量を取得できません：トークンの更新待ち",
-                reset_on_date: "{label}の枠は {when} にリセット",
-                reset_at_time: "{label}の枠は {when} にリセット",
-                date_format: "%-m月%-d日",
-                quota_used: false,
-            },
-            "zh-TW" => Self {
-                show_main: "開啟 CC Switch",
-                open_website: "開啟官方網站",
-                lightweight_mode: "輕量模式",
-                quit: "退出 CC Switch",
-                quit_stops_routing: "退出 CC Switch（路由服務會停止）",
-                install_update: "重新啟動並更新到 v{version}",
-                projects_label: "專案",
-                no_project_label: "不使用專案",
-                header_direct: "直連",
-                header_route: "路由",
-                header_failover: "路由 · 故障轉移開啟中",
-                header_stack: "聚合 · 預設供應商",
-                header_stack_default: "聚合 · 預設 {name}",
-                failover_note: "依佇列自動選擇，要調整請到應用頁",
-                mode_route: "路由",
-                mode_stack: "聚合",
-                needs_routing_suffix: "（需要路由）…",
-                official_blocked_suffix: "（官方訂閱不經過路由）",
-                direct_only_suffix: "（只能直連）",
-                open_app_page: "開啟 {app} 頁面",
-                add_provider: "新增供應商…",
-                almost_out: "快用完",
-                needs_attention: "需要處理",
-                problem_service_down: "路由服務沒在執行（連接埠 {port}）",
-                problem_attach_failed: "{app}：上次的{mode}沒能接上，已回到直連",
-                problem_switch_failed: "{app} 沒切換成功：{reason}",
-                problem_more: "還有 {count} 個問題，開啟 CC Switch 查看",
-                tooltip_problem: "CC Switch · 需要處理：{problem}",
-                feedback_switched: "{app} 已切換到 {name}，重新啟動 {app} 後生效",
-                feedback_stack_default: "{app} 的預設供應商改為 {name}，重新啟動 {app} 後生效",
-                feedback_profile: "已把專案「{name}」套用到 {app}",
-                feedback_added: "已把 {name} 新增至 {app}",
-                header_additive: "點一家新增至設定",
-                additive_unavailable: "讀不到設定檔",
-                added_count: "已新增 {count} 家",
-                added_label: "已新增",
-                tier_five_hour: "5 小時",
-                tier_weekly: "每週",
-                tier_fable: "Fable",
-                tier_monthly: "每月",
-                tier_kimi_monthly_total: "月總額度",
-                tier_kimi_monthly_code: "月程式設計額度",
-                tier_thirty_day: "30 天",
-                tier_credits: "額度",
-                tier_gemini_pro: "Pro",
-                tier_gemini_flash: "Flash",
-                tier_gemini_flash_lite: "Flash Lite",
-                tier_premium: "Credits",
-                tier_agy_gemini_five_hour: "Gemini 5 小時",
-                tier_agy_gemini_weekly: "Gemini 每週",
-                tier_agy_third_party_five_hour: "Claude 5 小時",
-                tier_agy_third_party_weekly: "Claude 每週",
-                tier_agy_argon_weekly: "Argon 每週",
-                tier_left: "{labelSp}剩餘 {value}%",
-                tier_used: "{labelSp}已用 {value}%",
-                tier_used_up: "{labelSp}已用完",
-                balance: "餘額 {value}",
-                plan_expired: "方案已過期",
-                used_amount: "已使用 {value}",
-                quota_failed: "額度查詢失敗",
-                quota_failed_login_expired: "額度查詢失敗：登入已過期",
-                quota_failed_token_refresh_pending: "額度查詢失敗：權杖待重新整理",
-                reset_on_date: "{labelSp}額度 {when}重置",
-                reset_at_time: "{labelSp}額度 {when} 重置",
-                date_format: "%-m 月 %-d 日",
-                quota_used: false,
-            },
-            _ => Self {
-                show_main: "打开 CC Switch",
-                open_website: "打开官方网站",
-                lightweight_mode: "轻量模式",
-                quit: "退出 CC Switch",
-                quit_stops_routing: "退出 CC Switch（路由服务会停止）",
-                install_update: "重启并更新到 v{version}",
-                projects_label: "项目",
-                no_project_label: "不使用项目",
-                header_direct: "直连",
-                header_route: "路由",
-                header_failover: "路由 · 故障转移开启中",
-                header_stack: "聚合 · 默认供应商",
-                header_stack_default: "聚合 · 默认 {name}",
-                failover_note: "按队列自动选择，要调整请到应用页",
-                mode_route: "路由",
-                mode_stack: "聚合",
-                needs_routing_suffix: "（需要路由）…",
-                official_blocked_suffix: "（官方订阅不经过路由）",
-                direct_only_suffix: "（只能直连）",
-                open_app_page: "打开 {app} 页面",
-                add_provider: "添加供应商…",
-                almost_out: "快用完",
-                needs_attention: "需要处理",
-                problem_service_down: "路由服务没在运行（端口 {port}）",
-                problem_attach_failed: "{app}：上次的{mode}没能接上，已回到直连",
-                problem_switch_failed: "{app} 没切换成功：{reason}",
-                problem_more: "还有 {count} 个问题，打开 CC Switch 查看",
-                tooltip_problem: "CC Switch · 需要处理：{problem}",
-                feedback_switched: "{app} 已切换到 {name}，重启 {app} 后生效",
-                feedback_stack_default: "{app} 的默认供应商改为 {name}，重启 {app} 后生效",
-                feedback_profile: "已把项目「{name}」用到 {app}",
-                feedback_added: "已把 {name} 添加到 {app}",
-                header_additive: "点一家添加到配置",
-                additive_unavailable: "读不到配置文件",
-                added_count: "已添加 {count} 家",
-                added_label: "已添加",
-                tier_five_hour: "5 小时",
-                tier_weekly: "每周",
-                tier_fable: "Fable",
-                tier_monthly: "每月",
-                tier_kimi_monthly_total: "月总额度",
-                tier_kimi_monthly_code: "月编程额度",
-                tier_thirty_day: "30 天",
-                tier_credits: "额度",
-                tier_gemini_pro: "Pro",
-                tier_gemini_flash: "Flash",
-                tier_gemini_flash_lite: "Flash Lite",
-                tier_premium: "Credits",
-                tier_agy_gemini_five_hour: "Gemini 5 小时",
-                tier_agy_gemini_weekly: "Gemini 每周",
-                tier_agy_third_party_five_hour: "Claude 5 小时",
-                tier_agy_third_party_weekly: "Claude 每周",
-                tier_agy_argon_weekly: "Argon 每周",
-                tier_left: "{labelSp}剩余 {value}%",
-                tier_used: "{labelSp}已用 {value}%",
-                tier_used_up: "{labelSp}已用完",
-                balance: "余额 {value}",
-                plan_expired: "套餐已过期",
-                used_amount: "已使用 {value}",
-                quota_failed: "额度查询失败",
-                quota_failed_login_expired: "额度查询失败：登录已过期",
-                quota_failed_token_refresh_pending: "额度查询失败：令牌待刷新",
-                reset_on_date: "{labelSp}额度 {when}重置",
-                reset_at_time: "{labelSp}额度 {when} 重置",
-                date_format: "%-m 月 %-d 日",
-                quota_used: false,
-            },
+    pub fn from_language(_language: &str) -> Self {
+        Self {
+            show_main: "打开 CC Switch",
+            open_website: "打开官方网站",
+            lightweight_mode: "轻量模式",
+            quit: "退出 CC Switch",
+            quit_stops_routing: "退出 CC Switch（路由服务会停止）",
+            install_update: "重启并更新到 v{version}",
+            header_direct: "直连",
+            header_route: "路由",
+            header_failover: "路由 · 故障转移开启中",
+            header_stack: "聚合 · 默认供应商",
+            header_stack_default: "聚合 · 默认 {name}",
+            failover_note: "按队列自动选择，要调整请到应用页",
+            mode_route: "路由",
+            mode_stack: "聚合",
+            needs_routing_suffix: "（需要路由）…",
+            official_blocked_suffix: "（官方订阅不经过路由）",
+            direct_only_suffix: "（只能直连）",
+            open_app_page: "打开 {app} 页面",
+            add_provider: "添加供应商…",
+            almost_out: "快用完",
+            needs_attention: "需要处理",
+            problem_service_down: "路由服务没在运行（端口 {port}）",
+            problem_attach_failed: "{app}：上次的{mode}没能接上，已回到直连",
+            problem_switch_failed: "{app} 没切换成功：{reason}",
+            problem_more: "还有 {count} 个问题，打开 CC Switch 查看",
+            tooltip_problem: "CC Switch · 需要处理：{problem}",
+            feedback_switched: "{app} 已切换到 {name}，重启 {app} 后生效",
+            feedback_stack_default: "{app} 的默认供应商改为 {name}，重启 {app} 后生效",
+            feedback_added: "已把 {name} 添加到 {app}",
+            header_additive: "点一家添加到配置",
+            additive_unavailable: "读不到配置文件",
+            added_count: "已添加 {count} 家",
+            added_label: "已添加",
+            tier_five_hour: "5 小时",
+            tier_weekly: "每周",
+            tier_fable: "Fable",
+            tier_monthly: "每月",
+            tier_kimi_monthly_total: "月总额度",
+            tier_kimi_monthly_code: "月编程额度",
+            tier_thirty_day: "30 天",
+            tier_credits: "额度",
+            tier_premium: "Credits",
+            tier_agy_gemini_five_hour: "Gemini 5 小时",
+            tier_agy_gemini_weekly: "Gemini 每周",
+            tier_agy_third_party_five_hour: "Claude 5 小时",
+            tier_agy_third_party_weekly: "Claude 每周",
+            tier_agy_argon_weekly: "Argon 每周",
+            tier_left: "{labelSp}剩余 {value}%",
+            tier_used: "{labelSp}已用 {value}%",
+            tier_used_up: "{labelSp}已用完",
+            balance: "余额 {value}",
+            plan_expired: "套餐已过期",
+            used_amount: "已使用 {value}",
+            quota_failed: "额度查询失败",
+            quota_failed_login_expired: "额度查询失败：登录已过期",
+            quota_failed_token_refresh_pending: "额度查询失败：令牌待刷新",
+            reset_on_date: "{labelSp}额度 {when}重置",
+            reset_at_time: "{labelSp}额度 {when} 重置",
+            date_format: "%-m 月 %-d 日",
+            quota_used: false,
         }
     }
 
-    /// 按设置里的语言取文案；没设过语言（首次安装）时按系统区域，而不是固定简体。
+    /// 取托盘文案（固定简体中文，仅保留 `quota_shows_used` 偏好）。
     fn current() -> Self {
         let settings = crate::settings::get_settings();
-        let language = match settings.language.as_deref() {
-            Some(lang) => lang,
-            None => detect_system_tray_language(),
-        };
         Self {
             quota_used: settings.quota_shows_used(),
-            ..Self::from_language(language)
+            ..Self::from_language("zh")
         }
     }
 }
 
-/// 托盘用的语言：设置里的语言，没设过时按系统区域（托盘面板的文案也跟它走）。
+/// 托盘用的语言（固定简体中文 `zh`）。
 pub(crate) fn tray_language() -> String {
-    crate::settings::get_settings()
-        .language
-        .unwrap_or_else(|| detect_system_tray_language().to_string())
+    "zh".to_string()
 }
 
 /// 按占位符填模板。
@@ -826,9 +281,6 @@ enum TierGroup {
     KimiMonthlyTotal,
     KimiMonthlyCode,
     Credits,
-    GeminiPro,
-    GeminiFlash,
-    GeminiFlashLite,
     Premium,
     /// Antigravity：Gemini、Claude/GPT（共用额度）各有 5 小时和每周两档，Pro 档另有 Argon 每周。
     /// 每档各一行，同主界面卡片（曾按模型合成一行只留用得多的那档，周限就看不到了）。
@@ -857,9 +309,6 @@ const TIER_GROUPS: &[(TierGroup, &[&str])] = {
         (TierGroup::KimiMonthlyTotal, &[s::TIER_KIMI_MONTHLY_TOTAL]),
         (TierGroup::KimiMonthlyCode, &[s::TIER_KIMI_MONTHLY_CODE]),
         (TierGroup::Credits, &[s::TIER_CREDITS]),
-        (TierGroup::GeminiPro, &[s::TIER_GEMINI_PRO]),
-        (TierGroup::GeminiFlash, &[s::TIER_GEMINI_FLASH]),
-        (TierGroup::GeminiFlashLite, &[s::TIER_GEMINI_FLASH_LITE]),
         (TierGroup::Premium, &["premium"]),
         (
             TierGroup::AgyGeminiFiveHour,
@@ -896,9 +345,6 @@ fn tier_label(texts: &TrayTexts, group: TierGroup, tier_name: &str) -> &'static 
         TierGroup::KimiMonthlyTotal => texts.tier_kimi_monthly_total,
         TierGroup::KimiMonthlyCode => texts.tier_kimi_monthly_code,
         TierGroup::Credits => texts.tier_credits,
-        TierGroup::GeminiPro => texts.tier_gemini_pro,
-        TierGroup::GeminiFlash => texts.tier_gemini_flash,
-        TierGroup::GeminiFlashLite => texts.tier_gemini_flash_lite,
         TierGroup::Premium => texts.tier_premium,
         TierGroup::AgyGeminiFiveHour => texts.tier_agy_gemini_five_hour,
         TierGroup::AgyGeminiWeekly => texts.tier_agy_gemini_weekly,
@@ -919,9 +365,6 @@ fn tier_short_label(texts: &TrayTexts, group: TierGroup, tier_name: &str) -> &'s
         TierGroup::KimiMonthlyTotal => "Mo total",
         TierGroup::KimiMonthlyCode => "Mo code",
         TierGroup::Credits => texts.tier_credits,
-        TierGroup::GeminiPro => "Pro",
-        TierGroup::GeminiFlash => "Flash",
-        TierGroup::GeminiFlashLite => "Lite",
         TierGroup::Premium => "Credits",
         // Antigravity 每档一行，短名带上窗口才分得清（列宽随最长短名放宽，见面板 `shortLabelWidth`）
         TierGroup::AgyGeminiFiveHour => "Gemini 5h",
@@ -1252,27 +695,6 @@ fn managed_codex_account_id(provider: &Provider) -> Option<String> {
     None
 }
 
-/// xAI OAuth 卡（Claude Code、Codex 等经路由用授权中心 xAI 账号的卡）的额度属于哪个账号：
-/// 绑定的账号，没绑时同卡片（`XaiOauthQuotaFooter`）用授权中心的默认账号。卡片查到的额度由
-/// `get_xai_oauth_quota` 按解析出的账号写进托盘缓存。
-fn xai_oauth_account_id(provider: &Provider) -> Option<String> {
-    if !provider.is_xai_oauth() {
-        return None;
-    }
-    provider
-        .meta
-        .as_ref()
-        .and_then(|meta| meta.managed_account_id_for("xai_oauth"))
-        .map(|id| id.trim().to_string())
-        .filter(|id| !id.is_empty())
-        .or_else(|| {
-            crate::proxy::providers::xai_oauth_auth::labels_on_disk(
-                &crate::config::get_app_config_dir(),
-            )
-            .1
-        })
-}
-
 /// Claude 官方卡绑了授权中心的账号（同前端 ProviderCard 的 `claudeBoundAccountId`）。
 fn claude_bound_account_id(app_type: &AppType, provider: &Provider) -> Option<String> {
     if *app_type != AppType::Claude || !is_official_account(app_type, provider) {
@@ -1309,8 +731,6 @@ enum TrayUsageSource {
     ManagedCodex(String),
     /// 绑了账号的 Claude 官方卡：按绑定的账号取，不读客户端默认登录的应用级缓存。
     ClaudeAccount(String),
-    /// 授权中心的 xAI 账号（绑了账号的 Grok 官方卡、xAI OAuth 卡）：按账号取，不读应用级订阅缓存。
-    XaiAccount(String),
     /// 绑了授权中心账号的 Antigravity 官方卡：按账号取（同前端 `AgyAccountQuotaFooter`）。
     AgyAccount(String),
     /// 客户端自己登录的官方订阅：和供应商卡片读写同一份应用级订阅缓存。
@@ -1345,16 +765,9 @@ fn tray_usage_source(app_type: &AppType, provider: &Provider) -> Option<TrayUsag
     if is_copilot_proxy(app_type, provider) {
         return Some(TrayUsageSource::Script);
     }
-    // 绑了托管账号的卡（Codex、Claude 官方、Grok 官方、xAI OAuth）按账号取额度
+    // 绑了托管账号的卡（Codex、Claude 官方）按账号取额度
     let bound = match app_type {
-        // xAI OAuth 卡在哪个应用下都按 xAI 账号取（同卡片），聚合成员也一样（#9899）
-        _ if provider.is_xai_oauth() => {
-            xai_oauth_account_id(provider).map(TrayUsageSource::XaiAccount)
-        }
         AppType::Codex => managed_codex_account_id(provider).map(TrayUsageSource::ManagedCodex),
-        // Grok 官方卡绑了授权中心的 xAI 账号（同前端 ProviderCard 的 `grokBoundAccountId`）
-        AppType::GrokBuild => crate::services::provider::grok_direct::bound_account(provider)
-            .map(TrayUsageSource::XaiAccount),
         _ => claude_bound_account_id(app_type, provider).map(TrayUsageSource::ClaudeAccount),
     };
     if let Some(source) = bound {
@@ -1368,9 +781,7 @@ fn tray_usage_source(app_type: &AppType, provider: &Provider) -> Option<TrayUsag
             .unwrap_or(true);
         return enabled.then_some(source);
     }
-    // xAI OAuth 的额度属于 SuperGrok 账号，不是所在应用的客户端登录：授权中心里一个账号都
-    // 没有时退回脚本路径，不读应用级订阅缓存。
-    if provider_uses_official_subscription(provider) && !provider.is_xai_oauth() {
+    if provider_uses_official_subscription(provider) {
         return Some(TrayUsageSource::Subscription);
     }
     (provider.has_usage_script_enabled()
@@ -1426,12 +837,6 @@ fn cached_usage_view(
             .with_claude_account(account_id, |quota| format_subscription_quota(texts, quota))
             .flatten();
     }
-    if let Some(TrayUsageSource::XaiAccount(account_id)) = source {
-        // 同上：没查到这个号就不显示，不回落到 Grok CLI 登录的应用级缓存。
-        return usage_cache
-            .with_xai_account(account_id, |quota| format_subscription_quota(texts, quota))
-            .flatten();
-    }
     if let Some(TrayUsageSource::AgyAccount(account_id)) = source {
         // 同上：这个号不是 agy 现在登着的号时，是切走前最后一次查到的
         return usage_cache
@@ -1470,7 +875,7 @@ fn blocked_from_routing(app: &AppType, provider: &Provider) -> bool {
         && !crate::services::provider::official_provider_supports_proxy_takeover(app, provider)
 }
 
-/// Codex / Grok Build 配置里当前供应商的 `wire_api`；TOML 读不懂时退回唯一的一条赋值。
+/// Codex 配置里当前供应商的 `wire_api`；TOML 读不懂时退回唯一的一条赋值。
 fn codex_wire_api(config_text: &str) -> Option<String> {
     if let Ok(doc) = config_text.parse::<toml::Value>() {
         return crate::codex_config::active_provider_str(&doc, "wire_api").map(str::to_string);
@@ -1510,7 +915,7 @@ pub(crate) fn provider_needs_routing(app: &AppType, provider: &Provider) -> bool
         AppType::Claude => {
             managed_oauth || full_url || api_format.is_some_and(|f| f != "anthropic")
         }
-        AppType::Codex | AppType::GrokBuild => {
+        AppType::Codex => {
             managed_oauth
                 || full_url
                 || matches!(api_format, Some("openai_chat" | "anthropic"))
@@ -1556,14 +961,6 @@ struct ProviderEntry {
 }
 
 #[derive(Debug, Clone, PartialEq)]
-struct ProfileSection {
-    scope: &'static str,
-    /// (id, 名字)
-    items: Vec<(String, String)>,
-    current: Option<String>,
-}
-
-#[derive(Debug, Clone, PartialEq)]
 struct AppSnapshot {
     app: AppType,
     mode: TrayMode,
@@ -1581,7 +978,6 @@ struct AppSnapshot {
     /// 路由服务该在跑却没在跑。
     service_down: bool,
     needs_attention: bool,
-    profiles: Option<ProfileSection>,
 }
 
 impl AppSnapshot {
@@ -1664,7 +1060,6 @@ struct TrayAccountLabels {
     claude: HashMap<String, String>,
     codex: ManagedAccountLabels,
     copilot: ManagedAccountLabels,
-    xai: ManagedAccountLabels,
     /// 授权中心的 Antigravity 账号（内存里最后一次读到的账号表，不碰钥匙串）
     agy: HashMap<String, String>,
 }
@@ -1678,9 +1073,6 @@ impl TrayAccountLabels {
             ),
             copilot: ManagedAccountLabels::from_parts(
                 crate::proxy::providers::copilot_auth::labels_on_disk(data_dir),
-            ),
-            xai: ManagedAccountLabels::from_parts(
-                crate::proxy::providers::xai_oauth_auth::labels_on_disk(data_dir),
             ),
             agy: crate::services::agy_account::last_known_status()
                 .map(|status| {
@@ -1752,13 +1144,6 @@ fn provider_account_label(
             .resolve(bound.as_deref(), true)
             .map(str::to_string);
     }
-    if *app == AppType::GrokBuild {
-        // Grok 官方卡只在绑了授权中心 xAI 账号时显示该账号；未绑定的跟随 Grok CLI 自己的登录，
-        // 不回落授权中心默认账号（同前端 GrokBoundAccountLine）。
-        if let Some(id) = crate::services::provider::grok_direct::bound_account(provider) {
-            return accounts.xai.resolve(Some(&id), false).map(str::to_string);
-        }
-    }
     if *app == AppType::Agy {
         // 只在绑了号时显示该号；没绑的跟随 agy 当前登录，不猜是哪个号
         if let Some(id) = agy_bound_account_id(provider) {
@@ -1769,13 +1154,6 @@ fn provider_account_label(
         let bound = trimmed_managed_account_id(provider, "github_copilot");
         return accounts
             .copilot
-            .resolve(bound.as_deref(), true)
-            .map(str::to_string);
-    }
-    if provider.is_xai_oauth() {
-        let bound = trimmed_managed_account_id(provider, "xai_oauth");
-        return accounts
-            .xai
             .resolve(bound.as_deref(), true)
             .map(str::to_string);
     }
@@ -1832,10 +1210,6 @@ fn provider_opens_app(app: &AppType, provider: &Provider) -> bool {
             provider.has_official_category()
                 || !crate::copilot_config::is_byok_settings(&provider.settings_config)
         }
-        AppType::WorkBuddy => crate::workbuddy_config::is_official_provider(provider),
-        AppType::Codebuddy => crate::codebuddy_config::is_official_provider(provider),
-        // Qoder 官方账号卡：换号要经授权中心，点了跳到应用页
-        AppType::Qoder => crate::services::provider::qoder::is_official(provider),
         _ => false,
     }
 }
@@ -1845,56 +1219,25 @@ fn has_current_provider(app: &AppType) -> bool {
     !app.spec().additive
 }
 
-/// 累加式应用已写进配置的那几家，和主界面 `isInConfig` 同一口径（OMO / OMO Slim 看当前启用的
-/// 那家）。读不到客户端配置时为 `None`，不让一份坏配置把整个托盘带崩。
+/// 累加式应用已写进配置的那几家，和主界面 `isInConfig` 同一口径。读不到客户端配置时为 `None`，
+/// 不让一份坏配置把整个托盘带崩。
 fn added_provider_ids(
-    db: &crate::database::Database,
+    _db: &crate::database::Database,
     app: &AppType,
     rows: &indexmap::IndexMap<String, Provider>,
 ) -> Option<Vec<String>> {
-    let live = match app {
-        AppType::OpenCode => crate::opencode_config::get_providers().and_then(|providers| {
-            let mut ids = Vec::new();
-            for (id, provider) in rows {
-                let added = match provider.category.as_deref() {
-                    Some(category @ ("omo" | "omo-slim")) => {
-                        db.is_omo_provider_current(app, id, category)?
-                    }
-                    _ => providers.contains_key(id),
-                };
-                if added {
-                    ids.push(id.clone());
-                }
-            }
-            Ok(ids)
-        }),
-        AppType::OpenClaw => crate::openclaw_config::get_providers()
-            .map(|providers| providers.keys().cloned().collect()),
-        AppType::Hermes => crate::hermes_config::get_providers()
-            .map(|providers| providers.keys().cloned().collect()),
-        AppType::Pi => crate::pi_config::read_pi_native_providers()
-            .map(|providers| providers.keys().cloned().collect()),
-        AppType::Omp => {
-            crate::omp_config::get_providers().map(|providers| providers.keys().cloned().collect())
-        }
-        AppType::ZCode => crate::zcode_config::get_providers()
-            .map(|providers| providers.keys().cloned().collect()),
-        // 两个版本共用卡片，按当前版本的 settings.json 现算
-        AppType::Qoder => crate::qoder_models::providers(crate::qoder_config::current_edition())
-            .map(|providers| providers.keys().cloned().collect()),
-        // 原生配置应用：标记跟着写入一起提交，不用读客户端文件。
-        _ => Ok(rows
-            .values()
-            .filter(|provider| {
-                provider
-                    .meta
-                    .as_ref()
-                    .and_then(|meta| meta.live_config_managed)
-                    == Some(true)
-            })
-            .map(|provider| provider.id.clone())
-            .collect()),
-    };
+    // 原生配置应用：标记跟着写入一起提交，不用读客户端文件。
+    let live: Result<Vec<String>, AppError> = Ok(rows
+        .values()
+        .filter(|provider| {
+            provider
+                .meta
+                .as_ref()
+                .and_then(|meta| meta.live_config_managed)
+                == Some(true)
+        })
+        .map(|provider| provider.id.clone())
+        .collect());
     match live {
         // 配置里可能有没导入的；官方登录卡不作为模型写入，也不计入已添加数量。
         Ok(ids) => Some(
@@ -1934,20 +1277,12 @@ fn tray_mode(app_state: &AppState, app: &AppType) -> TrayMode {
 fn collect_app_snapshot(
     app_state: &AppState,
     texts: &TrayTexts,
-    settings: &crate::settings::AppSettings,
     app: &AppType,
     service_running: Option<bool>,
-    profiles: &[crate::database::Profile],
     accounts: &TrayAccountLabels,
 ) -> Result<AppSnapshot, AppError> {
     // 读不出来的行不进托盘（没有能切换的内容），也不拖垮整个菜单。
     let rows = app_state.db.get_provider_rows(app)?.readable;
-    // 另一个版本收录的 Qoder 账号卡不显示（同主界面）
-    let rows = if *app == AppType::Qoder {
-        crate::services::provider::qoder::without_hidden_accounts(rows)
-    } else {
-        rows
-    };
     let providers: Vec<ProviderEntry> = sort_providers(&rows)
         .into_iter()
         .map(|(_, provider)| provider_entry(app, provider, accounts))
@@ -2005,23 +1340,6 @@ fn collect_app_snapshot(
         usage_view(&app_state.usage_cache, texts, app, provider, id)
     });
 
-    let profiles = crate::services::profile::ProfileScope::for_app(app)
-        .filter(|_| settings.show_profile_switcher && !profiles.is_empty())
-        .map(|scope| -> Result<ProfileSection, AppError> {
-            Ok(ProfileSection {
-                scope: scope.as_str(),
-                items: profiles
-                    .iter()
-                    .map(|profile| (profile.id.clone(), profile.name.clone()))
-                    .collect(),
-                current: app_state
-                    .db
-                    .get_current_profile_id(scope.as_str())?
-                    .filter(|id| !id.is_empty()),
-            })
-        })
-        .transpose()?;
-
     let mut snapshot = AppSnapshot {
         app: app.clone(),
         mode,
@@ -2033,7 +1351,6 @@ fn collect_app_snapshot(
         quota,
         service_down: false,
         needs_attention: false,
-        profiles,
     };
     snapshot.service_down = service_running == Some(false) && snapshot.uses_service();
     Ok(snapshot)
@@ -2167,16 +1484,13 @@ fn mark_attention(snapshots: &mut [AppSnapshot], problems: &[TrayProblem]) {
 /// 反馈行显示多久（Linux 没有点击事件，只按时间）。
 const FEEDBACK_TTL: std::time::Duration = std::time::Duration::from_secs(2 * 60);
 
-/// 托盘里做完一个要重启才生效（或应用了项目）的操作后，下次打开菜单时最上面那行灰字。
-/// 存结构不存文字：语言改了照样按新语言写。
+/// 托盘里做完一个要重启才生效的操作后，下次打开菜单时最上面那行灰字。
 #[derive(Debug, Clone, PartialEq)]
 enum TrayFeedback {
-    /// Codex / Gemini CLI / Grok Build / Antigravity 直连切换，或 Claude Desktop 切换。
+    /// Codex / Antigravity 直连切换，或 Claude Desktop 切换。
     Switched { app: AppType, name: String },
     /// 聚合换默认：发布给客户端的模型列表跟着变。
     StackDefault { app: AppType, name: String },
-    /// 应用项目：同时改了供应商、MCP、Skills、提示词。
-    ProfileApplied { app: AppType, name: String },
     /// 累加式应用添加了一家。
     Added { app: AppType, name: String },
 }
@@ -2205,12 +1519,7 @@ fn switch_feedback(app: &AppType, mode: TrayMode, name: String) -> Option<TrayFe
                 name,
             })
         }
-        TrayMode::Direct
-            if matches!(
-                app,
-                AppType::Codex | AppType::Gemini | AppType::GrokBuild | AppType::Agy
-            ) =>
-        {
+        TrayMode::Direct if matches!(app, AppType::Codex | AppType::Agy) => {
             Some(TrayFeedback::Switched {
                 app: app.clone(),
                 name,
@@ -2268,7 +1577,6 @@ fn feedback_text(texts: &TrayTexts, feedback: &TrayFeedback) -> String {
     let (template, app, name) = match feedback {
         TrayFeedback::Switched { app, name } => (texts.feedback_switched, app, name),
         TrayFeedback::StackDefault { app, name } => (texts.feedback_stack_default, app, name),
-        TrayFeedback::ProfileApplied { app, name } => (texts.feedback_profile, app, name),
         TrayFeedback::Added { app, name } => (texts.feedback_added, app, name),
     };
     fill(
@@ -2621,28 +1929,6 @@ fn app_children(
         children.push(TrayEntry::item(format!("nav:app:{app}:quota"), note));
     }
 
-    if let Some(profiles) = &snapshot.profiles {
-        children.push(TrayEntry::Separator);
-        children.push(TrayEntry::label(
-            format!("info:{app}:projects"),
-            texts.projects_label,
-        ));
-        children.push(TrayEntry::check(
-            format!("profile_none_{}", profiles.scope),
-            texts.no_project_label,
-            true,
-            profiles.current.is_none(),
-        ));
-        for (id, name) in &profiles.items {
-            children.push(TrayEntry::check(
-                format!("profile_{}_{id}", profiles.scope),
-                truncate_chars(name, MAX_NAME_CHARS),
-                true,
-                profiles.current.as_deref() == Some(id.as_str()),
-            ));
-        }
-    }
-
     children.push(TrayEntry::Separator);
     children.push(TrayEntry::item(
         format!("nav:app:{app}"),
@@ -2757,17 +2043,12 @@ fn collect_snapshots(
 ) -> Result<(Vec<AppSnapshot>, Vec<TrayProblem>), AppError> {
     let settings = crate::settings::get_settings();
     let running = service_running(app_state);
-    let profiles = if settings.show_profile_switcher {
-        app_state.db.get_all_profiles()?
-    } else {
-        Vec::new()
-    };
 
     let accounts = TrayAccountLabels::load_from_disk(&crate::config::get_app_config_dir());
     let mut snapshots = Vec::new();
     for app in &shown_tray_apps(&settings) {
         snapshots.push(collect_app_snapshot(
-            app_state, texts, &settings, app, running, &profiles, &accounts,
+            app_state, texts, app, running, &accounts,
         )?);
     }
 
@@ -2982,7 +2263,6 @@ fn cached_reset_credits(
         }
         TrayUsageSource::Subscription => usage_cache.with_subscription(app_type, count).flatten(),
         TrayUsageSource::ClaudeAccount(_)
-        | TrayUsageSource::XaiAccount(_)
         | TrayUsageSource::AgyAccount(_)
         | TrayUsageSource::Script => None,
     }
@@ -3064,8 +2344,6 @@ fn panel_rows(
             });
             let kind = if provider.is_some() {
                 "provider"
-            } else if id.starts_with("profile_") {
-                "check"
             } else if enabled {
                 "item"
             } else {
@@ -3728,104 +3006,6 @@ pub fn show_main_window(app: &tauri::AppHandle) {
     }
 }
 
-/// 处理项目 Profile 托盘事件，返回是否已处理
-///
-/// 事件 id 形如 `profile_<scope>_<uuid>`（同一项目在各应用子菜单里各有一项，
-/// 应用时只作用于该分组）；`profile_none_<scope>` 表示某分组"不使用项目"
-/// （只清该分组标记，不动配置）。
-pub fn handle_profile_tray_event(app: &tauri::AppHandle, event_id: &str) -> bool {
-    let Some(suffix) = event_id.strip_prefix("profile_") else {
-        return false;
-    };
-
-    if let Some(scope_str) = suffix.strip_prefix("none_") {
-        let Ok(scope) = crate::services::profile::ProfileScope::parse(scope_str) else {
-            log::error!("未知的项目分组托盘事件: {event_id}");
-            return true;
-        };
-        // 与窗口里的项目命令同一把锁，否则窗口里 apply 收尾写指针会把这里的清除盖掉。
-        let app_handle = app.clone();
-        tauri::async_runtime::spawn_blocking(move || {
-            let _serial = crate::commands::PROFILE_LOCK.blocking_lock();
-            if let Some(app_state) = app_handle.try_state::<AppState>() {
-                if let Err(e) = app_state.db.set_current_profile_id(scope.as_str(), None) {
-                    log::error!("清除当前项目失败: {e}");
-                }
-            }
-            // 通知主窗口刷新（profileId=null 表示该分组已清除当前项目）
-            if let Err(e) = app_handle.emit(
-                "profile-applied",
-                serde_json::json!({ "profileId": null, "scope": scope.as_str() }),
-            ) {
-                log::error!("发射 profile-applied 事件失败: {e}");
-            }
-            refresh_tray_menu(&app_handle);
-        });
-        return true;
-    }
-
-    // scope 是固定枚举字符串（不含下划线），uuid 只含连字符，首个下划线即分界
-    let Some((scope_str, profile_id)) = suffix.split_once('_') else {
-        log::error!("无法解析项目托盘事件: {event_id}");
-        return true;
-    };
-    let Ok(scope) = crate::services::profile::ProfileScope::parse(scope_str) else {
-        log::error!("未知的项目分组托盘事件: {event_id}");
-        return true;
-    };
-
-    log::info!("应用项目: {profile_id}（{scope_str} 组）");
-    let app_handle = app.clone();
-    let profile_id = profile_id.to_string();
-    tauri::async_runtime::spawn_blocking(move || {
-        let _serial = crate::commands::PROFILE_LOCK.blocking_lock();
-        let Some(app_state) = app_handle.try_state::<AppState>() else {
-            return;
-        };
-        match crate::services::profile::ProfileService::apply(app_state.inner(), &profile_id, scope)
-        {
-            Ok(warnings) => {
-                for warning in &warnings {
-                    log::warn!("[Profile] 应用项目 {profile_id} 警告: {warning}");
-                }
-                for app_type in scope.apps() {
-                    clear_app_problems(app_type);
-                }
-                // 应用项目会同时改供应商、MCP、Skills、提示词，值得说一声。
-                let profile_name = app_state
-                    .db
-                    .get_profile(&profile_id)
-                    .ok()
-                    .flatten()
-                    .map(|profile| profile.name);
-                if let (Some(name), Some(app_type)) = (profile_name, scope.apps().first()) {
-                    record_feedback(
-                        &app_handle,
-                        TrayFeedback::ProfileApplied {
-                            app: app_type.clone(),
-                            name,
-                        },
-                    );
-                }
-                crate::commands::emit_profile_apply_events(
-                    &app_handle,
-                    app_state.inner(),
-                    &profile_id,
-                    scope,
-                );
-            }
-            Err(e) => {
-                log::error!("应用项目 {profile_id} 失败: {e}");
-                if let Some(app_type) = scope.apps().first() {
-                    record_switch_failure(app_type, e.to_string());
-                }
-                refresh_tray_menu(&app_handle);
-            }
-        }
-    });
-    true
-}
-
 /// 处理供应商托盘事件（`prov:<应用>:<供应商 id>`）
 pub fn handle_provider_tray_event(app: &tauri::AppHandle, event_id: &str) -> bool {
     let Some(rest) = event_id.strip_prefix("prov:") else {
@@ -3934,8 +3114,8 @@ fn handle_provider_click(
     })
 }
 
-/// 累加式应用点一家：和主界面的「添加 / 启用」同一条路（Kimi 的添加不改默认模型，其他走
-/// `switch`）。托盘只加不减：移除要确认，默认那家还不能移除，这些都留在主界面。
+/// 累加式应用点一家：和主界面的「添加 / 启用」同一条路。托盘只加不减：移除要确认，
+/// 默认那家还不能移除，这些都留在主界面。
 fn add_provider_from_tray(
     state: &AppState,
     app_type: &AppType,
@@ -3954,7 +3134,7 @@ fn add_provider_from_tray(
     if !addable {
         return Ok(ClickOutcome::Unchanged);
     }
-    if matches!(app_type, AppType::Kimi | AppType::Copilot) {
+    if *app_type == AppType::Copilot {
         crate::services::ProviderService::add_to_live_config(state, app_type.clone(), provider_id)?;
     } else {
         crate::services::ProviderService::switch(state, app_type.clone(), provider_id)?;
@@ -4052,9 +3232,6 @@ pub fn handle_tray_menu_event(app: &tauri::AppHandle, event_id: &str) {
         _ => {
             if let Some(navigation) = parse_nav_id(event_id) {
                 navigate(app, navigation);
-                return;
-            }
-            if handle_profile_tray_event(app, event_id) {
                 return;
             }
             if handle_provider_tray_event(app, event_id) {
@@ -4162,7 +3339,6 @@ pub(crate) async fn refresh_all_usage_in_tray(app: &tauri::AppHandle) {
             let app_clone = app.clone();
             let state = app.state::<AppState>();
             let copilot_state = app.state::<CopilotAuthState>();
-            let xai_state = app.state::<crate::commands::XaiOAuthState>();
             let provider_id = current_id.clone();
             let app_str = app_type_str.to_string();
             usage_futures.push(async move {
@@ -4182,18 +3358,6 @@ pub(crate) async fn refresh_all_usage_in_tray(app: &tauri::AppHandle) {
                         crate::commands::get_claude_account_quota(app_clone, state, account_id)
                             .await
                             .map(|_| ())
-                    }
-                    TrayUsageSource::XaiAccount(account_id) => {
-                        // 托盘不显示套餐，不多问那一次
-                        crate::commands::query_and_cache_xai_account(
-                            &app_clone,
-                            &state,
-                            &xai_state,
-                            Some(account_id),
-                            false,
-                        )
-                        .await
-                        .map(|_| ())
                     }
                     TrayUsageSource::AgyAccount(account_id) => {
                         // 只有 agy 现在登着的号会真的起 agy 查；别的号读切走前最后一次的
@@ -4227,7 +3391,6 @@ pub(crate) async fn refresh_all_usage_in_tray(app: &tauri::AppHandle) {
                         app_clone,
                         state,
                         copilot_state,
-                        xai_state,
                         provider_id.clone(),
                         app_str,
                     )
@@ -4354,7 +3517,6 @@ pub(crate) async fn refresh_panel_provider_usage(app: &tauri::AppHandle) {
                 app.clone(),
                 app.state::<AppState>(),
                 app.state::<CopilotAuthState>(),
-                app.state::<crate::commands::XaiOAuthState>(),
                 provider_id.clone(),
                 app_type.as_str().to_string(),
             )

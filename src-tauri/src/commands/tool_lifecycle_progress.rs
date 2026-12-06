@@ -306,7 +306,7 @@ mod tests {
         app.listen_any(TOOL_LIFECYCLE_PROGRESS_EVENT, move |event| {
             sink.lock().unwrap().push(event.payload().to_string());
         });
-        let progress = ToolLifecycleProgress::from_app(app.handle().clone(), &["gemini"]);
+        let progress = ToolLifecycleProgress::from_app(app.handle().clone(), &["claude"]);
         progress.queued();
         progress.running();
         progress.output("added 1 package".into());
@@ -314,9 +314,9 @@ mod tests {
         assert_eq!(
             *received,
             [
-                r#"{"tools":["gemini"],"stage":"queued"}"#,
-                r#"{"tools":["gemini"],"stage":"running"}"#,
-                r#"{"tools":["gemini"],"stage":"output","line":"added 1 package"}"#,
+                r#"{"tools":["claude"],"stage":"queued"}"#,
+                r#"{"tools":["claude"],"stage":"running"}"#,
+                r#"{"tools":["claude"],"stage":"output","line":"added 1 package"}"#,
             ]
         );
     }

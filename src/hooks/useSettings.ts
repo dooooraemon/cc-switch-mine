@@ -4,14 +4,9 @@ import { toast } from "@/lib/toast";
 import { useQueryClient } from "@tanstack/react-query";
 import { providersApi, settingsApi } from "@/lib/api";
 import { syncCurrentProvidersLiveSafe } from "@/utils/postChangeSync";
-import {
-  invalidatePiDirectoryCaches,
-  useSettingsQuery,
-  useSaveSettingsMutation,
-} from "@/lib/query";
+import { useSettingsQuery, useSaveSettingsMutation } from "@/lib/query";
 import { CLAUDE_DESKTOP_STATUS_QUERY_KEY } from "@/lib/query/queries";
 import { pluginKeys } from "@/hooks/usePlugins";
-import { qoderKeys } from "@/lib/api/qoder";
 import type { Settings } from "@/types";
 import {
   ALL_DIRECTORY_FIELDS,
@@ -130,7 +125,7 @@ export function useSettings(options?: UseSettingsOptions): UseSettingsResult {
       Object.fromEntries(
         DIRECTORY_APPS.map(({ app }) => [
           app,
-          sanitizeDir(data?.[directoryFieldForApp(app, data, i18n?.language)]),
+          sanitizeDir(data?.[directoryFieldForApp(app)]),
         ]),
       ),
     );
@@ -210,14 +205,8 @@ export function useSettings(options?: UseSettingsOptions): UseSettingsResult {
       }
 
       try {
-        const {
-          webdavSync: _ignoredWebdavSync,
-          s3Sync: _ignoredS3Sync,
-          ...restSettings
-        } = mergedSettings;
-
         const payload: Settings = {
-          ...restSettings,
+          ...mergedSettings,
           ...sanitizeDirectoryFields(mergedSettings),
           language: mergedSettings.language,
         };
@@ -329,14 +318,9 @@ export function useSettings(options?: UseSettingsOptions): UseSettingsResult {
       try {
         const sanitizedAppDir = sanitizeDir(appConfigDir);
         const previousAppDir = initialAppConfigDir;
-        const {
-          webdavSync: _ignoredWebdavSync,
-          s3Sync: _ignoredS3Sync,
-          ...restSettings
-        } = mergedSettings;
 
         const payload: Settings = {
-          ...restSettings,
+          ...mergedSettings,
           ...sanitizeDirectoryFields(mergedSettings),
           language: mergedSettings.language,
         };
@@ -438,25 +422,6 @@ export function useSettings(options?: UseSettingsOptions): UseSettingsResult {
             );
           }
         }
-        if (dirChanged("piConfigDir")) {
-          await invalidatePiDirectoryCaches(queryClient);
-        }
-        if (dirChanged("ompConfigDir")) {
-          await invalidatePiDirectoryCaches(queryClient, "omp");
-        }
-        if (dirChanged("dshConfigDir")) {
-          await Promise.all([
-            queryClient.invalidateQueries({ queryKey: ["providers", "dsh"] }),
-            queryClient.invalidateQueries({
-              queryKey: ["skills", "installed"],
-            }),
-            queryClient.invalidateQueries({ queryKey: ["sessions"] }),
-            // DSH_ACCOUNT_STATUS_KEY：登录凭据也在 DSH 主目录里，不刷新会显示旧目录的账号
-            queryClient.invalidateQueries({
-              queryKey: ["dsh-account-status"],
-            }),
-          ]);
-        }
         const invalidations: Promise<void>[] = [];
         const invalidate = (queryKey: readonly unknown[]) => {
           invalidations.push(queryClient.invalidateQueries({ queryKey }));
@@ -465,15 +430,6 @@ export function useSettings(options?: UseSettingsOptions): UseSettingsResult {
         if (dirChanged("claudeDesktopConfigDir")) {
           invalidate(["providers", "claude-desktop"]);
           invalidate(CLAUDE_DESKTOP_STATUS_QUERY_KEY);
-        }
-        if (dirChanged("mcodeConfigDir")) {
-          invalidate(["providers", "mcode"]);
-          invalidate(pluginKeys.installed("mcode"));
-          invalidateSkillsAndSessions = true;
-        }
-        if (dirChanged("kimiConfigDir")) {
-          invalidate(["providers", "kimi"]);
-          invalidateSkillsAndSessions = true;
         }
         if (dirChanged("agyConfigDir")) {
           invalidate(["providers", "agy"]);
@@ -484,20 +440,6 @@ export function useSettings(options?: UseSettingsOptions): UseSettingsResult {
         if (dirChanged("copilotConfigDir")) {
           invalidate(["providers", "copilot"]);
           invalidate(["copilot", "cli-signed-in-account"]);
-          invalidateSkillsAndSessions = true;
-        }
-        if (dirChanged("workbuddyConfigDir")) {
-          invalidate(["providers", "workbuddy"]);
-          invalidate(["config-status", "workbuddy"]);
-          invalidateSkillsAndSessions = true;
-        }
-        if (dirChanged("codebuddyConfigDir")) {
-          invalidate(["providers", "codebuddy"]);
-          invalidateSkillsAndSessions = true;
-        }
-        if (dirChanged("qoderConfigDir") || dirChanged("qoderCnConfigDir")) {
-          invalidate(["providers", "qoder"]);
-          invalidate(qoderKeys.all);
           invalidateSkillsAndSessions = true;
         }
         if (invalidateSkillsAndSessions) {

@@ -11,17 +11,7 @@ import type { ProviderPreset } from "@/config/claudeProviderPresets";
 import type { CodexProviderPreset } from "@/config/codexProviderPresets";
 import type { GeminiProviderPreset } from "@/config/geminiProviderPresets";
 import type { ClaudeDesktopProviderPreset } from "@/config/claudeDesktopProviderPresets";
-import type { OpenCodeProviderPreset } from "@/config/opencodeProviderPresets";
-import type { OpenClawProviderPreset } from "@/config/openclawProviderPresets";
-import type { HermesProviderPreset } from "@/config/hermesProviderPresets";
-import type { McodeProviderPreset } from "@/config/mcodeProviderPresets";
-import type { KimiProviderPreset } from "@/config/kimiProviderPresets";
 import type { CopilotProviderPreset } from "@/config/copilotProviderPresets";
-import type { WorkBuddyProviderPreset } from "@/config/workbuddyProviderPresets";
-import type { CodebuddyProviderPreset } from "@/config/codebuddyProviderPresets";
-import type { PiProviderPreset } from "@/config/piProviderPresets";
-import type { OmpProviderPreset } from "@/config/ompProviderPresets";
-import type { QoderProviderPreset } from "@/config/qoderProviderPresets";
 import type { ProviderCategory } from "@/types";
 import type { AppId } from "@/lib/api";
 import {
@@ -73,17 +63,7 @@ export type AnyPreset =
   | CodexProviderPreset
   | GeminiProviderPreset
   | ClaudeDesktopProviderPreset
-  | OpenCodeProviderPreset
-  | OpenClawProviderPreset
-  | HermesProviderPreset
-  | PiProviderPreset
-  | McodeProviderPreset
-  | KimiProviderPreset
-  | OmpProviderPreset
-  | CopilotProviderPreset
-  | WorkBuddyProviderPreset
-  | CodebuddyProviderPreset
-  | QoderProviderPreset;
+  | CopilotProviderPreset;
 
 export type PresetEntry = {
   id: string;

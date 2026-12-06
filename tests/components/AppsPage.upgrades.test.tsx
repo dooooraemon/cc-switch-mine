@@ -1,7 +1,6 @@
 import {
   act,
   fireEvent,
-  renderHook,
   screen,
   waitFor,
   within,
@@ -27,10 +26,6 @@ import {
 
 const mocks = vi.hoisted(() => ({
   getToolVersions: vi.fn(),
-  getConfigStatus: vi.fn(async () => ({
-    exists: true,
-    path: "/home/me/.workbuddy",
-  })),
   getAgyDesktopStatus: vi.fn(async () => ({
     supported: true,
     installed: false,
@@ -92,7 +87,7 @@ vi.mock("sonner", () => ({ toast: mocks }));
 vi.mock("@/lib/clipboard", () => ({ copyText: mocks.copyText }));
 
 const state = createToolState();
-const { upgraded, missing, outdated } = state;
+const { upgraded, missing } = state;
 
 registerScrollIntoViewStub();
 
@@ -134,7 +129,7 @@ describe("AppsPage concurrent CLI upgrades", () => {
     expect(mocks.runToolLifecycleAction).toHaveBeenCalledTimes(2);
     expect(updateButton("Claude Code")).toBeDisabled();
     expect(updateButton("Codex")).toBeDisabled();
-    expect(updateButton("Gemini CLI")).toBeEnabled();
+    expect(updateButton("Antigravity CLI")).toBeEnabled();
 
     await act(async () => codexRun.resolve());
     expect(isReady("Codex")).toBe(true);
@@ -146,7 +141,7 @@ describe("AppsPage concurrent CLI upgrades", () => {
 
   it("submits the remaining tools while a single upgrade is already running", async () => {
     const runs = new Map(
-      ["claude", "codex", "gemini"].map((name) => [name, deferred<void>()]),
+      ["claude", "codex", "agy"].map((name) => [name, deferred<void>()]),
     );
     mocks.runToolLifecycleAction.mockImplementation(
       async ([tool]: string[]) => {
@@ -167,17 +162,17 @@ describe("AppsPage concurrent CLI upgrades", () => {
     );
     expect(mocks.probeToolInstallations).toHaveBeenNthCalledWith(2, [
       "codex",
-      "gemini",
+      "agy",
     ]);
     expect(
       mocks.runToolLifecycleAction.mock.calls.map(([tools]) => tools),
-    ).toEqual([["claude"], ["codex"], ["gemini"]]);
+    ).toEqual([["claude"], ["codex"], ["agy"]]);
 
     await act(async () => {
-      runs.get("gemini")!.resolve();
+      runs.get("agy")!.resolve();
       runs.get("codex")!.resolve();
     });
-    expect(isReady("Gemini CLI")).toBe(true);
+    expect(isReady("Antigravity CLI")).toBe(true);
     expect(isReady("Codex")).toBe(true);
     expect(updateButton("Claude Code")).toBeDisabled();
     await act(async () => runs.get("claude")!.resolve());
@@ -341,7 +336,7 @@ describe("AppsPage concurrent CLI upgrades", () => {
         preflight.resolve([
           report("claude"),
           report("codex", { needs_confirmation: true }),
-          report("gemini"),
+          report("agy"),
         ]),
       );
       await renderApps();
@@ -377,7 +372,7 @@ describe("AppsPage concurrent CLI upgrades", () => {
 
   it("preserves batch progress across remounts and updates each completed tool", async () => {
     const runs = new Map(
-      ["claude", "codex", "gemini"].map((name) => [name, deferred<void>()]),
+      ["claude", "codex", "agy"].map((name) => [name, deferred<void>()]),
     );
     mocks.runToolLifecycleAction.mockImplementation(
       async ([tool]: string[]) => {
@@ -398,10 +393,10 @@ describe("AppsPage concurrent CLI upgrades", () => {
     expect(updateAll).toHaveAttribute("aria-busy", "true");
     expect(isReady("Codex")).toBe(true);
     expect(updateButton("Claude Code")).toHaveAttribute("aria-busy", "true");
-    expect(updateButton("Gemini CLI")).toBeDisabled();
+    expect(updateButton("Antigravity CLI")).toBeDisabled();
 
-    await act(async () => runs.get("gemini")!.resolve());
-    expect(isReady("Gemini CLI")).toBe(true);
+    await act(async () => runs.get("agy")!.resolve());
+    expect(isReady("Antigravity CLI")).toBe(true);
     expect(updateButton("Claude Code")).toBeDisabled();
     expect(updateAll).toHaveAttribute("aria-busy", "true");
     await act(async () => runs.get("claude")!.resolve());
@@ -495,7 +490,7 @@ describe("AppsPage concurrent CLI upgrades", () => {
     await waitFor(() => expect(mocks.success).toHaveBeenCalledTimes(1));
     expect(mocks.info).toHaveBeenCalledTimes(1);
     expect(isReady("Codex")).toBe(true);
-    expect(isReady("Gemini CLI")).toBe(true);
+    expect(isReady("Antigravity CLI")).toBe(true);
     expect(mocks.warning).not.toHaveBeenCalled();
     expect(mocks.error).not.toHaveBeenCalled();
   });
@@ -531,7 +526,7 @@ describe("AppsPage concurrent CLI upgrades", () => {
     const firstRun = deferred<void>();
     const retryRun = deferred<void>();
     const codexRun = deferred<void>();
-    const geminiRun = deferred<void>();
+    const agyRun = deferred<void>();
     let claudeAttempts = 0;
     mocks.runToolLifecycleAction.mockImplementation(
       async ([tool]: string[]) => {
@@ -542,7 +537,7 @@ describe("AppsPage concurrent CLI upgrades", () => {
               : retryRun
             : tool === "codex"
               ? codexRun
-              : geminiRun;
+              : agyRun;
         await run.promise;
         upgraded.add(tool);
       },
@@ -562,7 +557,7 @@ describe("AppsPage concurrent CLI upgrades", () => {
     );
     await act(async () => {
       codexRun.resolve();
-      geminiRun.resolve();
+      agyRun.resolve();
     });
     expect(updateButton("Claude Code")).toBeDisabled();
     expect(mocks.warning).toHaveBeenCalledWith(
@@ -750,12 +745,12 @@ describe("AppsPage concurrent CLI upgrades", () => {
       progress("claude", "output", "==> [4/5] Installing");
       progress("codex", "queued");
       // 没在执行的工具收到迟到的事件，不显示进度
-      progress("gemini", "output", "stray line");
+      progress("agy", "output", "stray line");
     });
     expect(card("Claude Code").getByText("appsPage.toolElapsed")).toBeVisible();
     expect(card("Claude Code").getByText("==> [4/5] Installing")).toBeVisible();
     expect(card("Codex").getByText("appsPage.toolQueued")).toBeVisible();
-    expect(card("Gemini CLI").queryByText("stray line")).toBeNull();
+    expect(card("Antigravity CLI").queryByText("stray line")).toBeNull();
 
     await act(async () => claudeRun.resolve());
     await waitFor(() => expect(isReady("Claude Code")).toBe(true));
@@ -811,7 +806,7 @@ describe("AppsPage concurrent CLI upgrades", () => {
     // 不然机器慢时这几行还在加载
     await waitFor(() => {
       expect(updateButton("Codex")).toBeEnabled();
-      expect(updateButton("Gemini CLI")).toBeEnabled();
+      expect(updateButton("Antigravity CLI")).toBeEnabled();
     });
     fireEvent.click(updateAllButton());
     await waitFor(() =>
@@ -845,11 +840,11 @@ describe("AppsPage concurrent CLI upgrades", () => {
     await renderApps();
     fireEvent.click(updateAllButton());
     await waitFor(() => expect(isReady("Codex")).toBe(true));
-    expect(isReady("Gemini CLI")).toBe(true);
+    expect(isReady("Antigravity CLI")).toBe(true);
     expect(updateButton("Claude Code")).toBeEnabled();
     expect(
       mocks.runToolLifecycleAction.mock.calls.map(([tools]) => tools),
-    ).toEqual([["codex"], ["gemini"]]);
+    ).toEqual([["codex"], ["agy"]]);
     expect(
       screen.getByRole("button", { name: "appsPage.checkUpdates" }),
     ).toBeEnabled();
@@ -857,97 +852,5 @@ describe("AppsPage concurrent CLI upgrades", () => {
       "settings.toolUpgradeUnmanagedTitle",
       expect.anything(),
     );
-  });
-});
-
-describe("AppsPage OpenCode Desktop bundled CLI", () => {
-  beforeEach(() => {
-    resetAppsPageMocks(mocks, state);
-    outdated.add("opencode");
-  });
-
-  /** 安装概览：OpenCode 命令行默认用的是 Desktop 自带的那份，可选再带一份独立安装。 */
-  function listWithDesktopOpenCode(standaloneIsDefault = false) {
-    mocks.listToolInstallations.mockImplementation(async (tools: string[]) =>
-      tools.map((tool) => ({
-        tool,
-        installs:
-          tool === "opencode"
-            ? [
-                {
-                  path: "C:/Program Files/OpenCode/opencode-cli.exe",
-                  source: "desktop",
-                  is_path_default: !standaloneIsDefault,
-                },
-                ...(standaloneIsDefault
-                  ? [
-                      {
-                        path: "C:/npm/opencode.cmd",
-                        source: "system",
-                        is_path_default: true,
-                      },
-                    ]
-                  : []),
-              ]
-            : [
-                {
-                  path: `C:/npm/${tool}.cmd`,
-                  source: "system",
-                  is_path_default: true,
-                },
-              ],
-        is_wsl: false,
-      })),
-    );
-  }
-
-  it("does not offer a separate upgrade for the CLI bundled with OpenCode Desktop", async () => {
-    listWithDesktopOpenCode();
-    await renderApps();
-    await waitFor(() =>
-      expect(
-        card("OpenCode").getByText("settings.toolUpgradeDesktopManagedDetail"),
-      ).toBeInTheDocument(),
-    );
-    expect(
-      card("OpenCode").queryByRole("button", { name: /settings\.toolUpdate/ }),
-    ).toBeNull();
-    expect(card("OpenCode").getByText("OpenCode Desktop")).toBeInTheDocument();
-
-    // 「全部更新」只预检其余过期的工具
-    fireEvent.click(updateAllButton());
-    await waitFor(() =>
-      expect(mocks.probeToolInstallations).toHaveBeenCalledWith([
-        "claude",
-        "codex",
-        "gemini",
-      ]),
-    );
-  });
-
-  it("still upgrades a standalone OpenCode that the command line uses", async () => {
-    listWithDesktopOpenCode(true);
-    await renderApps();
-    await waitFor(() => expect(updateButton("OpenCode")).toBeEnabled());
-    expect(
-      card("OpenCode").queryByText("settings.toolUpgradeDesktopManagedDetail"),
-    ).toBeNull();
-  });
-
-  it("keeps the sidebar dot off for a Desktop-managed OpenCode after the background check", async () => {
-    listWithDesktopOpenCode();
-    outdated.clear();
-    outdated.add("opencode");
-    const { checkToolUpdatesInBackground, useToolUpdatesAvailable } =
-      await import("@/components/apps/useToolManagement");
-    const { result } = renderHook(() => useToolUpdatesAvailable());
-
-    await act(async () => {
-      await checkToolUpdatesInBackground();
-    });
-
-    // OpenCode 过期时后台检查顺带拿安装概览，认出是 Desktop 自带的就不亮圆点
-    expect(mocks.listToolInstallations).toHaveBeenCalledTimes(1);
-    expect(result.current).toBe(false);
   });
 });

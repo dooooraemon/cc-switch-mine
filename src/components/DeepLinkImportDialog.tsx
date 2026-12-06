@@ -255,11 +255,6 @@ export function DeepLinkImportDialog() {
         if (request.app && appHas(request.app, "additive")) {
           await refreshAdditiveLiveState(queryClient, request.app);
         }
-        if (request.app === "opencode") {
-          await queryClient.invalidateQueries({
-            queryKey: ["opencode", "runtime-models"],
-          });
-        }
         await refreshTrayMenu();
         toast.success(t("deeplink.importSuccess"), {
           description: t("deeplink.importSuccessDescription", {
@@ -682,11 +677,9 @@ export function DeepLinkImportDialog() {
                             )}
 
                           {/* Codex config */}
-                          {(parsedConfig.type === "codex" ||
-                            parsedConfig.type === "grokbuild") && (
+                          {parsedConfig.type === "codex" && (
                             <div className="space-y-2">
-                              {parsedConfig.type === "codex" &&
-                                parsedConfig.auth &&
+                              {parsedConfig.auth &&
                                 Object.keys(parsedConfig.auth).length > 0 && (
                                   <div className="space-y-1.5">
                                     <div className="text-xs text-fg-2">
@@ -713,20 +706,17 @@ export function DeepLinkImportDialog() {
                                   <pre className="text-xs font-mono bg-surface p-2 rounded overflow-auto max-h-24 whitespace-pre-wrap break-all">
                                     {parsedConfig.tomlConfig}
                                   </pre>
-                                  {/* 后端按白名单收（deeplink/codex_link.rs、grok_link.rs），原文不会整份导入 */}
+                                  {/* 后端按白名单收（deeplink/codex_link.rs），原文不会整份导入 */}
                                   <p className="text-xs text-fg-2">
-                                    {parsedConfig.type === "codex"
-                                      ? t("deeplink.codexConfigScopeHint")
-                                      : t("deeplink.grokConfigScopeHint")}
+                                    {t("deeplink.codexConfigScopeHint")}
                                   </p>
                                 </div>
                               )}
                             </div>
                           )}
 
-                          {/* Gemini config */}
-                          {(parsedConfig.type === "gemini" ||
-                            parsedConfig.type === "agy" ||
+                          {/* Antigravity / Copilot config */}
+                          {(parsedConfig.type === "agy" ||
                             parsedConfig.type === "copilot") &&
                             parsedConfig.env && (
                               <div className="space-y-1.5">
@@ -968,11 +958,9 @@ export function DeepLinkImportDialog() {
                         className="text-sm font-medium"
                       >
                         {request.app && appHas(request.app, "additive")
-                          ? request.app === "pi"
-                            ? t("deeplink.enableInPiAfterImport")
-                            : t("deeplink.addToAppAfterImport", {
-                                app: getAppLabel(request.app),
-                              })
+                          ? t("deeplink.addToAppAfterImport", {
+                              app: getAppLabel(request.app),
+                            })
                           : t("deeplink.switchAfterImport")}
                       </label>
                       <Switch

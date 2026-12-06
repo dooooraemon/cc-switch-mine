@@ -230,7 +230,7 @@ mod tests {
 
     #[test]
     fn managed_account_covers_declared_kinds_legacy_url_and_request_url() {
-        for kind in ["github_copilot", "codex_oauth", "xai_oauth"] {
+        for kind in ["github_copilot", "codex_oauth"] {
             let meta = Some(ProviderMeta {
                 provider_type: Some(kind.to_string()),
                 ..Default::default()

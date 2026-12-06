@@ -1162,7 +1162,6 @@ mod tests {
             decode(&AppType::ClaudeDesktop, "ccs-claude-k--m"),
             Decoded::Plain
         );
-        assert_eq!(decode(&AppType::GrokBuild, "ccs-k/m"), Decoded::Plain);
     }
 
     #[test]

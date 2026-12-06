@@ -26,8 +26,6 @@ it("orders route-mode apps with local-proxy apps first", () => {
   expect(ROUTE_MODE_APP_IDS).toEqual([
     "claude",
     "codex",
-    "gemini",
-    "grokbuild",
     "agy",
     "claude-desktop",
   ]);

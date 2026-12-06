@@ -1222,21 +1222,6 @@ pub async fn handle_responses(
     .await
 }
 
-pub async fn handle_grokbuild_responses(
-    State(state): State<ProxyState>,
-    request: axum::extract::Request,
-) -> Result<axum::response::Response, ProxyError> {
-    handle_responses_for_app(
-        state,
-        request,
-        AppType::GrokBuild,
-        "Grok Build",
-        "grokbuild",
-        ResponsesEndpoint::Responses,
-    )
-    .await
-}
-
 /// Responses 的两个入口：普通回合 `/responses`，和远程压缩接口 `/responses/compact`。
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum ResponsesEndpoint {
@@ -1372,7 +1357,7 @@ async fn handle_responses_for_app(
         &ctx.provider,
         ctx.outbound_model.as_deref(),
     );
-    let add_annotations = matches!(app_type, AppType::GrokBuild);
+    let add_annotations = false;
     if should_use_native_responses_compat(xai_native, add_annotations) {
         return handle_codex_xai_native_responses_rewrite(
             response,
@@ -1604,21 +1589,6 @@ async fn handle_codex_standalone_passthrough(
         &CODEX_PARSER_CONFIG,
         false,
         connection_guard,
-    )
-    .await
-}
-
-pub async fn handle_grokbuild_responses_compact(
-    State(state): State<ProxyState>,
-    request: axum::extract::Request,
-) -> Result<axum::response::Response, ProxyError> {
-    handle_responses_for_app(
-        state,
-        request,
-        AppType::GrokBuild,
-        "Grok Build",
-        "grokbuild",
-        ResponsesEndpoint::Compact,
     )
     .await
 }
@@ -2711,94 +2681,6 @@ fn compact_error_message(message: &str, max_chars: usize) -> String {
         .trim_end()
         .to_string();
     format!("{truncated}…(truncated)")
-}
-
-// ============================================================================
-// Gemini API 处理器
-// ============================================================================
-
-/// 处理 Gemini API 请求（透传，包括查询参数）
-pub async fn handle_gemini(
-    State(state): State<ProxyState>,
-    uri: axum::http::Uri,
-    request: axum::extract::Request,
-) -> Result<axum::response::Response, ProxyError> {
-    let (parts, req_body) = request.into_parts();
-    let method = parts.method.clone();
-    let headers = parts.headers;
-    let extensions = parts.extensions;
-    let body_bytes = read_request_body_limited(req_body, MAX_REQUEST_BODY_BYTES).await?;
-    // GET 类只读端点（/v1beta/models、/v1beta/models/<model> 等）没有请求体，
-    // 不能强制 parse 为 JSON —— 否则空 body 会被拒绝。
-    let body: Value = if body_bytes.is_empty() {
-        Value::Null
-    } else {
-        serde_json::from_slice(&body_bytes)
-            .map_err(|e| ProxyError::Internal(format!("Failed to parse request body: {e}")))?
-    };
-
-    // Gemini 的模型名称在 URI 中
-    let mut ctx = RequestContext::new(
-        &state,
-        &body,
-        &headers,
-        AppType::Gemini,
-        "Gemini",
-        "gemini",
-        None,
-    )
-    .await?
-    .with_model_from_uri(&uri);
-
-    // 提取完整的路径和查询参数
-    let endpoint = uri
-        .path_and_query()
-        .map(|pq| pq.as_str())
-        .unwrap_or(uri.path());
-
-    let is_stream = body
-        .get("stream")
-        .and_then(|v| v.as_bool())
-        .unwrap_or(false);
-
-    let forwarder = ctx.create_forwarder(&state);
-    let mut result = match forwarder
-        .forward_with_retry(
-            &AppType::Gemini,
-            method,
-            endpoint,
-            super::forwarder::ForwardBody::from_parsed(body, body_bytes),
-            headers,
-            extensions,
-            ctx.get_providers(),
-        )
-        .await
-    {
-        Ok(result) => result,
-        Err(mut err) => {
-            if let Some(provider) = err.provider.take() {
-                ctx.provider = provider;
-            }
-            ctx.outbound_model = err.outbound_model.take();
-            log_forward_error(&state, &ctx, is_stream, &err.error).await;
-            return Err(err.error);
-        }
-    };
-
-    let connection_guard = result.connection_guard.take();
-    ctx.outbound_model = result.outbound_model.take();
-    ctx.provider = result.provider;
-    let response = result.response;
-
-    process_response(
-        response,
-        &ctx,
-        &state,
-        &GEMINI_PARSER_CONFIG,
-        is_stream,
-        connection_guard,
-    )
-    .await
 }
 
 /// Antigravity 路由模式的入口（`/agy/v1beta/*`、`/agy/v1/*`）：去掉 `/agy` 前缀后原样转给
@@ -6117,192 +5999,6 @@ mod copilot_grok_responses_tests {
             input
         );
     }
-
-    #[test]
-    fn grokbuild_dispatch_uses_responses_compat_without_xai_provider_gate() {
-        assert!(should_use_native_responses_compat(false, true));
-        assert!(should_use_native_responses_compat(true, false));
-        assert!(!should_use_native_responses_compat(false, false));
-    }
-
-    async fn spawn_mock_responses_upstream(
-        content_type: &'static str,
-        body: String,
-    ) -> (std::net::SocketAddr, tokio::task::JoinHandle<()>) {
-        use axum::{routing::post, Router};
-
-        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-        let addr = listener.local_addr().unwrap();
-        let app = Router::new().route(
-            "/v1/responses",
-            post(move || {
-                let body = body.clone();
-                async move { ([(axum::http::header::CONTENT_TYPE, content_type)], body) }
-            }),
-        );
-        let handle = tokio::spawn(async move {
-            axum::serve(listener, app).await.unwrap();
-        });
-        (addr, handle)
-    }
-
-    async fn state_with_third_party_grokbuild_provider(
-        addr: std::net::SocketAddr,
-    ) -> (ProxyState, Provider) {
-        let state = ProxyState::for_test(Arc::new(Database::memory().unwrap()));
-        let provider = Provider::with_id(
-            "third-party-grokbuild".to_string(),
-            "Third-Party GrokBuild".to_string(),
-            json!({
-                "auth": { "OPENAI_API_KEY": "sk-test" },
-                "config": format!(
-                    "model_provider = \"third_party\"\n[model_providers.third_party]\nbase_url = \"http://{addr}/v1\"\nwire_api = \"responses\"\n"
-                ),
-            }),
-            None,
-        );
-        state
-            .db
-            .save_provider(&AppType::GrokBuild, &provider)
-            .expect("save grokbuild provider");
-        state
-            .db
-            .set_current_provider(&AppType::GrokBuild, &provider.id)
-            .expect("set current grokbuild provider");
-        (state, provider)
-    }
-
-    #[tokio::test]
-    async fn grokbuild_third_party_streaming_fills_annotations_and_preserves_late_arguments_repair()
-    {
-        let call = |arguments: &str| {
-            json!({
-                "type": "function_call", "id": "fc_1", "call_id": "call_1",
-                "name": "read_file", "arguments": arguments
-            })
-        };
-        let upstream_sse: String = [
-            json!({"type": "response.content_part.added", "output_index": 0, "content_index": 0,
-                "item_id": "msg_1", "part": {"type": "output_text", "text": ""}}),
-            json!({"type": "response.output_text.delta", "output_index": 0, "content_index": 0,
-                "item_id": "msg_1", "delta": "hi"}),
-            json!({"type": "response.content_part.done", "output_index": 0, "content_index": 0,
-                "item_id": "msg_1", "part": {"type": "output_text", "text": "hi"}}),
-            json!({"type": "response.output_item.added", "output_index": 1, "item": call("")}),
-            json!({"type": "response.function_call_arguments.done", "output_index": 1,
-                "item_id": "fc_1", "arguments": ""}),
-            json!({"type": "response.output_item.done", "output_index": 1, "item": call("")}),
-            json!({"type": "response.function_call_arguments.delta", "output_index": 1,
-                "item_id": "fc_1", "delta": "{\"count\":2.0}"}),
-            json!({"type": "response.completed", "response": {
-                "id": "resp_1", "status": "completed", "model": "gpt-5",
-                "output": [
-                    {"type": "message", "id": "msg_1", "role": "assistant", "status": "completed",
-                        "content": [{"type": "output_text", "text": "hi"}]},
-                    call("{\"count\":2.0}")
-                ],
-                "usage": {"input_tokens": 3, "output_tokens": 2}
-            }}),
-        ]
-        .into_iter()
-        .map(|event| format!("data: {event}\n\n"))
-        .collect();
-
-        let (addr, server) = spawn_mock_responses_upstream("text/event-stream", upstream_sse).await;
-        let (state, provider) = state_with_third_party_grokbuild_provider(addr).await;
-        assert!(
-            !super::super::providers::provider_needs_responses_namespace_flatten(
-                &provider,
-                Some("gpt-5"),
-            )
-        );
-        assert!(super::super::providers::provider_needs_responses_late_arguments_repair(&provider));
-
-        let req = axum::http::Request::builder()
-            .method("POST")
-            .uri("/grokbuild/v1/responses")
-            .header("content-type", "application/json")
-            .body(axum::body::Body::from(
-                json!({"model": "gpt-5", "input": "hello", "stream": true}).to_string(),
-            ))
-            .unwrap();
-        let response = handle_grokbuild_responses(State(state), req).await.unwrap();
-        let (_, events) = body_and_events(response).await;
-        server.abort();
-
-        assert_eq!(events.len(), 8);
-        assert_eq!(events[0]["part"]["annotations"], json!([]));
-        assert_eq!(events[2]["part"]["annotations"], json!([]));
-        // Late arguments repair reorders the late delta before done and populates arguments,
-        // while keeping whole floats untouched because xai_native is false.
-        assert_eq!(events[4]["type"], "response.function_call_arguments.delta");
-        assert_eq!(events[4]["delta"], "{\"count\":2.0}");
-        assert_eq!(events[5]["type"], "response.function_call_arguments.done");
-        assert_eq!(events[5]["arguments"], "{\"count\":2.0}");
-        assert_eq!(events[6]["type"], "response.output_item.done");
-        assert_eq!(events[6]["item"]["arguments"], "{\"count\":2.0}");
-        assert_eq!(
-            events[7]["response"]["output"][0]["content"][0]["annotations"],
-            json!([])
-        );
-        assert_eq!(
-            events[7]["response"]["output"][1]["arguments"],
-            "{\"count\":2.0}"
-        );
-    }
-
-    #[tokio::test]
-    async fn grokbuild_third_party_nonstream_fills_annotations_without_xai_float_rewrite() {
-        let upstream_json = json!({
-            "id": "resp_2",
-            "status": "completed",
-            "model": "gpt-5",
-            "output": [
-                {
-                    "type": "message",
-                    "id": "msg_1",
-                    "role": "assistant",
-                    "status": "completed",
-                    "content": [{"type": "output_text", "text": "hello"}]
-                },
-                {
-                    "type": "function_call",
-                    "id": "fc_1",
-                    "call_id": "call_1",
-                    "name": "read_file",
-                    "arguments": "{\"count\":2.0}"
-                }
-            ],
-            "usage": {"input_tokens": 4, "output_tokens": 2}
-        });
-
-        let (addr, server) =
-            spawn_mock_responses_upstream("application/json", upstream_json.to_string()).await;
-        let (state, provider) = state_with_third_party_grokbuild_provider(addr).await;
-        assert!(
-            !super::super::providers::provider_needs_responses_namespace_flatten(
-                &provider,
-                Some("gpt-5"),
-            )
-        );
-
-        let req = axum::http::Request::builder()
-            .method("POST")
-            .uri("/grokbuild/v1/responses")
-            .header("content-type", "application/json")
-            .body(axum::body::Body::from(
-                json!({"model": "gpt-5", "input": "hello", "stream": false}).to_string(),
-            ))
-            .unwrap();
-        let response = handle_grokbuild_responses(State(state), req).await.unwrap();
-        assert_eq!(response.status(), StatusCode::OK);
-        let body = response.into_body().collect().await.unwrap().to_bytes();
-        server.abort();
-
-        let output: Value = serde_json::from_slice(&body).unwrap();
-        assert_eq!(output["output"][0]["content"][0]["annotations"], json!([]));
-        assert_eq!(output["output"][1]["arguments"], "{\"count\":2.0}");
-    }
 }
 
 #[cfg(test)]
@@ -6462,12 +6158,6 @@ mod stack_tests {
         )
         .await;
         assert!(routed.is_err());
-        let routed = handle_grokbuild_responses(
-            State(state),
-            post("/grokbuild/v1/responses", "ccs-kimi/kimi-k3"),
-        )
-        .await;
-        assert!(routed.is_err(), "Grok Build model ids are not decoded");
     }
 
     #[tokio::test]

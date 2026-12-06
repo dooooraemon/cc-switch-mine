@@ -38,10 +38,10 @@ vi.mock("@/components/common/FullScreenPanel", () => ({
 const makeProvider = (id: string, apiKey: string): UniversalProvider => ({
   id,
   name: `Provider ${id}`,
-  providerType: "newapi",
+  providerType: "custom_gateway",
   baseUrl: "https://api.example.com",
   apiKey,
-  apps: { claude: true, codex: true, gemini: true },
+  apps: { claude: true, codex: true },
   models: {},
 });
 
@@ -99,5 +99,13 @@ describe("UniversalProviderFormModal state reset", () => {
       />,
     );
     expect(apiKeyInput()).toHaveAttribute("type", "password");
+  });
+
+  it("offers only custom_gateway preset without NewAPI", () => {
+    const { container } = render(
+      <UniversalProviderFormModal isOpen onClose={vi.fn()} onSave={vi.fn()} />,
+    );
+    expect(container.textContent).toContain("自定义网关");
+    expect(container.textContent).not.toContain("NewAPI");
   });
 });

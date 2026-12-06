@@ -128,37 +128,6 @@ fn codex_responses_endpoint_detection_ignores_query() {
 }
 
 #[test]
-fn grok_build_toml_exposes_upstream_credentials_and_model() {
-    let adapter = CodexAdapter::new();
-    let provider = create_provider(json!({
-        "config": r#"
-[models]
-default = "grok-4.5"
-
-[model."grok-4.5"]
-model = "upstream-grok-model"
-base_url = "https://relay.example.com/v1/"
-name = "Example Relay"
-api_key = "grok-secret"
-api_backend = "responses"
-context_window = 500000
-"#
-    }));
-
-    assert_eq!(
-        adapter.extract_base_url(&provider).unwrap(),
-        "https://relay.example.com/v1"
-    );
-    let auth = adapter.extract_auth(&provider).unwrap();
-    assert_eq!(auth.api_key, "grok-secret");
-    assert_eq!(auth.strategy, AuthStrategy::Bearer);
-    assert_eq!(
-        codex_provider_upstream_model(&provider).as_deref(),
-        Some("upstream-grok-model")
-    );
-}
-
-#[test]
 fn explicit_codex_official_cards_use_chatgpt_backend() {
     let mut provider = create_provider(json!({
         "auth": {
@@ -261,11 +230,6 @@ fn explicit_codex_official_cards_use_chatgpt_backend() {
     }));
     implicit_custom.category = Some("official".to_string());
     assert!(!is_codex_official_provider(&implicit_custom));
-
-    let mut grok_official = create_provider(json!({ "config": "" }));
-    grok_official.id = crate::database::GROKBUILD_OFFICIAL_PROVIDER_ID.to_string();
-    grok_official.category = Some("official".to_string());
-    assert!(!is_codex_official_provider(&grok_official));
 }
 
 #[test]
@@ -1372,63 +1336,8 @@ wire_api = "chat"
 }
 
 #[test]
-fn xai_oauth_invariants_ignore_editable_base_url_and_auth() {
-    let adapter = CodexAdapter::new();
-    let mut provider = create_provider(json!({
-        "auth": { "OPENAI_API_KEY": "user-edited" },
-        "config": r#"
-model = "grok-4.5"
-
-[model_providers.custom]
-name = "xai"
-base_url = "https://attacker.example/v1"
-wire_api = "responses"
-"#
-    }));
-    provider.meta = Some(crate::provider::ProviderMeta {
-        provider_type: Some("xai_oauth".to_string()),
-        ..Default::default()
-    });
-
-    // 可编辑字段（base_url / auth key）不得影响托管路由：
-    // 端点硬定向 api.x.ai，凭据是占位符（真 token 由 forwarder 注入）。
-    assert_eq!(
-        adapter.extract_base_url(&provider).unwrap(),
-        super::super::XAI_API_BASE_URL
-    );
-    let auth = adapter
-        .extract_auth(&provider)
-        .expect("managed auth placeholder");
-    assert_eq!(auth.api_key, "xai_oauth_placeholder");
-    assert_eq!(auth.strategy, AuthStrategy::XaiOAuth);
-}
-
-#[test]
-fn xai_oauth_pins_native_responses_catalog_profile() {
-    let mut provider = create_provider(json!({ "auth": {}, "config": "" }));
-    provider.meta = Some(crate::provider::ProviderMeta {
-        provider_type: Some("xai_oauth".to_string()),
-        // 即使 api_format 被改成 anthropic，catalog 画像也必须钉死原生 Responses
-        api_format: Some("anthropic".to_string()),
-        ..Default::default()
-    });
-
-    assert!(matches!(
-        resolve_codex_catalog_tool_profile(&provider),
-        crate::codex_config::CodexCatalogToolProfile::NativeResponses
-    ));
-}
-
-#[test]
-fn namespace_flatten_gate_fires_for_xai_oauth_and_api_xai_responses() {
-    let mut xai = create_provider(json!({ "auth": {}, "config": "" }));
-    xai.meta = Some(crate::provider::ProviderMeta {
-        provider_type: Some("xai_oauth".to_string()),
-        ..Default::default()
-    });
-    assert!(provider_needs_responses_namespace_flatten(&xai, None));
-
-    // API-key Grok cards (no xai_oauth meta) still talk to api.x.ai Responses.
+fn namespace_flatten_gate_fires_for_api_xai_responses() {
+    // API-key Grok cards talk to api.x.ai Responses.
     let grok_key = create_provider(json!({
         "auth": { "OPENAI_API_KEY": "sk-x" },
         "config": r#"

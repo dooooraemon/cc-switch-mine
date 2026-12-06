@@ -31,14 +31,12 @@ use crate::live::project::claude::{
     direct_patch, proxy_projection, ClaudeProjection, ProxyAuth, StackRoleModel,
     PROXY_TOKEN_PLACEHOLDER,
 };
-use crate::live::project::gemini::GeminiProjection;
-use crate::live::project::grok::GrokProjection;
 use crate::provider::Provider;
 use crate::proxy::loopback_probe;
 use crate::services::provider::codex_client_catalog;
 use crate::services::provider::codex_direct::{self, Owner};
 use crate::services::provider::codex_official_models;
-use crate::services::provider::{agy_direct, claude_direct, gemini_direct, grok_direct};
+use crate::services::provider::{agy_direct, claude_direct};
 use crate::store::AppState;
 
 use super::contract;
@@ -155,14 +153,6 @@ impl LiveNow {
     /// 客户端文件现在就是这份契约（`key` 相同）。
     fn has_contract(&self, key: &str) -> bool {
         matches!(self, Self::Proxy { contract: Some(contract), .. } if contract.key == key)
-    }
-
-    /// live 现在是哪个直连供应商写进去的（Grok 在没有写入记录时据此推断要删的表）。
-    fn direct_owner(&self) -> Option<&Provider> {
-        match self {
-            Self::Direct(provider) => provider.as_ref(),
-            Self::Proxy { .. } => None,
-        }
     }
 
     /// Codex 的 live 现在是谁写进去的。
@@ -477,24 +467,6 @@ async fn write_proxy(
             .map_err(err)?;
             unchanged
         }
-        AppType::Gemini => {
-            let projection = GeminiProjection::proxy_contract(
-                &GeminiProjection::of(&route.settings_config, false),
-                &proxy_url,
-                PROXY_TOKEN_PLACEHOLDER,
-            );
-            let contract = contract::gemini(&projection);
-            let unchanged = !force && live_now.has_contract(&contract.key);
-            target.contract = Some(contract);
-            gemini_direct::run(
-                &state.db,
-                op_name,
-                (!unchanged).then_some(&projection),
-                pending(target),
-            )
-            .map_err(err)?;
-            unchanged
-        }
         AppType::Codex => {
             let owner = live_now.codex_owner();
             let members = published_members(state, app, &stack, route)?;
@@ -517,29 +489,6 @@ async fn write_proxy(
             } else {
                 codex_direct::run(&state.db, op_name, planned, &prepared, pending).map_err(err)?;
             }
-            unchanged
-        }
-        AppType::GrokBuild => {
-            let base_url = format!("{}/grokbuild/v1", proxy_url.trim_end_matches('/'));
-            let projection = GrokProjection::proxy_contract(
-                &grok_direct::projection(route).map_err(err)?,
-                &base_url,
-                PROXY_TOKEN_PLACEHOLDER,
-            )
-            .map_err(err)?;
-            let contract = contract::grok(&projection);
-            let unchanged = !force && live_now.has_contract(&contract.key);
-            target.contract = Some(contract);
-            grok_direct::run(
-                &state.db,
-                op_name,
-                live_now.direct_owner(),
-                (!unchanged).then_some(&projection),
-                pending(target),
-                None,
-                None,
-            )
-            .map_err(err)?;
             unchanged
         }
         AppType::Agy => {
@@ -649,48 +598,6 @@ fn write_direct(
                 )
                 .map_err(err)?;
             }
-        }
-        AppType::Gemini => {
-            let projection = attached.then(|| {
-                direct_or_empty(
-                    app,
-                    direct.as_ref(),
-                    gemini_direct::projection,
-                    GeminiProjection::empty,
-                )
-            });
-            gemini_direct::run(&state.db, op_name, projection.as_ref(), pending_target)
-                .map_err(err)?;
-        }
-        AppType::GrokBuild => {
-            let projection = attached.then(|| {
-                direct_or_empty(app, direct.as_ref(), grok_direct::projection, || {
-                    GrokProjection { table: None }
-                })
-            });
-            // 退出路由（不是退出 CC Switch 时的分离）回到直连的官方卡：和切换一样换好 Grok CLI
-            // 的登录（路由期间可能改过直连卡或它绑的号）。登录换不了不能让客户端一直指着
-            // 代理：只写配置，记日志。
-            let login = usable_direct(app, direct.as_ref())
-                .filter(|_| attached && op_name == op::EXIT)
-                .and_then(|provider| {
-                    grok_direct::prepare_login(&state.xai_oauth_manager, provider).unwrap_or_else(
-                        |error| {
-                            log::warn!("退出路由时换 Grok CLI 登录失败，只写回配置: {error}");
-                            None
-                        },
-                    )
-                });
-            grok_direct::run(
-                &state.db,
-                op_name,
-                None,
-                projection.as_ref(),
-                pending_target,
-                None,
-                login.as_ref(),
-            )
-            .map_err(err)?;
         }
         AppType::Agy => {
             // 官方卡（或写不出来的卡）投影为空：清掉网关，agy 回到自己的 Google 登录。路由期间
@@ -962,11 +869,11 @@ async fn enter_locked(
     Ok(())
 }
 
-/// Codex、Grok Build 跟随系统代理发请求，发往本地路由的请求可能被系统代理接走、客户端只看到
+/// Codex 跟随系统代理发请求，发往本地路由的请求可能被系统代理接走、客户端只看到
 /// 空正文 502（见 [`loopback_probe`]）。后台自检一次，不拦进入：日志里留一笔；`notify` 时
 /// （用户手动进入）再提示。启动时接上不提示，那时界面多半还没在听事件。
 fn spawn_loopback_check(state: &AppState, app: &AppType, notify: bool) {
-    if !matches!(app, AppType::Codex | AppType::GrokBuild) {
+    if !matches!(app, AppType::Codex) {
         return;
     }
     let service = state.proxy_service.clone();

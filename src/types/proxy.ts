@@ -32,8 +32,6 @@ export interface ProxyTakeoverStatus {
   claude: boolean;
   "claude-desktop"?: boolean;
   codex: boolean;
-  gemini: boolean;
-  grokbuild: boolean;
   agy?: boolean;
 }
 

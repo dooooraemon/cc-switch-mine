@@ -13,61 +13,11 @@ import {
 } from "./copilotProviderPresets";
 
 describe("copilotProviderPresets", () => {
-  it("translates catalog presets into providers.json entries", () => {
-    expect(copilotProviderPresets.length).toBeGreaterThan(5);
-    const ids = new Set<string>();
-    for (const preset of copilotProviderPresets) {
-      const { provider, models } = preset.settingsConfig;
-      expect(provider.baseUrl).toMatch(/^https?:\/\//);
-      expect(["openai", "anthropic"]).toContain(provider.type);
-      if (provider.type === "anthropic") {
-        expect(provider.wireApi).toBeUndefined();
-      } else {
-        expect(["completions", "responses"]).toContain(provider.wireApi);
-      }
-      // providers.json 的条目不带 name，模型不带 provider（写文件时补上卡片 id）
-      expect(provider).not.toHaveProperty("name");
-      expect(models.length).toBeGreaterThan(0);
-      for (const model of models) {
-        expect(model.id).toBeTruthy();
-        expect(model).not.toHaveProperty("provider");
-      }
-      expect(isValidCopilotProviderId(preset.providerKey)).toBe(true);
-      expect(preset.providerKey).not.toMatch(/^cc-switch-/);
-      ids.add(preset.providerKey);
-    }
-    expect(ids.size).toBe(copilotProviderPresets.length);
-  });
-
-  it("maps Pi model limits onto Copilot model fields", () => {
-    const withLimits = copilotProviderPresets.flatMap(
-      (preset) => preset.settingsConfig.models,
-    );
-    expect(withLimits.some((m) => m.maxContextWindowTokens! > 0)).toBe(true);
-    expect(withLimits.some((m) => m.maxOutputTokens! > 0)).toBe(true);
-    const kimi = copilotProviderPresets.find(
-      (preset) => preset.providerKey === "kimi",
-    )!;
-    const code = kimi.settingsConfig.models.find(
-      ({ id }) => id === "kimi-k2.7-code",
-    );
-    expect(code?.maxContextWindowTokens).toBe(262144);
-    expect(code?.maxOutputTokens).toBeUndefined();
-    for (const model of withLimits) {
-      if (model.maxContextWindowTokens && model.maxOutputTokens)
-        expect(model.maxOutputTokens).toBeLessThan(
-          model.maxContextWindowTokens,
-        );
-    }
-    expect(copilotPresetProviderId("cc-switch-deep-seek")).toBe("deep-seek");
-  });
-
-  it("local presets get a placeholder key for servers without auth", () => {
-    const local = copilotProviderPresets.filter((p) => p.category === "local");
-    expect(local.length).toBeGreaterThan(0);
-    for (const preset of local) {
-      expect(preset.settingsConfig.provider.apiKey).toBeTruthy();
-    }
+  it("keeps only the official GitHub Copilot preset without third-party BYOK presets", () => {
+    expect(copilotOfficialPreset.name).toBe("GitHub Copilot");
+    expect(copilotOfficialPreset.category).toBe("official");
+    expect(copilotProviderPresets).toEqual([]);
+    expect(copilotPresetProviderId("cc-switch-custom")).toBe("custom");
   });
 
   it("tells official cards from BYOK cards by the provider node", () => {
@@ -94,7 +44,7 @@ describe("copilotProviderPresets", () => {
   });
 
   it("validates card ids as Copilot provider names", () => {
-    expect(isValidCopilotProviderId("deepseek")).toBe(true);
+    expect(isValidCopilotProviderId("custom")).toBe(true);
     expect(isValidCopilotProviderId("my.relay_1")).toBe(true);
     expect(isValidCopilotProviderId("")).toBe(false);
     expect(isValidCopilotProviderId("a/b")).toBe(false);
@@ -157,11 +107,6 @@ describe("copilotProviderPresets", () => {
       expect(
         copilotApiFormatOf(applyCopilotApiFormat({ baseUrl: "" }, format.id)),
       ).toBe(format.id);
-    }
-    for (const preset of copilotProviderPresets) {
-      const { provider } = preset.settingsConfig;
-      const id = copilotApiFormatOf(provider);
-      expect(applyCopilotApiFormat(provider, id)).toEqual(provider);
     }
   });
 });

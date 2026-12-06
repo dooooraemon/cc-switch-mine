@@ -15,16 +15,6 @@ export interface KnownModelMetadata {
   reasoning?: boolean;
   /** 模型接受的思考档位（models.dev `reasoning_options` 里 effort 类的取值）。 */
   reasoningEfforts?: string[];
-  /**
-   * 同地址 Pi 预设里人工核对过的思考档位映射。映射只在预设的协议和 compat 下
-   * 成立（例如 Moonshot 要靠 compat 打开 `reasoning_effort`），三者一起带出。
-   */
-  piThinking?: {
-    thinkingLevelMap: Readonly<Record<string, string | null>>;
-    api: string;
-    baseUrl: string;
-    compat?: Readonly<Record<string, unknown>>;
-  };
   inputModalities?: string[];
   outputModalities?: string[];
   /** 美元 / 百万 token。只取自同一家供应商，原厂兜底不带价格。 */

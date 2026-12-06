@@ -3,22 +3,14 @@ import { createInstance } from "i18next";
 import { routeSwitchNotification } from "@/utils/routeSwitchNotification";
 import type { RouteSwitchResult } from "@/types/proxy";
 import type { AppId } from "@/lib/api/types";
-import en from "@/i18n/locales/en.json";
 import zh from "@/i18n/locales/zh.json";
-import tw from "@/i18n/locales/zh-TW.json";
-import ja from "@/i18n/locales/ja.json";
-import tr from "@/i18n/locales/tr.json";
 
 async function translate(locale = "zh") {
   const i18n = createInstance();
   await i18n.init({
     lng: locale,
     resources: {
-      en: { translation: en },
       zh: { translation: zh },
-      "zh-TW": { translation: tw },
-      ja: { translation: ja },
-      tr: { translation: tr },
     },
     interpolation: { escapeValue: false },
   });
@@ -26,13 +18,7 @@ async function translate(locale = "zh") {
 }
 
 describe("route switch notifications", () => {
-  it.each([
-    "codex",
-    "gemini",
-    "grokbuild",
-    "claude",
-    "claude-desktop",
-  ] as const)(
+  it.each(["codex", "claude", "claude-desktop"] as const)(
     "does not require restarting %s when only the upstream changes",
     async (app) => {
       const t = await translate();
@@ -47,7 +33,7 @@ describe("route switch notifications", () => {
     },
   );
 
-  it.each(["codex", "gemini", "grokbuild", "claude-desktop"] as const)(
+  it.each(["codex", "claude-desktop"] as const)(
     "retains the %s reload hint for a changed route or aggregation contract",
     async (app) => {
       const t = await translate();
@@ -102,25 +88,22 @@ describe("route switch notifications", () => {
     ).toBe("已记住供应商 B，客户端接入路由或聚合后使用。");
   });
 
-  it.each(["en", "zh", "zh-TW", "ja", "tr"])(
-    "has complete translations and interpolation for %s",
-    async (locale) => {
-      const t = await translate(locale);
-      for (const kind of [
-        "remembered",
-        "route",
-        "stack",
-      ] as RouteSwitchResult["kind"][]) {
-        const message = routeSwitchNotification(
-          { kind, clientConfigChanged: kind !== "remembered" },
-          "codex" as AppId,
-          "Provider B",
-          t,
-        );
-        expect(message).toContain("Provider B");
-        expect(message).not.toMatch(/mode\.toast|\{\{|undefined/);
-        if (kind !== "remembered") expect(message).toContain("Codex");
-      }
-    },
-  );
+  it("has complete translations and interpolation for zh", async () => {
+    const t = await translate("zh");
+    for (const kind of [
+      "remembered",
+      "route",
+      "stack",
+    ] as RouteSwitchResult["kind"][]) {
+      const message = routeSwitchNotification(
+        { kind, clientConfigChanged: kind !== "remembered" },
+        "codex" as AppId,
+        "Provider B",
+        t,
+      );
+      expect(message).toContain("Provider B");
+      expect(message).not.toMatch(/mode\.toast|\{\{|undefined/);
+      if (kind !== "remembered") expect(message).toContain("Codex");
+    }
+  });
 });

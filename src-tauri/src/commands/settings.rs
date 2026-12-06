@@ -24,35 +24,6 @@ fn merge_settings_for_save(
     mut incoming: crate::settings::AppSettings,
     existing: &crate::settings::AppSettings,
 ) -> crate::settings::AppSettings {
-    match (&mut incoming.webdav_sync, &existing.webdav_sync) {
-        // incoming 没有 webdav → 保留现有
-        (None, _) => {
-            incoming.webdav_sync = existing.webdav_sync.clone();
-        }
-        // incoming 有 webdav 但密码为空，且现有有密码 → 填回现有密码
-        // （get_settings_for_frontend 总是清空密码，所以通过 save_settings
-        //   传入的空密码意味着"保持现有"而非"用户主动清空"）
-        (Some(incoming_sync), Some(existing_sync))
-            if incoming_sync.password.is_empty() && !existing_sync.password.is_empty() =>
-        {
-            incoming_sync.password = existing_sync.password.clone();
-        }
-        _ => {}
-    }
-    match (&mut incoming.s3_sync, &existing.s3_sync) {
-        // incoming 没有 s3 → 保留现有
-        (None, _) => {
-            incoming.s3_sync = existing.s3_sync.clone();
-        }
-        // incoming 有 s3 但密钥为空，且现有有密钥 → 填回现有密钥
-        (Some(incoming_sync), Some(existing_sync))
-            if incoming_sync.secret_access_key.is_empty()
-                && !existing_sync.secret_access_key.is_empty() =>
-        {
-            incoming_sync.secret_access_key = existing_sync.secret_access_key.clone();
-        }
-        _ => {}
-    }
     // local_migrations 是纯后端状态（迁移完成标记），前端没有合法的修改场景，
     // 无条件取现有值。若按 incoming 透传：后端清掉 marker（如关闭统一会话
     // 开关）后、前端 query 缓存刷新前的一次全量保存会把旧 marker 重放回来，
@@ -64,23 +35,6 @@ fn merge_settings_for_save(
     // 轻量模式状态只由进入 / 退出轻量模式时写，前端缓存里的值总是旧的。
     incoming.lightweight_mode = existing.lightweight_mode;
     incoming
-}
-
-/// 尽力而为：某一项写不进去只记日志，下次开关或编辑时还会再写。
-fn reproject_qoder_edition(state: &crate::store::AppState) {
-    if let Err(err) = crate::mcp::qoder::sync_enabled(state) {
-        log::warn!("切换 Qoder 版本后写入 MCP 失败: {err}");
-    }
-    if let Err(err) =
-        crate::services::SkillService::sync_to_app(&state.db, &crate::app_config::AppType::Qoder)
-    {
-        log::warn!("切换 Qoder 版本后写入 Skills 失败: {err:#}");
-    }
-    if let Err(err) =
-        crate::services::PromptService::sync_to_live(state, crate::app_config::AppType::Qoder)
-    {
-        log::warn!("切换 Qoder 版本后写入提示词失败: {err}");
-    }
 }
 
 #[tauri::command]
@@ -115,17 +69,6 @@ pub async fn save_settings(
         merged.codex_proxy_without_official_login != existing.codex_proxy_without_official_login;
     let preserve_login_changed = merged.preserve_codex_official_auth_on_switch
         != existing.preserve_codex_official_auth_on_switch;
-    let prev_qoder_edition = crate::qoder_config::edition_for(&existing);
-    let next_qoder_edition = crate::qoder_config::edition_for(&merged);
-    let qoder_edition_changed = next_qoder_edition != prev_qoder_edition;
-    let qoder_dir_changed = match next_qoder_edition {
-        crate::qoder_config::QoderEdition::Global => {
-            merged.qoder_config_dir != existing.qoder_config_dir
-        }
-        crate::qoder_config::QoderEdition::Cn => {
-            merged.qoder_cn_config_dir != existing.qoder_cn_config_dir
-        }
-    };
     let next_copilot_vscode = merged.copilot_vscode.clone();
     let previous_copilot_vscode = existing.copilot_vscode.clone();
     tauri::async_runtime::spawn_blocking(move || {
@@ -138,18 +81,12 @@ pub async fn save_settings(
     .await
     .map_err(|error| format!("Settings save task failed: {error}"))??;
 
-    // Qoder 只写选中的那个版本：换了版本或目录就把 MCP、Skills、提示词重新写进目标目录。
-    if qoder_edition_changed || qoder_dir_changed {
-        reproject_qoder_edition(state.inner());
-    }
-
     // 原生托盘菜单 / 托盘面板当场切换，不用重启。
     if tray_style_changed {
         crate::tray::apply_tray_style(&app);
-    } else if visible_apps_changed || qoder_edition_changed || qoder_dir_changed {
+    } else if visible_apps_changed {
         // 托盘只列应用页里开着的应用：不管从哪条路径保存（侧栏「从侧栏隐藏」不会再调
-        // update_tray_menu），开关一变就重建托盘。Qoder 的「已添加」按当前版本的文件现算，
-        // 换了版本或目录也要重建。
+        // update_tray_menu），开关一变就重建托盘。
         crate::tray::refresh_tray_menu(&app);
     }
 
@@ -563,119 +500,20 @@ mod tests {
     use super::merge_settings_for_save;
     use crate::settings::{
         AppSettings, CodexOfficialHistoryUnifyMigration, CodexProviderTemplateMigration,
-        CodexThirdPartyHistoryProviderBucketMigration, LocalMigrations, S3SyncSettings,
-        WebDavSyncSettings,
+        CodexThirdPartyHistoryProviderBucketMigration, LocalMigrations,
     };
 
     #[test]
-    fn save_settings_preserves_backend_owned_fields_and_omitted_sync_configs() {
+    fn save_settings_preserves_backend_owned_fields() {
         let existing = AppSettings {
             lightweight_mode: true,
             proxy_client_host: Some("172.25.144.1".to_string()),
-            webdav_sync: Some(WebDavSyncSettings {
-                base_url: "https://dav.example.com".to_string(),
-                username: "alice".to_string(),
-                password: "secret".to_string(),
-                ..WebDavSyncSettings::default()
-            }),
-            s3_sync: Some(S3SyncSettings {
-                bucket: "bucket".to_string(),
-                access_key_id: "ak".to_string(),
-                secret_access_key: "s3-secret".to_string(),
-                ..S3SyncSettings::default()
-            }),
             ..AppSettings::default()
         };
 
         let merged = merge_settings_for_save(AppSettings::default(), &existing);
         assert!(merged.lightweight_mode);
         assert_eq!(merged.proxy_client_host.as_deref(), Some("172.25.144.1"));
-        assert_eq!(
-            merged.webdav_sync.as_ref().map(|v| v.base_url.as_str()),
-            Some("https://dav.example.com")
-        );
-        assert_eq!(
-            merged
-                .s3_sync
-                .as_ref()
-                .map(|v| v.secret_access_key.as_str()),
-            Some("s3-secret")
-        );
-
-        // Explicit incoming sync settings replace the previous values.
-        let incoming = AppSettings {
-            webdav_sync: Some(WebDavSyncSettings {
-                base_url: "https://dav.new.example.com".to_string(),
-                username: "new".to_string(),
-                password: "new-pass".to_string(),
-                ..WebDavSyncSettings::default()
-            }),
-            ..AppSettings::default()
-        };
-        let replaced = merge_settings_for_save(incoming, &existing);
-        assert_eq!(
-            replaced.webdav_sync.as_ref().map(|v| v.base_url.as_str()),
-            Some("https://dav.new.example.com")
-        );
-        assert_eq!(
-            replaced.webdav_sync.as_ref().map(|v| v.password.as_str()),
-            Some("new-pass")
-        );
-    }
-
-    /// Frontend receives redacted empty secrets from `get_settings_for_frontend()`;
-    /// saving a spread settings object must never wipe stored credentials.
-    #[test]
-    fn save_settings_preserves_existing_secrets_when_incoming_is_empty() {
-        let existing = AppSettings {
-            webdav_sync: Some(WebDavSyncSettings {
-                base_url: "https://dav.example.com".to_string(),
-                username: "alice".to_string(),
-                password: "secret".to_string(),
-                ..WebDavSyncSettings::default()
-            }),
-            s3_sync: Some(S3SyncSettings {
-                bucket: "bucket".to_string(),
-                access_key_id: "ak".to_string(),
-                secret_access_key: "s3-secret".to_string(),
-                ..S3SyncSettings::default()
-            }),
-            ..AppSettings::default()
-        };
-        let incoming = AppSettings {
-            webdav_sync: Some(WebDavSyncSettings {
-                base_url: "https://dav.example.com".to_string(),
-                username: "alice".to_string(),
-                password: String::new(),
-                ..WebDavSyncSettings::default()
-            }),
-            s3_sync: Some(S3SyncSettings {
-                bucket: "bucket".to_string(),
-                access_key_id: "ak".to_string(),
-                secret_access_key: String::new(),
-                ..S3SyncSettings::default()
-            }),
-            ..AppSettings::default()
-        };
-        let merged = merge_settings_for_save(incoming.clone(), &existing);
-        assert_eq!(
-            merged.webdav_sync.as_ref().map(|v| v.password.as_str()),
-            Some("secret")
-        );
-        assert_eq!(
-            merged
-                .s3_sync
-                .as_ref()
-                .map(|v| v.secret_access_key.as_str()),
-            Some("s3-secret")
-        );
-
-        // Both empty stays empty without panicking.
-        let both_empty = merge_settings_for_save(incoming.clone(), &incoming);
-        assert_eq!(
-            both_empty.webdav_sync.as_ref().map(|v| v.password.as_str()),
-            Some("")
-        );
     }
 
     #[test]
@@ -764,26 +602,6 @@ pub async fn set_optimizer_config(
     config: crate::proxy::types::OptimizerConfig,
 ) -> Result<bool, String> {
     state.db.set_optimizer_config(&config)?;
-    Ok(true)
-}
-
-#[tauri::command]
-pub async fn get_privacy_filter_config(
-    state: tauri::State<'_, crate::AppState>,
-) -> Result<crate::proxy::types::PrivacyFilterConfig, AppError> {
-    state.db.get_privacy_filter_config()
-}
-
-#[tauri::command]
-pub async fn set_privacy_filter_config(
-    state: tauri::State<'_, crate::AppState>,
-    config: crate::proxy::types::PrivacyFilterConfig,
-) -> Result<bool, String> {
-    state.db.set_privacy_filter_config(&config)?;
-    if config.enabled {
-        // 规则编译有一次性耗时，开关打开时在后台预热，不压到第一个请求上
-        std::thread::spawn(crate::proxy::privacy_filter::warm_up);
-    }
     Ok(true)
 }
 

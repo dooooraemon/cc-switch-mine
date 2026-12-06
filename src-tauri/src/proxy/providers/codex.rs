@@ -216,17 +216,15 @@ pub fn should_convert_codex_responses_to_anthropic(provider: &Provider, endpoint
 /// Chat/Anthropic transform paths already unwrap namespaces, so this only
 /// fires on native Responses passthrough.
 ///
-/// Covers managed xAI OAuth *and* API-key providers whose live upstream is
-/// `api.x.ai` with `wire_api = "responses"`, plus Grok models served by managed
-/// Copilot. Call only on native Responses paths, with the resolved outbound
-/// model: a Copilot card can serve both Grok and non-Grok models.
-/// See farion1231/cc-switch#6815.
+/// Covers API-key providers whose live upstream is `api.x.ai` with
+/// `wire_api = "responses"`, plus Grok models served by managed Copilot. Call
+/// only on native Responses paths, with the resolved outbound model: a Copilot
+/// card can serve both Grok and non-Grok models. See farion1231/cc-switch#6815.
 pub fn provider_needs_responses_namespace_flatten(
     provider: &Provider,
     outbound_model: Option<&str>,
 ) -> bool {
-    provider.is_xai_oauth()
-        || provider_is_xai_native_responses(provider)
+    provider_is_xai_native_responses(provider)
         || (provider.is_github_copilot()
             && outbound_model.is_some_and(|model| {
                 model
@@ -238,7 +236,7 @@ pub fn provider_needs_responses_namespace_flatten(
 }
 
 /// True when this Codex provider talks native Responses to first-party xAI
-/// (`api.x.ai`), including API-key Grok cards that are not `xai_oauth`.
+/// (`api.x.ai`).
 fn provider_is_xai_native_responses(provider: &Provider) -> bool {
     let config_text = provider
         .settings_config
@@ -414,11 +412,6 @@ pub fn resolve_codex_catalog_tool_profile(
     if is_codex_official_provider(provider) {
         return CodexCatalogToolProfile::NativeResponses;
     }
-    // xAI OAuth pins the native Responses profile regardless of editable
-    // api_format, mirroring the Claude-side managed-provider invariant.
-    if provider.is_xai_oauth() {
-        return CodexCatalogToolProfile::NativeResponses;
-    }
     if provider.is_github_copilot() {
         return CodexCatalogToolProfile::Copilot;
     }
@@ -484,11 +477,7 @@ pub fn codex_provider_upstream_model(provider: &Provider) -> Option<String> {
                 .settings_config
                 .get("config")
                 .and_then(|v| v.as_str())
-                .and_then(|config| {
-                    crate::grok_config::extract_model_config(config)
-                        .map(|model| model.model)
-                        .or_else(|| extract_codex_model_from_toml(config))
-                })
+                .and_then(extract_codex_model_from_toml)
         })
 }
 
@@ -1122,9 +1111,6 @@ impl CodexAdapter {
             }
 
             if let Some(config_str) = config.as_str() {
-                if let Some((_, key)) = crate::grok_config::extract_credentials(config_str) {
-                    return Some(key);
-                }
                 if let Some(key) =
                     crate::codex_config::extract_codex_experimental_bearer_token(config_str)
                 {
@@ -1157,12 +1143,6 @@ impl ProviderAdapter for CodexAdapter {
             return Ok("https://api.githubcopilot.com".to_string());
         }
 
-        // xAI OAuth: ignore editable provider base URLs and always use the xAI
-        // API origin associated with the managed token.
-        if provider.is_xai_oauth() {
-            return Ok(super::XAI_API_BASE_URL.to_string());
-        }
-
         // 1. 尝试直接获取 base_url 字段
         if let Some(url) = provider
             .settings_config
@@ -1189,9 +1169,6 @@ impl ProviderAdapter for CodexAdapter {
 
             // 尝试解析 TOML 字符串格式
             if let Some(config_str) = config.as_str() {
-                if let Some(url) = crate::grok_config::extract_base_url(config_str) {
-                    return Ok(url.trim_end_matches('/').to_string());
-                }
                 // The table `model_provider` selects, read the way Codex reads it. The text
                 // scans below remain for a top-level `openai_base_url` and for TOML that
                 // does not parse.
@@ -1223,15 +1200,6 @@ impl ProviderAdapter for CodexAdapter {
             return Some(AuthInfo::new(
                 "copilot_placeholder".to_string(),
                 AuthStrategy::GitHubCopilot,
-            ));
-        }
-
-        // xAI OAuth (Grok subscription): placeholder credentials only; the real
-        // access_token is resolved per-request by the forwarder via XaiOAuthManager.
-        if provider.is_xai_oauth() {
-            return Some(AuthInfo::new(
-                "xai_oauth_placeholder".to_string(),
-                AuthStrategy::XaiOAuth,
             ));
         }
 
