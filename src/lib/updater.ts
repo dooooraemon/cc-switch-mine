@@ -1,4 +1,5 @@
 import { getVersion } from "@tauri-apps/api/app";
+import { invoke } from "@tauri-apps/api/core";
 
 export type UpdateChannel = "stable" | "beta";
 
@@ -7,6 +8,15 @@ export interface UpdateInfo {
   availableVersion: string;
   notes?: string;
   pubDate?: string;
+  releaseUrl?: string;
+}
+
+interface BackendAppUpdateInfo {
+  currentVersion: string;
+  availableVersion: string;
+  notes?: string | null;
+  pubDate?: string | null;
+  releaseUrl?: string | null;
 }
 
 /** 自动更新在后台下好、等用户确认安装的版本（后端 `app_update::ReadyUpdate`）。 */
@@ -17,7 +27,7 @@ export interface ReadyUpdate {
 
 /** 后端 `app_update::AutoUpdateStatus`。 */
 export interface AutoUpdateStatus {
-  /** 这台机器能不能自动安装（便携版、Linux 非 AppImage 不行） */
+  /** 这台机器能不能自动安装（仅 Windows 非便携版支持 MSI 自动安装） */
   supported: boolean;
   /** 自动下载开关是否打开 */
   enabled: boolean;
@@ -48,21 +58,23 @@ export async function checkForUpdate(
 ): Promise<
   { status: "up-to-date" } | { status: "available"; info: UpdateInfo }
 > {
-  // 动态引入，避免在未安装插件时导致打包期问题
-  const { check } = await import("@tauri-apps/plugin-updater");
-
-  const currentVersion = await getCurrentVersion();
-  const update = await check({ timeout: opts.timeout ?? 30000 } as any);
+  const [currentVersion, update] = await Promise.all([
+    getCurrentVersion(),
+    invoke<BackendAppUpdateInfo | null>("check_app_update", {
+      timeoutMs: opts.timeout ?? 30000,
+    }),
+  ]);
 
   if (!update) {
     return { status: "up-to-date" };
   }
 
   const info: UpdateInfo = {
-    currentVersion,
-    availableVersion: (update as any).version ?? "",
-    notes: (update as any).notes,
-    pubDate: (update as any).date,
+    currentVersion: update.currentVersion || currentVersion,
+    availableVersion: update.availableVersion ?? "",
+    notes: update.notes ?? undefined,
+    pubDate: update.pubDate ?? undefined,
+    releaseUrl: update.releaseUrl ?? undefined,
   };
 
   return { status: "available", info };

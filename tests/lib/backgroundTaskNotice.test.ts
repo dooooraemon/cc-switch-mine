@@ -29,37 +29,23 @@ describe("notifyBackgroundTaskFailed", () => {
     localStorage.clear();
   });
 
-  it("names the failed task and shows each task at most once per launch", async () => {
+  it("shows models.dev sync failure at most once per launch and simplifies network errors", async () => {
     const { notifyBackgroundTaskFailed } = await load();
-    notifyBackgroundTaskFailed("updateCheck", new Error("offline"));
-    notifyBackgroundTaskFailed("updateCheck", new Error("offline"));
     notifyBackgroundTaskFailed(
       "modelsDevSync",
-      new Error(
-        "error sending request for url (https://dl.ccswitch.io/latest.json)",
-      ),
+      new Error("error sending request for url (https://models.dev/api.json)"),
     );
+    notifyBackgroundTaskFailed("modelsDevSync", new Error("offline"));
 
     const { default: i18n } = await import("@/i18n");
     expect(warning.mock.calls.map((call) => call[0])).toEqual([
-      i18n.t("backgroundTask.updateCheckFailed.title"),
       i18n.t("backgroundTask.modelsDevSyncFailed.title"),
     ]);
     // 连接层失败的原文换成一句话
     expect(lastOptions().description).toContain(
       i18n.t("backgroundTask.networkError"),
     );
-    expect(lastOptions().description).not.toContain("offline");
-  });
-
-  it("stays quiet in later launches after the user mutes the update check", async () => {
-    const first = await load();
-    first.notifyBackgroundTaskFailed("updateCheck", "offline");
-    lastOptions().action.onClick();
-
-    const next = await load();
-    next.notifyBackgroundTaskFailed("updateCheck", "offline");
-    expect(warning).toHaveBeenCalledTimes(1);
+    expect(lastOptions().description).not.toContain("models.dev/api.json");
   });
 
   it("turns off models.dev auto sync from the notice", async () => {

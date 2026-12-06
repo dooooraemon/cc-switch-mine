@@ -130,6 +130,11 @@ export function AboutSection({
 
   const handleOpenReleaseNotes = useCallback(async () => {
     try {
+      if (updateInfo?.releaseUrl) {
+        await settingsApi.openExternal(updateInfo.releaseUrl);
+        return;
+      }
+
       const targetVersion = updateInfo?.availableVersion ?? version ?? "";
       const displayVersion = targetVersion.startsWith("v")
         ? targetVersion
@@ -139,22 +144,22 @@ export function AboutSection({
 
       if (!displayVersion) {
         await settingsApi.openExternal(
-          "https://github.com/farion1231/cc-switch/releases",
+          "https://github.com/dooooraemon/cc-switch-mine/releases",
         );
         return;
       }
 
       await settingsApi.openExternal(
-        `https://github.com/farion1231/cc-switch/releases/tag/${displayVersion}`,
+        `https://github.com/dooooraemon/cc-switch-mine/releases/tag/${displayVersion}`,
       );
     } catch (error) {
       console.error("[AboutSection] Failed to open release notes", error);
       toast.error(t("settings.openReleaseNotesFailed"));
     }
-  }, [t, updateInfo?.availableVersion, version]);
+  }, [t, updateInfo?.availableVersion, updateInfo?.releaseUrl, version]);
 
   const handleOpenGithub = useCallback(() => {
-    void settingsApi.openExternal("https://github.com/farion1231/cc-switch");
+    void settingsApi.openExternal("https://github.com/dooooraemon/cc-switch-mine");
   }, []);
 
   const handleDismissStarPrompt = useCallback(() => {
