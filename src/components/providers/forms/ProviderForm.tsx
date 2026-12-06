@@ -18,7 +18,6 @@ import {
   formatRequestOverrideObject,
 } from "@/lib/requestOverrides";
 import type { AppId, AuthCenterTarget } from "@/lib/api";
-import type { ProviderEditorInactiveField } from "@/lib/api/providers";
 import {
   overlayClaudeProviderFields,
   withClaudeGatewayDefaults,
@@ -82,7 +81,7 @@ import {
 } from "./ClaudeReasoningEffortField";
 import type { DirectModeFormatNotice } from "./shared";
 import {
-  claudeStackModelsFromEnv,
+  claudeModelsFromConfig,
   createClaudeStackModelRow,
   normalizeClaudeStackModels,
   type ClaudeStackModelRow,
@@ -247,12 +246,103 @@ const initialClaudeStackRows = (
 ): ClaudeStackModelRow[] | null =>
   models ? models.map((model) => createClaudeStackModelRow(model)) : null;
 
-/** 列表的第一个模型（默认模型）写进 `ANTHROPIC_MODEL` 的样子：1M 模型带标记。 */
-const claudeStackDefaultModel = (
-  rows: ClaudeStackModel[],
-): string | undefined => {
-  const first = normalizeClaudeStackModels(rows)[0];
-  return first && setClaudeOneMMarker(first.model, first.oneM === true);
+const claudeModelWith1m = (entry: ClaudeStackModel): string =>
+  setClaudeOneMMarker(entry.model, entry.oneM === true);
+
+const syncClaudeConfigFromStackRows = (
+  rawConfig: string,
+  previousRows: ClaudeStackModelRow[],
+  nextRows: ClaudeStackModelRow[],
+): string => {
+  let parsed: Record<string, unknown>;
+  try {
+    const obj = JSON.parse(rawConfig || "{}");
+    parsed =
+      obj && typeof obj === "object" && !Array.isArray(obj) ? { ...obj } : {};
+  } catch {
+    parsed = {};
+  }
+
+  const normalized = normalizeClaudeStackModels(nextRows);
+  const prevNormalized = normalizeClaudeStackModels(previousRows);
+
+  if (normalized.length > 0) {
+    parsed.modelPicker = {
+      replaceBuiltInOptions: true,
+      options: normalized.map((entry) => ({
+        model: claudeModelWith1m(entry),
+        label: entry.displayName || entry.model,
+      })),
+    };
+  } else {
+    delete parsed.modelPicker;
+  }
+
+  const existingModelSettings =
+    parsed.modelSettings &&
+    typeof parsed.modelSettings === "object" &&
+    !Array.isArray(parsed.modelSettings)
+      ? { ...(parsed.modelSettings as Record<string, unknown>) }
+      : {};
+
+  // 先清理之前列表里有、现在删掉或改了 1M/阈值的模型上的 autoCompactWindow
+  const nextIds = new Set(normalized.map((entry) => claudeModelWith1m(entry)));
+  const touchedBases = new Set([
+    ...prevNormalized.map((entry) => entry.model),
+    ...normalized.map((entry) => entry.model),
+  ]);
+  for (const base of touchedBases) {
+    for (const candidateKey of [base, `${base}[1m]`, `${base}[1M]`]) {
+      if (nextIds.has(candidateKey)) continue;
+      const entry = existingModelSettings[candidateKey];
+      if (entry && typeof entry === "object" && !Array.isArray(entry)) {
+        const cloned = { ...(entry as Record<string, unknown>) };
+        delete cloned.autoCompactWindow;
+        if (Object.keys(cloned).length === 0) {
+          delete existingModelSettings[candidateKey];
+        } else {
+          existingModelSettings[candidateKey] = cloned;
+        }
+      }
+    }
+  }
+
+  for (const entry of normalized) {
+    const id = claudeModelWith1m(entry);
+    const prevObj = existingModelSettings[id];
+    const cloned =
+      prevObj && typeof prevObj === "object" && !Array.isArray(prevObj)
+        ? { ...(prevObj as Record<string, unknown>) }
+        : {};
+    if (entry.autoCompactWindow !== undefined && entry.autoCompactWindow > 0) {
+      cloned.autoCompactWindow = entry.autoCompactWindow;
+      existingModelSettings[id] = cloned;
+    } else {
+      delete cloned.autoCompactWindow;
+      if (Object.keys(cloned).length === 0) {
+        delete existingModelSettings[id];
+      } else {
+        existingModelSettings[id] = cloned;
+      }
+    }
+  }
+
+  if (Object.keys(existingModelSettings).length > 0) {
+    parsed.modelSettings = existingModelSettings;
+  } else {
+    delete parsed.modelSettings;
+  }
+
+  const envObj =
+    parsed.env && typeof parsed.env === "object" && !Array.isArray(parsed.env)
+      ? { ...(parsed.env as Record<string, unknown>) }
+      : {};
+  if (normalized.length > 0) {
+    envObj.ANTHROPIC_MODEL = claudeModelWith1m(normalized[0]);
+    parsed.env = envObj;
+  }
+
+  return JSON.stringify(parsed, null, 2);
 };
 
 const asRecord = (value: unknown): Record<string, unknown> =>
@@ -289,8 +379,6 @@ export interface ProviderFormProps {
   };
   showButtons?: boolean;
   isProxyTakeover?: boolean;
-  /** 编辑器里行保存着、但不随切换生效的字段（Claude Code、Codex、Gemini CLI、Grok Build）。 */
-  inactiveFields?: ProviderEditorInactiveField[];
   /**
    * Claude 新增：当前 live 去掉当前供应商的关键字段后的样子。预设的关键字段套在它上面
    * 显示，保存时其余部分的改动写进 live。
@@ -346,7 +434,6 @@ function ProviderFormFull({
   initialData,
   showButtons = true,
   isProxyTakeover = false,
-  inactiveFields,
   claudeLiveBase,
   onEditorBaseChange,
   modeView,
@@ -720,25 +807,26 @@ function ProviderFormFull({
   const claudeSettingsConfig =
     appId === "claude" ? form.watch("settingsConfig") : "";
   const mappedClaudeStackRows = useMemo(() => {
-    let env: Record<string, unknown> | undefined;
+    let parsed: Record<string, unknown> | undefined;
     try {
-      env = asRecord(JSON.parse(claudeSettingsConfig || "{}").env);
+      parsed = asRecord(JSON.parse(claudeSettingsConfig || "{}"));
     } catch {
-      env = undefined;
+      parsed = undefined;
     }
-    return claudeStackModelsFromEnv(env).map((model) =>
+    return claudeModelsFromConfig(parsed).map((model) =>
       createClaudeStackModelRow(model),
     );
   }, [claudeSettingsConfig]);
   const shownClaudeStackRows = claudeStackRows ?? mappedClaudeStackRows;
-  // 列表的第一个就是默认模型：它一变（设为默认、删掉、改名），`ANTHROPIC_MODEL` 当场跟着变；
-  // 没动第一个就不碰。删光了也不碰。
+  // 列表变更时同步更新卡片 JSON：modelPicker、modelSettings.<id>.autoCompactWindow 与 env.ANTHROPIC_MODEL。
   const handleClaudeStackRowsChange = (rows: ClaudeStackModelRow[]) => {
     setClaudeStackRows(rows);
-    const next = claudeStackDefaultModel(rows);
-    if (next && next !== claudeStackDefaultModel(shownClaudeStackRows)) {
-      handleModelChange("ANTHROPIC_MODEL", next);
-    }
+    const nextConfig = syncClaudeConfigFromStackRows(
+      form.getValues("settingsConfig"),
+      shownClaudeStackRows,
+      rows,
+    );
+    form.setValue("settingsConfig", nextConfig, { shouldDirty: true });
   };
 
   // 聚合模式下 Claude Code / Codex 的第三方供应商用简化面板（连接 + 模型列表 + 高级）；
@@ -2244,7 +2332,6 @@ function ProviderFormFull({
                 onConfigChange={handleCodexConfigChange}
                 authError={codexAuthError}
                 configError={codexConfigError}
-                inactiveFields={inactiveFields}
               />
               {settingsConfigErrorField}
             </>
@@ -2261,7 +2348,6 @@ function ProviderFormFull({
               <CommonConfigEditor
                 value={form.getValues("settingsConfig")}
                 onChange={handleSettingsConfigChange}
-                inactiveFields={inactiveFields}
               />
               {settingsConfigErrorField}
             </>

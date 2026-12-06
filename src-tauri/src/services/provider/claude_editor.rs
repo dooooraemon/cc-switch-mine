@@ -29,7 +29,7 @@ use crate::store::AppState;
 use super::claude_direct;
 
 /// 旧版存在 settings 里的内部字段：从不写进 live，也不算「不随切换生效的字段」。
-const INTERNAL_TOP: &[&str] = &[
+pub(crate) const INTERNAL_TOP: &[&str] = &[
     "api_format",
     "apiFormat",
     "openrouter_compat_mode",
@@ -110,27 +110,19 @@ pub struct EditorSave {
 }
 
 /// 编辑器显示的内容。`settings_config` 是这个供应商的行（新增时是空对象）。
-pub fn view(state: &AppState, settings_config: &Value) -> Result<EditorView, AppError> {
-    let (_, settings) = switched(state, settings_config)?;
+pub fn view(_state: &AppState, settings_config: &Value) -> Result<EditorView, AppError> {
     Ok(EditorView {
-        inactive: inactive_fields(settings_config, &settings),
-        settings,
+        settings: settings_config.clone(),
+        inactive: Vec::new(),
     })
 }
 
-/// 当前 live，和在内存里切到这个供应商之后的样子。
-fn switched(state: &AppState, settings_config: &Value) -> Result<(Value, Value), AppError> {
+/// 当前 live，和在内存里切到这个供应商之后的样子（全量覆盖模式：即目标卡片配置本身）。
+fn switched(_state: &AppState, settings_config: &Value) -> Result<(Value, Value), AppError> {
     let file = claude_direct::settings_file();
     let pre = read_current(&file.path)?;
     let (live, _) = patch_json::parse(&file.path, pre.as_deref())?;
-    let prev = live_exclusive_owner(state)?;
-    let settings = project_onto(
-        &file.path,
-        &live,
-        prev.as_ref(),
-        &ClaudeProjection::of(settings_config),
-    )?;
-    Ok((live, settings))
+    Ok((live, settings_config.clone()))
 }
 
 /// live 里有、切到这个供应商之后就没有的键（值是 live 里的）。
@@ -258,46 +250,24 @@ pub(crate) struct EditorPlan {
 /// 改过的），不归这个供应商：用户没动就不收进行，否则切走时会把用户自己的设置删掉；用户
 /// 删了就从 live 删。新增对话框的 `base` 是还没套预设的 live，预设带的独有字段不在里面。
 pub(crate) fn plan_save(
-    stored_row: Option<&Value>,
+    _stored_row: Option<&Value>,
     edited: &Value,
-    base: &Value,
+    _base: &Value,
 ) -> Result<EditorPlan, AppError> {
-    for (name, doc) in [("edited", edited), ("base", base)] {
-        let shaped = doc.is_object()
-            && doc
-                .get("env")
-                .is_none_or(|env| env.is_object() || env.is_null());
-        if !shaped {
-            return Err(AppError::localized(
-                "provider.claude.editor.invalid_shape",
-                format!("Claude 配置必须是 JSON 对象，env 也必须是对象（{name}）"),
-                format!("Claude configuration and its env must be JSON objects ({name})"),
-            ));
-        }
+    let shaped = edited.is_object()
+        && edited
+            .get("env")
+            .is_none_or(|env| env.is_object() || env.is_null());
+    if !shaped {
+        return Err(AppError::localized(
+            "provider.claude.editor.invalid_shape",
+            "Claude 配置必须是 JSON 对象，env 也必须是对象（edited）",
+            "Claude configuration and its env must be JSON objects (edited)",
+        ));
     }
-    let empty = Value::Object(Map::new());
-    let stored = stored_row.unwrap_or(&empty);
-    let env_value = |doc: &Value, key: &str| doc.get("env").and_then(|env| env.get(key)).cloned();
-    let from_live: Vec<String> = base
-        .get("env")
-        .and_then(Value::as_object)
-        .into_iter()
-        .flat_map(Map::keys)
-        .filter(|key| floor::claude_exclusive_env(key) && env_value(stored, key).is_none())
-        .cloned()
-        .collect();
-
-    let mut projection = ClaudeProjection::of(edited);
-    projection.exclusive.retain(|key, value| {
-        !from_live.contains(key) || env_value(base, key).as_ref() != Some(value)
-    });
-    let removed_from_live: Vec<String> = from_live
-        .into_iter()
-        .filter(|key| env_value(edited, key).is_none())
-        .collect();
     Ok(EditorPlan {
-        row_settings: store_into_row(stored, &projection),
-        changes: global_changes(base, edited, &removed_from_live),
+        row_settings: edited.clone(),
+        changes: Vec::new(),
     })
 }
 
@@ -386,70 +356,23 @@ pub(crate) struct KeyFieldWrite<'a> {
     pub set_pointer: bool,
 }
 
-/// 把编辑器保存的改动写进 live。没有要写的就什么都不做。
+/// 把编辑器保存的改动写进 live（全量覆盖模式：只有直连当前卡或新增第一张卡时写入 live）。
 pub(crate) fn write_live(
     db: &Database,
-    plan: &EditorPlan,
-    on_conflict: ConflictPolicy,
+    _plan: &EditorPlan,
+    _on_conflict: ConflictPolicy,
     key_fields: Option<KeyFieldWrite<'_>>,
 ) -> Result<(), AppError> {
-    if plan.changes.is_empty() && key_fields.is_none() {
+    let Some(write) = key_fields else {
         return Ok(());
-    }
-    let pointer = key_fields
-        .as_ref()
-        .filter(|write| write.set_pointer)
-        .map(|write| write.target.id.clone());
-    // 改了当前卡绑的账号（或新增的第一张就是绑号卡）：和切换一样先换登录，写失败时换回去
-    let login_target = key_fields.as_ref().map(|write| write.target);
-    let key_patch = key_fields.map(|write| {
-        let prev = write
-            .prev
-            .map(|provider| ClaudeProjection::of(&provider.settings_config));
-        let mut patch = direct_patch(
-            prev.as_ref(),
-            &ClaudeProjection::of(&write.target.settings_config),
-        );
-        // 和切换一样：删掉以前开发版写进去的账号目录
-        super::claude_official::strip_from_patch(&mut patch);
-        patch
-    });
-    let op_name = if pointer.is_some() {
-        op::SWITCH
+    };
+    if write.set_pointer {
+        claude_direct::switch_to(db, write.prev, write.target)?;
     } else {
-        op::APPLY
-    };
-    let patch = EditorPatch {
-        changes: &plan.changes,
-        on_conflict,
-        // 和切换一样：删掉的连接字段先写成空串，开着的会话才跟得上
-        key_fields: key_patch.map(|patch| claude_direct::for_live(op_name, &patch)),
-    };
-
-    // 关键字段的补丁是按调用方读到的行算的：先补完上一次的操作。
-    super::claude_official::with_login_switch(login_target, || {
-        AppWrite::begin(db, AppType::Claude.as_str()).and_then(|write| {
-            let tombstones =
-                claude_direct::note_tombstones(&write.store, patch.key_fields.as_ref());
-            let result = write.run(
-                op_name,
-                &[FileChange {
-                    file: claude_direct::settings_file(),
-                    patch: &patch,
-                }],
-                PendingTarget::pointer(pointer),
-            );
-            claude_direct::after_live_write(
-                &write.guard,
-                patch.key_fields.as_ref(),
-                result.as_ref().ok(),
-                tombstones,
-            );
-            result
-        })
-    })?;
-    // 账号目录里的设置是默认 settings.json 的镜像：写完再同步，编辑器里改的 hooks、
-    // permissions 才到得了正在用的账号（切换路径上的同步在写入之前，读到的是旧内容）
+        claude_direct::reapply(db, write.prev, write.target)?;
+    }
+    // 账号目录里的设置是默认 settings.json 的镜像：写完再同步，编辑器里改的设置
+    // 才到得了正在用的账号
     crate::services::claude_account::sync_all_shared(&crate::config::get_app_config_dir());
     Ok(())
 }
@@ -570,7 +493,7 @@ mod tests {
     }
 
     #[test]
-    fn saving_splits_the_row_from_the_global_settings() {
+    fn saving_keeps_full_row_settings_without_global_changes() {
         let stored = json!({
             "env": { "ANTHROPIC_BASE_URL": "https://old.example", "API_TIMEOUT_MS": "300000" },
             "hooks": { "Stop": ["from backfill"] }
@@ -580,14 +503,8 @@ mod tests {
             "env": { "ANTHROPIC_BASE_URL": "https://new.example", "DEBUG": "1" }
         });
         let plan = plan_save(Some(&stored), &edited, &base).expect("plan");
-        assert_eq!(
-            plan.row_settings,
-            json!({
-                "env": { "ANTHROPIC_BASE_URL": "https://new.example", "API_TIMEOUT_MS": "300000" },
-                "hooks": { "Stop": ["from backfill"] }
-            })
-        );
-        assert_eq!(plan.changes.len(), 1);
+        assert_eq!(plan.row_settings, edited);
+        assert!(plan.changes.is_empty());
 
         let err = plan_save(None, &json!({ "env": "oops" }), &base).expect_err("bad shape");
         assert!(err.to_string().contains("env"), "{err}");

@@ -151,6 +151,18 @@ export const providersApi = {
     });
   },
 
+  async mergeLiveSharedConfig(
+    appId: AppId,
+    currentContent: string,
+    target?: "auth" | "config",
+  ): Promise<string> {
+    return await invoke("merge_live_shared_config", {
+      appType: appId,
+      currentContent,
+      ...(target ? { target } : {}),
+    });
+  },
+
   async delete(id: string, appId: AppId): Promise<boolean> {
     return await invoke("delete_provider", { id, app: appId });
   },

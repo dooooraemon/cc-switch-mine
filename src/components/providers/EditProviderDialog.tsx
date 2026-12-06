@@ -423,7 +423,6 @@ export function EditProviderDialog({
           initialData={initialData}
           showButtons={false}
           isProxyTakeover={isProxyTakeover}
-          inactiveFields={editorView?.inactive}
           modeView={modeView}
           onStackLayoutChange={handleStackLayoutChange}
         />

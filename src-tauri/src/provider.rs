@@ -619,6 +619,9 @@ pub struct ClaudeStackModel {
     /// 上游是 1M 窗口。
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub one_m: bool,
+    /// 单模型自动压缩阈值（写入 `modelSettings.<id>.autoCompactWindow`）。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub auto_compact_window: Option<u64>,
 }
 
 /// 解析 Provider 级自定义 User-Agent 字符串（单一真理来源）。

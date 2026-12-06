@@ -168,6 +168,22 @@ pub async fn get_provider_editor_view(
     .map_err(|e| format!("读取编辑器内容失败: {e}"))?
 }
 
+/// 读取当前客户端 live 配置文件中的原“共享配置”字段，并合并到当前卡片配置中。
+#[tauri::command]
+pub async fn merge_live_shared_config(
+    app_type: String,
+    #[allow(non_snake_case)] currentContent: String,
+    target: Option<String>,
+) -> Result<String, String> {
+    let app = AppType::from_str(&app_type)?;
+    tauri::async_runtime::spawn_blocking(move || {
+        ProviderService::merge_live_shared_config(app, &currentContent, target.as_deref())
+            .map_err(|e| e.to_string())
+    })
+    .await
+    .map_err(|e| format!("读取并合并配置失败: {e}"))?
+}
+
 #[tauri::command]
 pub async fn delete_provider(
     state: State<'_, AppState>,

@@ -1,7 +1,6 @@
 import React from "react";
 import { useTranslation } from "react-i18next";
 import { CodexAuthSection, CodexConfigSection } from "./CodexConfigSections";
-import type { ProviderEditorInactiveField } from "@/lib/api/providers";
 
 interface CodexConfigEditorProps {
   authValue: string;
@@ -23,9 +22,6 @@ interface CodexConfigEditorProps {
   authError: string;
 
   configError: string; // config.toml 错误提示
-
-  /** 行里保存着、但不随切换生效的全局设置。 */
-  inactiveFields?: ProviderEditorInactiveField[];
 }
 
 const CodexConfigEditor: React.FC<CodexConfigEditorProps> = ({
@@ -39,7 +35,6 @@ const CodexConfigEditor: React.FC<CodexConfigEditorProps> = ({
   onAuthBlur,
   authError,
   configError,
-  inactiveFields,
 }) => {
   const { t } = useTranslation();
 
@@ -70,7 +65,6 @@ const CodexConfigEditor: React.FC<CodexConfigEditorProps> = ({
         showRemoteCompaction={showRemoteCompaction}
         configError={configError}
         isProxyTakeover={isProxyTakeover}
-        inactiveFields={inactiveFields}
       />
     </div>
   );

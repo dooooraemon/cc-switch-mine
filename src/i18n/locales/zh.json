@@ -138,7 +138,7 @@
     "disableArtifactHelp": "不把 Artifact 工具发给模型。部分第三方网关会因它的 schema 对每个请求报 400。随供应商切换。",
     "disableAutoModeServer": "关闭 auto mode 服务端检查",
     "disableAutoModeServerHelp": "网关不支持服务端检查，auto mode 每个会话会先停下提示一次「不符合条件」，回车后改用本机检查。勾选后直接用本机检查，不再提示。官方端点不要勾选。",
-    "keyFieldsHint": "地址、Key、模型、上下文窗口和兼容开关随供应商切换；其余字段是 Claude Code 全局设置，保存后对所有供应商生效。",
+    "keyFieldsHint": "每张卡片保存并拥有自己的完整配置；切换或应用当前卡片时将全量覆盖写入 ~/.claude/settings.json。",
     "inactiveFieldsHint": "这些是旧版存进卡里的设置，现在切换不会写出去。点一下加入上方，保存后对所有供应商生效。",
     "addToGlobalSettings": "加入全局设置"
   },
@@ -272,6 +272,11 @@
     "notesPlaceholder": "例如：公司专用账号",
     "configJson": "配置 JSON",
     "configJsonHint": "请填写完整的 Claude Code 配置",
+    "mergeLiveShared": "读取当前文件内容并合并",
+    "mergeLiveSharedLoading": "合并中...",
+    "mergeLiveSharedSuccess": "已读取当前配置文件的非关键字段并合并",
+    "mergeLiveSharedNoChanges": "当前配置文件中没有可合并的新增非关键字段",
+    "mergeLiveSharedError": "读取并合并当前配置文件失败",
     "addProvider": "添加供应商",
     "sortUpdated": "排序已更新",
     "usageSaved": "用量查询配置已保存",
@@ -282,7 +287,7 @@
       "agy": {
         "endpointHelp": "留空用 Google 默认 API。地址填到域名或路径前缀即可，agy 会自己拼上 /v1beta 或 /v1。",
         "modelHelp": "填模型列表里的显示名称，可点「获取模型列表」选择。只对那次会话生效。",
-        "keyFieldsHint": "gateway、models、caCertPath 由上面的选项决定，在这里改不会保存；其余是 agy 全局设置，保存后对所有卡生效，桌面版重启后才读到。",
+        "keyFieldsHint": "gateway、models、caCertPath 由上面的选项决定；每张卡片保存并拥有自己的完整 config.json，切换时将全量覆盖写入（桌面版重启后才读到）。",
         "configJson": "配置文件（config.json）",
         "configJsonHelp": "切到这张卡之后 ~/.gemini/config/config.json 的样子。agy CLI 和 Antigravity 桌面版都读这个文件；MCP 在 MCP 面板中管理。",
         "configJsonInvalid": "config.json 必须是一个 JSON 对象",
@@ -818,6 +823,16 @@
       "pausedToast": "已暂停使用官方登录，彻底退出并重新打开 Codex 后生效",
       "resumedToast": "已恢复使用官方登录，彻底退出并重新打开 Codex 后生效",
       "saveFailed": "保存失败：{{error}}"
+    },
+    "claudeStackSettings": {
+      "description": "配置 Claude Code 聚合模式下的子代理模型与调度策略，保存后立即写入 settings.json。",
+      "dialogLead": "可选配聚合模式下的子代理模型与强制/Fork 策略：",
+      "subagentModel": "子代理模型",
+      "subagentUnavailable": "之前选择的子代理模型当前不在聚合列表里：暂不写入 CLAUDE_CODE_SUBAGENT_MODEL，等对应卡片加回模型后自动恢复。",
+      "forceSubagentModel": "强制指定子代理模型",
+      "forceSubagentModelHint": "写入 CLAUDE_CODE_SUBAGENT_MODEL_FORCE=\"1\"，忽略模型自带的子代理路由覆盖。",
+      "disableForkSubagent": "禁止 Fork 子代理",
+      "disableForkSubagentHint": "写入 CLAUDE_CODE_FORK_SUBAGENT=\"0\"，禁止子代理通过 fork 方式继承上下文。"
     },
     "preserveCodexOfficialAuthOnSwitch": "非接管切换时保留官方登录",
     "preserveCodexOfficialAuthOnSwitchDescription": "控制未开启路由接管时切换第三方供应商是否保留 Codex 官方登录；路由接管期间始终保留",
@@ -1580,6 +1595,8 @@
     "modelMappingHint": "显示名称只影响 /model 菜单；1M 只是给 Claude Code 的上下文能力声明。",
     "stackModelsLabel": "模型列表",
     "addStackModel": "手动添加",
+    "autoCompactWindowLabel": "自动压缩阈值",
+    "autoCompactWindowPlaceholder": "可选",
     "stackModelDefaultHelp": "这些模型会出现在 Claude Code 的 /model 里，选中后请求直达这家。第一行是默认模型，也会写成这张卡的 ANTHROPIC_MODEL。",
     "stackModelsEmpty": "未配置模型：把这家加入聚合后，模型选择器里不会多出它的模型",
     "stackModelPlaceholder": "例如 deepseek-v4-pro",
@@ -1900,7 +1917,7 @@
     "reasoningEffortToggle": "支持思考等级",
     "reasoningEffortHint": "上游支持 low/high/max 等思考深度时打开。会同时打开思考模式，并把 Codex 的 reasoning.effort 转成上游 Chat 参数。",
     "reasoningGroupTitle": "思考能力",
-    "keyFieldsHint": "地址、Key、模型、推理档位、上下文窗口和兼容开关随供应商切换；其余是 Codex 全局设置，保存后对所有供应商生效。",
+    "keyFieldsHint": "每张卡片保存并拥有自己的完整配置；切换或应用当前卡片时将全量覆盖写入对应的 Codex 配置文件。",
     "inactiveFieldsHint": "这些是旧版存进卡里的设置，现在切换不会写出去。点一下复制 TOML，需要时粘贴到上方。",
     "inactiveFieldCopied": "已复制",
     "upstreamFormatCopilotRouteHint": "所有模式都需要开启路由，由路由注入 Copilot 账号凭据；手动指定的协议模型不支持时会报错。",
@@ -3695,6 +3712,16 @@
       "autoReviewDefaultMain": "主模型自己审批（默认）",
       "autoReviewUnavailable": "所选模型已不在聚合名单里（成员被移除或模型不再发布），审批暂时用默认模型；加回来后自动恢复。",
       "saveFailed": "保存失败：{{error}}"
+    },
+    "claudeStackSettings": {
+      "description": "配置 Claude Code 聚合模式下的子代理模型与调度策略，保存后立即写入 settings.json。",
+      "dialogLead": "可选配聚合模式下的子代理模型与强制/Fork 策略：",
+      "subagentModel": "子代理模型",
+      "subagentUnavailable": "之前选择的子代理模型当前不在聚合列表里：暂不写入 CLAUDE_CODE_SUBAGENT_MODEL，等对应卡片加回模型后自动恢复。",
+      "forceSubagentModel": "强制指定子代理模型",
+      "forceSubagentModelHint": "写入 CLAUDE_CODE_SUBAGENT_MODEL_FORCE=\"1\"，忽略模型自带的子代理路由覆盖。",
+      "disableForkSubagent": "禁止 Fork 子代理",
+      "disableForkSubagentHint": "写入 CLAUDE_CODE_FORK_SUBAGENT=\"0\"，禁止子代理通过 fork 方式继承上下文。"
     },
     "queueMoved": "{{name}} 移到第 {{position}} 位。",
     "status": {

@@ -26,6 +26,7 @@ use crate::app_config::AppType;
 use crate::claude_desktop_config::{self, DesktopTarget};
 use crate::error::AppError;
 use crate::live::engine::DeviceStore;
+use crate::live::floor;
 use crate::live::project::agy::{self as agy_project, AgyProjection};
 use crate::live::project::claude::{
     direct_patch, proxy_projection, ClaudeProjection, ProxyAuth, StackRoleModel,
@@ -36,7 +37,7 @@ use crate::proxy::loopback_probe;
 use crate::services::provider::codex_client_catalog;
 use crate::services::provider::codex_direct::{self, Owner};
 use crate::services::provider::codex_official_models;
-use crate::services::provider::{agy_direct, claude_direct};
+use crate::services::provider::{agy_direct, claude_direct, claude_official};
 use crate::store::AppState;
 
 use super::contract;
@@ -211,9 +212,38 @@ fn claude_contract(
             .map(|provider| ClaudeProjection::of(&provider.settings_config).exclusive)
             .collect();
         with_member_switches(&mut projection.exclusive, &others);
+        apply_claude_stack_subagent(&mut projection, stack);
     }
     let contract = contract::claude(&projection);
     (projection, contract)
+}
+
+fn apply_claude_stack_subagent(projection: &mut ClaudeProjection, stack: &[StackModel]) {
+    let (subagent_model, force, disable_fork) = crate::settings::claude_stack_subagent();
+    projection.env.shift_remove("CLAUDE_CODE_SUBAGENT_MODEL");
+    if let Some(id) = subagent_model.filter(|id| stack.iter().any(|model| &model.id == id)) {
+        projection
+            .env
+            .insert("CLAUDE_CODE_SUBAGENT_MODEL".to_string(), Value::String(id));
+    }
+    projection
+        .exclusive
+        .shift_remove("CLAUDE_CODE_SUBAGENT_MODEL_FORCE");
+    if force {
+        projection.exclusive.insert(
+            "CLAUDE_CODE_SUBAGENT_MODEL_FORCE".to_string(),
+            Value::String("1".to_string()),
+        );
+    }
+    projection
+        .exclusive
+        .shift_remove("CLAUDE_CODE_FORK_SUBAGENT");
+    if disable_fork {
+        projection.exclusive.insert(
+            "CLAUDE_CODE_FORK_SUBAGENT".to_string(),
+            Value::String("0".to_string()),
+        );
+    }
 }
 
 const CLAUDE_MAX_CONTEXT_ENV: &str = "CLAUDE_CODE_MAX_CONTEXT_TOKENS";
@@ -222,6 +252,7 @@ const CLAUDE_MAX_CONTEXT_ENV: &str = "CLAUDE_CODE_MAX_CONTEXT_TOKENS";
 /// 这里列的行：内置的 Opus / Sonnet / Haiku 行都指向默认那家的模型，留着就是几行重复，
 /// 还会把那个模型自己的行去重吃掉。四档别名仍然要写，Default、`--model opus` 和子代理靠它们。
 const CLAUDE_MODEL_PICKER: &str = "modelPicker";
+const CLAUDE_MODEL_SETTINGS: &str = "modelSettings";
 
 /// 发布了 Stack 模型时：`/model` 换成 Stack 模型列表；`CLAUDE_CODE_MAX_CONTEXT_TOKENS` 改由
 /// Stack 模型决定，取非 1M 模型里最小的窗口（等于默认 200K 时不写）。四档别名也写成 Stack id，
@@ -244,6 +275,23 @@ fn with_stack_models(projection: &mut ClaudeProjection, stack: &[StackModel]) {
         CLAUDE_MODEL_PICKER.to_string(),
         json!({ "replaceBuiltInOptions": true, "options": options }),
     );
+    let mut merged_model_settings = serde_json::Map::new();
+    for model in stack {
+        if let Some(settings) = &model.model_settings {
+            if !settings.is_empty() {
+                merged_model_settings
+                    .insert(model.id.clone(), Value::Object(settings.clone()));
+            }
+        }
+    }
+    if merged_model_settings.is_empty() {
+        projection.top.shift_remove(CLAUDE_MODEL_SETTINGS);
+    } else {
+        projection.top.insert(
+            CLAUDE_MODEL_SETTINGS.to_string(),
+            Value::Object(merged_model_settings),
+        );
+    }
     projection.exclusive.shift_remove(CLAUDE_MAX_CONTEXT_ENV);
     let smallest = stack
         .iter()
@@ -455,16 +503,33 @@ async fn write_proxy(
                 &others,
             );
             let unchanged = !force && live_now.has_contract(&contract.key);
-            let mut patch = direct_patch(live_now.claude_exclusive_owner().as_ref(), &projection);
-            crate::services::provider::claude_official::strip_from_patch(&mut patch);
             target.contract = Some(contract);
-            claude_direct::run(
-                &state.db,
-                op_name,
-                (!unchanged).then_some(&patch),
-                pending(target),
-            )
-            .map_err(err)?;
+            if stack.enabled {
+                let bytes = build_claude_proxy_whole_bytes(
+                    route,
+                    &projection,
+                    !published.is_empty(),
+                )
+                .map_err(err)?;
+                claude_direct::run_whole(
+                    &state.db,
+                    op_name,
+                    (!unchanged).then_some(bytes),
+                    pending(target),
+                )
+                .map_err(err)?;
+            } else {
+                let mut patch =
+                    direct_patch(live_now.claude_exclusive_owner().as_ref(), &projection);
+                claude_official::strip_from_patch(&mut patch);
+                claude_direct::run(
+                    &state.db,
+                    op_name,
+                    (!unchanged).then_some(&patch),
+                    pending(target),
+                )
+                .map_err(err)?;
+            }
             unchanged
         }
         AppType::Codex => {
@@ -1480,6 +1545,7 @@ pub fn stack_views(state: &AppState, app: &AppType) -> Result<StackView, String>
     // 那家去掉它的模型（默认那家不发布 `ccs-*` 模型，选了也写不进去）。
     let subagent_models = match app {
         AppType::Codex => codex_direct::stack_subagent_choices(&members),
+        AppType::Claude => stack_claude_subagent_choices(&members),
         _ => Vec::new(),
     };
     Ok(StackView {
@@ -1573,6 +1639,86 @@ pub async fn adopt_codex_stack_catalog(state: &AppState) -> Result<Option<&'stat
     Ok(settled_stack(&app)
         .ok()
         .and_then(|stack| codex_stack_notice(state, &stack)))
+}
+
+/// Claude 在 Stack 模式下写入 `settings.json` 的完整文档：以默认卡片完整 `settings_config`
+/// 为底，保留默认卡片非冲突配置，叠加代理连接字段、聚合 `modelPicker`、`modelSettings` 与
+/// 聚合子代理 `env`。
+fn build_claude_proxy_whole_bytes(
+    route: &Provider,
+    projection: &ClaudeProjection,
+    replace_model_settings: bool,
+) -> Result<Vec<u8>, AppError> {
+    let mut doc = match route.settings_config.clone() {
+        Value::Object(map) => Value::Object(map),
+        _ => Value::Object(serde_json::Map::new()),
+    };
+    claude_direct::strip_internal_top(&mut doc);
+    if let Some(root) = doc.as_object_mut() {
+        root.retain(|key, _| !floor::claude_floor_top(key));
+        if replace_model_settings {
+            root.shift_remove(CLAUDE_MODEL_SETTINGS);
+        }
+        for (key, value) in &projection.top {
+            root.insert(key.clone(), value.clone());
+        }
+        let env_entry = root
+            .entry("env".to_string())
+            .or_insert_with(|| Value::Object(serde_json::Map::new()));
+        if !env_entry.is_object() {
+            *env_entry = Value::Object(serde_json::Map::new());
+        }
+        if let Some(env) = env_entry.as_object_mut() {
+            env.retain(|key, _| {
+                !floor::claude_floor_env(key)
+                    && !floor::claude_exclusive_env(key)
+                    && key != "CLAUDE_CODE_FORK_SUBAGENT"
+            });
+            for (key, value) in &projection.env {
+                env.insert(key.clone(), value.clone());
+            }
+            for (key, value) in &projection.exclusive {
+                env.insert(key.clone(), value.clone());
+            }
+        }
+    }
+    claude_official::strip_from_value(&mut doc);
+    let mut bytes = serde_json::to_vec_pretty(&doc)
+        .map_err(|e| AppError::Message(format!("序列化 Claude settings.json 失败: {e}")))?;
+    bytes.push(b'\n');
+    Ok(bytes)
+}
+
+fn stack_claude_subagent_choices(members: &[stack::Member]) -> Vec<stack::StackSubagentModel> {
+    let mut choices = Vec::new();
+    for member in members {
+        for model in stack::claude_models(&member.key, &member.provider) {
+            choices.push(stack::StackSubagentModel {
+                id: model.id,
+                provider_id: member.provider.id.clone(),
+                display_name: model.display_name,
+                efforts: Vec::new(),
+                default_effort: None,
+            });
+        }
+    }
+    choices
+}
+
+/// Claude 聚合子代理设置变了：Claude 在 Stack 模式下按新设置重写 `~/.claude/settings.json`。
+pub async fn resync_claude_stack(state: &AppState) -> Result<(), String> {
+    let app = AppType::Claude;
+    let _guard = lock_settled(state, &app).await.map_err(err)?;
+    if !settled_stack(&app)?.enabled {
+        return Ok(());
+    }
+    let Some((mode, route)) = attached_route(state, &app)? else {
+        return Ok(());
+    };
+    let live_now = LiveNow::of(state, &app, &mode)?;
+    write_proxy(state, &app, op::APPLY, &route, &live_now, mode, None)
+        .await
+        .map(|_| ())
 }
 
 /// 聚合子 agent 设置（「经典子 agent」开关、子 agent 模型和推理强度）变了：Codex 在 Stack
@@ -1947,7 +2093,7 @@ async fn drain_legacy_backup(state: &AppState, app: &AppType) -> bool {
         }
     };
     let dir = crate::config::get_home_dir()
-        .join(".cc-switch")
+        .join(".cc-switch-mine")
         .join("backups")
         .join("proxy-live-backup");
     let stamp = chrono::Utc::now().format("%Y%m%dT%H%M%SZ");

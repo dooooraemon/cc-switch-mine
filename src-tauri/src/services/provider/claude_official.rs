@@ -61,6 +61,15 @@ pub fn strip_from_patch(patch: &mut JsonPatch) {
         .push((config_dir_key(), owned_by_cc_switch));
 }
 
+/// 删掉以前开发版写进 `settings_config` 的账号目录。
+pub(crate) fn strip_from_value(doc: &mut Value) {
+    if let Some(env) = doc.get_mut("env").and_then(Value::as_object_mut) {
+        if env.get(CONFIG_DIR_ENV).is_some_and(owned_by_cc_switch) {
+            env.shift_remove(CONFIG_DIR_ENV);
+        }
+    }
+}
+
 /// 写一张卡到 live（`write`）前后的登录切换：`target` 是要切到的卡（`None` 是不切登录），
 /// 先把它绑的账号移进默认槽位，`write` 失败就换回原来的号，最后确认切换日志。
 pub fn with_login_switch<R>(

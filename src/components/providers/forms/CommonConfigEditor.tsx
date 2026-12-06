@@ -3,9 +3,8 @@ import { useEffect, useState, useCallback, useMemo } from "react";
 import { Label } from "@/components/ui/label";
 import { HelpTip } from "@/components/ui/help-tip";
 import JsonEditor from "@/components/JsonEditor";
-import type { ProviderEditorInactiveField } from "@/lib/api/providers";
 import { CLAUDE_AUTO_MODE_SERVER_ENV } from "@/utils/claudeEditorOverlay";
-import { InactiveFieldsPanel } from "./InactiveFieldsPanel";
+import { MergeLiveSharedButton } from "./MergeLiveSharedButton";
 
 /** 编辑框上方的快捷开关，顺序即显示顺序；文案在 `claudeConfig.<key>` 和 `claudeConfig.<key>Help`。 */
 const QUICK_TOGGLES = [
@@ -19,36 +18,11 @@ const QUICK_TOGGLES = [
 interface CommonConfigEditorProps {
   value: string;
   onChange: (value: string) => void;
-  /** 行里保存着、但不随切换生效的字段；可以一键加进上方 JSON（保存后成为全局设置）。 */
-  inactiveFields?: ProviderEditorInactiveField[];
 }
-
-/** 把一个字段写进 JSON 文本；解析不了就原样返回。 */
-const setFieldInConfig = (
-  configText: string,
-  field: ProviderEditorInactiveField,
-): string | null => {
-  try {
-    const config = JSON.parse(configText || "{}") as Record<string, unknown>;
-    let target: Record<string, unknown> = config;
-    for (const segment of field.path.slice(0, -1)) {
-      const next = target[segment];
-      if (typeof next !== "object" || next === null || Array.isArray(next)) {
-        target[segment] = {};
-      }
-      target = target[segment] as Record<string, unknown>;
-    }
-    target[field.path[field.path.length - 1]] = field.value;
-    return JSON.stringify(config, null, 2);
-  } catch {
-    return null;
-  }
-};
 
 export function CommonConfigEditor({
   value,
   onChange,
-  inactiveFields = [],
 }: CommonConfigEditorProps) {
   const { t } = useTranslation();
   const [isDarkMode, setIsDarkMode] = useState(false);
@@ -178,39 +152,20 @@ export function CommonConfigEditor({
     [localValue, handleLocalChange],
   );
 
-  const handleAddInactiveField = useCallback(
-    (field: ProviderEditorInactiveField) => {
-      const next = setFieldInConfig(localValue, field);
-      if (next !== null) {
-        handleLocalChange(next);
-      }
-    },
-    [localValue, handleLocalChange],
-  );
-
-  const pendingInactiveFields = useMemo(() => {
-    try {
-      const config = JSON.parse(localValue || "{}") as Record<string, unknown>;
-      return inactiveFields.filter((field) => {
-        let current: unknown = config;
-        for (const segment of field.path) {
-          if (typeof current !== "object" || current === null) return true;
-          current = (current as Record<string, unknown>)[segment];
-        }
-        return JSON.stringify(current) !== JSON.stringify(field.value);
-      });
-    } catch {
-      return inactiveFields;
-    }
-  }, [inactiveFields, localValue]);
-
   return (
     <div className="space-y-2">
-      <Label htmlFor="settingsConfig">{t("provider.configJson")}</Label>
+      <div className="flex flex-wrap items-center justify-between gap-2">
+        <Label htmlFor="settingsConfig">{t("provider.configJson")}</Label>
+        <MergeLiveSharedButton
+          appId="claude"
+          currentValue={localValue}
+          onMerged={handleLocalChange}
+        />
+      </div>
       <p className="text-xs text-fg-2">
         {t("claudeConfig.keyFieldsHint", {
           defaultValue:
-            "地址、Key、模型、上下文窗口和兼容开关随供应商切换；其余字段是 Claude Code 全局设置，保存后对所有供应商生效。",
+            "每张卡片保存并拥有自己的完整配置；切换或应用当前卡片时将全量覆盖写入 ~/.claude/settings.json。",
         })}
       </p>
       <div className="flex flex-wrap items-center gap-x-4 gap-y-1">
@@ -245,20 +200,6 @@ export function CommonConfigEditor({
         rows={3}
         showValidation={true}
         language="json"
-      />
-      <InactiveFieldsPanel
-        fields={pendingInactiveFields}
-        hint={t("claudeConfig.inactiveFieldsHint", {
-          defaultValue:
-            "这些是旧版存进卡里的设置，现在切换不会写出去。点一下加入上方，保存后对所有供应商生效。",
-        })}
-        action={{
-          kind: "add",
-          title: t("claudeConfig.addToGlobalSettings", {
-            defaultValue: "加入全局设置",
-          }),
-          onAdd: handleAddInactiveField,
-        }}
       />
     </div>
   );

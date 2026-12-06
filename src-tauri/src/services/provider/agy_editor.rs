@@ -43,13 +43,14 @@ pub fn strip_live_config(row: &Value) -> Value {
 
 /// 编辑器显示的内容。`settings_config` 是这张卡的行；`category` 用来认出官方卡。
 ///
-/// 行本身过不了校验（比如 OpenAI 协议没填地址）时照原样显示行，保存时再报错。
+/// 全量独有模式：不再读取 live `config.json`，直接基于卡片自身的 `liveConfig`（没有时为空对象）
+/// 投影当前表单的 `gateway`、`models`、`caCertPath`。
 pub fn view(
-    state: &AppState,
+    _state: &AppState,
     settings_config: &Value,
     category: Option<&str>,
 ) -> Result<EditorView, AppError> {
-    let row = strip_live_config(settings_config);
+    let row = settings_config.clone();
     let official = crate::provider::is_official_category(category);
     let Ok(target) = agy_direct::projection_of(&row, official) else {
         return Ok(EditorView {
@@ -58,13 +59,12 @@ pub fn view(
         });
     };
 
-    let file = agy_direct::config_file();
-    let pre = read_current(&file.path)?;
-    let (mut doc, _) = patch_json::parse(&file.path, pre.as_deref())?;
-    // 上一家带进来的独有字段（CA 证书路径）切走时会删掉，预览也一样。
-    let prev = crate::mode::current::direct_provider(&state.db, &crate::app_config::AppType::Agy)?
-        .and_then(|prev| agy_direct::projection(&prev).ok());
-    direct_patch(prev.as_ref(), &target).apply_to(&file.path, &mut doc)?;
+    let mut doc = row
+        .get(LIVE_CONFIG_KEY)
+        .filter(|value| value.is_object())
+        .cloned()
+        .unwrap_or_else(|| Value::Object(Map::new()));
+    direct_patch(None, &target).apply_to(std::path::Path::new("config.json"), &mut doc)?;
 
     let mut shown = row.as_object().cloned().unwrap_or_default();
     shown.insert(LIVE_CONFIG_KEY.to_string(), doc);
@@ -109,31 +109,25 @@ fn global_part(row: &Value) -> Option<Map<String, Value>> {
     Some(doc)
 }
 
-/// 把编辑器里的内容拆开：行去掉显示用的 `config.json`；`config.json` 去掉关键字段后和
-/// `base` 比，得出用户改过的全局设置。
+/// 全量独有模式：保留卡片中的 `liveConfig`，不再 diff 剥离共享字段写回 live。
 pub(crate) fn plan_save(
     edited: &Value,
-    base: &Value,
+    _base: &Value,
     on_conflict: ConflictPolicy,
 ) -> Result<AgyEditorPlan, AppError> {
-    let mut changes = Vec::new();
     if let Some(shown) = edited.get(LIVE_CONFIG_KEY) {
-        let Some(after) = global_part(edited) else {
+        if !shown.is_object() {
             return Err(AppError::localized(
                 "provider.agy.editor.invalid_shape",
                 format!("config.json 必须是 JSON 对象，现在是：{shown}"),
                 format!("config.json must be a JSON object, got: {shown}"),
             ));
-        };
-        // 底读不出来（打开时投影失败）就没有可比的，全局设置一个都不写。
-        if let Some(before) = global_part(base) {
-            diff_objects(&KeyPath::root(), &before, &after, &mut changes);
         }
     }
     Ok(AgyEditorPlan {
-        row_settings: strip_live_config(edited),
+        row_settings: edited.clone(),
         edits: AgyEdits {
-            changes,
+            changes: Vec::new(),
             on_conflict,
         },
     })
@@ -208,18 +202,15 @@ mod tests {
     }"#;
 
     #[test]
-    fn global_changes_skip_the_keys_cc_switch_owns() {
+    fn plan_save_keeps_live_config_and_produces_no_global_edits() {
         let base: Value = serde_json::from_str(BASE).unwrap();
         let mut edited = base.clone();
         edited["userSettings"]["theme"] = json!("light");
-        edited["gateway"]["url"] = json!("https://elsewhere.example");
-        edited["models"]["defaultModelId"] = json!("m2");
-        edited["caCertPath"] = json!("/tmp/ca.pem");
         edited["sidecars"] = json!({ "x": 1 });
-        let plan = plan_save(&shown(edited), &shown(base), ConflictPolicy::Refuse).unwrap();
-        assert_eq!(plan.edits.paths(), vec!["userSettings.theme", "sidecars"]);
-        assert!(plan.row_settings.get(LIVE_CONFIG_KEY).is_none());
-        assert_eq!(plan.row_settings["gateway"], json!({ "models": ["m1"] }));
+        let row = shown(edited.clone());
+        let plan = plan_save(&row, &shown(base), ConflictPolicy::Refuse).unwrap();
+        assert!(plan.edits.is_empty());
+        assert_eq!(plan.row_settings, row);
     }
 
     #[test]
@@ -241,33 +232,27 @@ mod tests {
     }
 
     #[test]
-    fn edits_and_key_fields_land_in_one_write_and_conflicts_are_refused() {
-        let base: Value = serde_json::from_str(BASE).unwrap();
-        let mut edited = base.clone();
-        edited["userSettings"]["theme"] = json!("light");
-        let plan = plan_save(&shown(edited), &shown(base), ConflictPolicy::Refuse).unwrap();
-        let key_fields = JsonPatch {
-            set: vec![(KeyPath::new(&["models"]), json!({ "defaultModelId": "m9" }))],
-            ..JsonPatch::default()
-        };
-        let write = ConfigWrite {
-            edits: Some(&plan.edits),
-            key_fields: Some(&key_fields),
-        };
-        let path = Path::new("config.json");
-        let out = write.apply(path, Some(BASE.as_bytes())).unwrap();
-        let doc: Value = serde_json::from_slice(&out).unwrap();
-        assert_eq!(doc["userSettings"]["theme"], "light");
-        assert_eq!(doc["userSettings"]["font"], 12);
-        assert_eq!(doc["models"]["defaultModelId"], "m9");
-        assert_eq!(doc["plugins"]["a"]["enabled"], true);
-
-        // 打开编辑器之后 agy 自己把 theme 改成了第三个值
-        let theirs = BASE.replace("\"dark\"", "\"solarized\"");
-        let err = write.apply(path, Some(theirs.as_bytes())).unwrap_err();
-        assert!(
-            matches!(err, LiveWriteError::EditConflict { .. }),
-            "{err:?}"
-        );
+    fn view_projects_only_card_own_live_config_without_reading_disk() {
+        let state = AppState::new(std::sync::Arc::new(
+            crate::database::Database::memory().unwrap(),
+        ));
+        let row = json!({
+            "env": {
+                "GEMINI_API_KEY": "sk-card",
+                "GOOGLE_GEMINI_BASE_URL": "https://card.example"
+            },
+            "gateway": { "models": ["m1"] },
+            "liveConfig": {
+                "userSettings": { "theme": "light" },
+                "sidecars": { "x": 1 }
+            }
+        });
+        let viewed = view(&state, &row, Some("custom")).unwrap();
+        assert!(viewed.inactive.is_empty());
+        let live_cfg = &viewed.settings[LIVE_CONFIG_KEY];
+        assert_eq!(live_cfg["userSettings"]["theme"], "light");
+        assert_eq!(live_cfg["sidecars"]["x"], 1);
+        assert_eq!(live_cfg["gateway"]["url"], "https://card.example");
+        assert_eq!(live_cfg["gateway"]["apiKey"], "sk-card");
     }
 }

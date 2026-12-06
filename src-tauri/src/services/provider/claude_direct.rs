@@ -18,10 +18,8 @@ use crate::database::Database;
 use crate::error::AppError;
 use crate::live::engine::{AppWriteGuard, DeviceStore, LiveFile};
 use crate::live::patch::json::JsonPatch;
-use crate::live::patch::KeyPath;
-use crate::live::project::claude::{
-    direct_patch, tombstone_keys, tombstone_sweep, with_tombstones, ClaudeProjection,
-};
+use crate::live::patch::{KeyPath, WholeFile};
+use crate::live::project::claude::{tombstone_keys, tombstone_sweep, with_tombstones};
 use crate::mode::operation::{AppWrite, FileChange, OperationReport};
 use crate::mode::state::{op, PendingTarget};
 use crate::provider::Provider;
@@ -66,30 +64,49 @@ pub(crate) fn reapply(
     write(db, prev, target, None)
 }
 
+pub(crate) fn strip_internal_top(doc: &mut Value) {
+    if let Some(obj) = doc.as_object_mut() {
+        for key in super::claude_editor::INTERNAL_TOP {
+            obj.shift_remove(*key);
+        }
+    }
+}
+
+fn cleaned_live_bytes(settings_config: &Value) -> Result<Vec<u8>, AppError> {
+    let mut doc = settings_config.clone();
+    strip_internal_top(&mut doc);
+    super::claude_official::strip_from_value(&mut doc);
+    let mut bytes = serde_json::to_vec_pretty(&doc)
+        .map_err(|e| AppError::Message(format!("序列化 Claude settings.json 失败: {e}")))?;
+    bytes.push(b'\n');
+    Ok(bytes)
+}
+
 fn write(
     db: &Database,
-    prev: Option<&Provider>,
+    _prev: Option<&Provider>,
     target: &Provider,
     pointer: Option<&str>,
 ) -> Result<OperationReport, AppError> {
-    let prev = prev.map(|provider| ClaudeProjection::of(&provider.settings_config));
-    let mut patch = direct_patch(
-        prev.as_ref(),
-        &ClaudeProjection::of(&target.settings_config),
-    );
-    // 删掉以前开发版写进去的账号目录（见 claude_official）
-    super::claude_official::strip_from_patch(&mut patch);
+    let bytes = cleaned_live_bytes(&target.settings_config)?;
+    let op_name = if pointer.is_some() {
+        op::SWITCH
+    } else {
+        op::APPLY
+    };
+    let patch = WholeFile::Write(bytes);
     // 先换登录（卡绑了本机账号、没设配置目录覆盖时）：失败就整个不切，指针和
     // settings.json 都不动；登录换了、后面写失败时再换回去
     super::claude_official::with_login_switch(Some(target), || {
-        run(
-            db,
-            if pointer.is_some() {
-                op::SWITCH
-            } else {
-                op::APPLY
-            },
-            Some(&patch),
+        let write = AppWrite::begin(db, app())?;
+        // 全量覆盖写入会清掉之前可能遗留的墓碑记录
+        remove_marker(&write.store);
+        write.run(
+            op_name,
+            &[FileChange {
+                file: settings_file(),
+                patch: &patch,
+            }],
             PendingTarget::pointer(pointer.map(str::to_string)),
         )
     })
@@ -122,6 +139,29 @@ pub(crate) fn run(
         tombstones,
     );
     result
+}
+
+/// 用完整 `settings.json` 字节流覆写客户端文件，并和 `target` 在同一个操作里提交；
+/// `bytes` 为空时只落定状态、不读也不写文件。
+pub(crate) fn run_whole(
+    db: &Database,
+    op: &str,
+    bytes: Option<Vec<u8>>,
+    target: PendingTarget,
+) -> Result<OperationReport, AppError> {
+    let write = AppWrite::begin(db, app())?;
+    let patch = bytes.map(WholeFile::Write);
+    if patch.is_some() {
+        remove_marker(&write.store);
+    }
+    let changes: Vec<FileChange<'_>> = patch
+        .iter()
+        .map(|patch| FileChange {
+            file: settings_file(),
+            patch,
+        })
+        .collect();
+    write.run(op, &changes, target)
 }
 
 /// 正在运行的 Claude Code 能跟着切换的补丁：删掉的连接字段、独有字段先写成 `""`（见
@@ -423,6 +463,7 @@ fn sweep_tombstones(sweep: &Sweep) -> Result<(), AppError> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::live::project::claude::{direct_patch, ClaudeProjection};
     use crate::test_support::TestHome;
     use serde_json::{json, Value};
     use serial_test::serial;
@@ -483,37 +524,38 @@ mod tests {
 
     #[test]
     #[serial]
-    fn switching_to_official_blanks_routing_keys_then_removes_them() {
+    fn switching_to_official_overwrites_live_with_target_config() {
         let _home = test_home();
         let db = Database::memory().unwrap();
         write_live(&custom_live());
 
         switch_to(&db, Some(&custom()), &official()).expect("switch");
 
-        // 开着的会话读到空串，立刻丢掉第三方的地址、凭据和模型
-        let live = read_live();
-        assert_eq!(
-            live["env"],
-            json!({
-                "ANTHROPIC_BASE_URL": "",
-                "ANTHROPIC_AUTH_TOKEN": "",
-                "ANTHROPIC_MODEL": "",
-                "API_TIMEOUT_MS": "300000"
-            }),
-            "routing keys are blanked in place; AWS_* is still deleted"
-        );
-        assert_eq!(live["permissions"], json!({ "allow": ["Bash"] }));
+        // 全量覆盖写入：目标卡片的配置直接覆盖 live，不保留上一家或 live 的其他字段
+        assert_eq!(read_live(), json!({ "env": {} }));
+        assert!(take_scheduled().is_empty());
+    }
 
-        // 几秒后删掉墓碑：文件和直接删掉一样
-        let scheduled = take_scheduled();
-        assert_eq!(scheduled.len(), 1);
-        sweep_tombstones(&scheduled[0]).expect("sweep");
+    #[test]
+    #[serial]
+    fn switching_to_custom_overwrites_live_and_strips_internal_fields() {
+        let _home = test_home();
+        let db = Database::memory().unwrap();
+        write_live(&custom_live());
+
+        let mut target = custom();
+        target.settings_config["apiFormat"] = json!("openai_chat");
+        target.settings_config["env"]["API_TIMEOUT_MS"] = json!("600000");
+
+        switch_to(&db, Some(&official()), &target).expect("switch");
+
+        let live = read_live();
+        assert!(live.get("apiFormat").is_none());
+        assert!(live.get("permissions").is_none());
+        assert_eq!(live["env"]["API_TIMEOUT_MS"], json!("600000"));
         assert_eq!(
-            read_live(),
-            json!({
-                "env": { "API_TIMEOUT_MS": "300000" },
-                "permissions": { "allow": ["Bash"] }
-            })
+            live["env"]["ANTHROPIC_BASE_URL"],
+            json!("https://gateway.example")
         );
     }
 
@@ -524,7 +566,11 @@ mod tests {
         let db = Database::memory().unwrap();
         write_live(&custom_live());
 
-        switch_to(&db, Some(&custom()), &official()).expect("to official");
+        let patch = direct_patch(
+            Some(&ClaudeProjection::of(&custom().settings_config)),
+            &ClaudeProjection::of(&official().settings_config),
+        );
+        run(&db, op::APPLY, Some(&patch), PendingTarget::default()).expect("to official");
         let first = take_scheduled();
         // 墓碑还没删就切回第三方：这次写入的结果不能被上一次安排的删除动
         switch_to(&db, Some(&official()), &custom()).expect("back to custom");
@@ -544,7 +590,11 @@ mod tests {
         let db = Database::memory().unwrap();
         write_live(&custom_live());
 
-        switch_to(&db, Some(&custom()), &official()).expect("switch");
+        let patch = direct_patch(
+            Some(&ClaudeProjection::of(&custom().settings_config)),
+            &ClaudeProjection::of(&official().settings_config),
+        );
+        run(&db, op::APPLY, Some(&patch), PendingTarget::default()).expect("run");
         // 用户（或别的工具）在这几秒里自己把地址写回了一个真值：不删
         let mut live = read_live();
         live["env"]["ANTHROPIC_BASE_URL"] = json!("https://user.example");
@@ -615,7 +665,11 @@ mod tests {
         let db = Database::memory().unwrap();
         write_live(&custom_live());
 
-        switch_to(&db, Some(&custom()), &official()).expect("switch");
+        let patch = direct_patch(
+            Some(&ClaudeProjection::of(&custom().settings_config)),
+            &ClaudeProjection::of(&official().settings_config),
+        );
+        run(&db, op::APPLY, Some(&patch), PendingTarget::default()).expect("run");
         let recorded = marker().expect("tombstones recorded before the write");
         assert!(recorded.keys.contains(&"ANTHROPIC_BASE_URL".to_string()));
         assert!(!recorded.keys.iter().any(|key| key == "AWS_REGION"));
@@ -630,7 +684,11 @@ mod tests {
         let _home = test_home();
         let db = Database::memory().unwrap();
         write_live(&custom_live());
-        switch_to(&db, Some(&custom()), &official()).expect("switch");
+        let patch = direct_patch(
+            Some(&ClaudeProjection::of(&custom().settings_config)),
+            &ClaudeProjection::of(&official().settings_config),
+        );
+        run(&db, op::APPLY, Some(&patch), PendingTarget::default()).expect("run");
         // 上次运行在删除之前就退出了：安排下的删除没了，只剩文件里的空值和记录
         take_scheduled();
         assert_eq!(read_live()["env"]["ANTHROPIC_BASE_URL"], json!(""));
@@ -647,7 +705,11 @@ mod tests {
         let _home = test_home();
         let db = Database::memory().unwrap();
         write_live(&custom_live());
-        switch_to(&db, Some(&custom()), &official()).expect("switch");
+        let patch = direct_patch(
+            Some(&ClaudeProjection::of(&custom().settings_config)),
+            &ClaudeProjection::of(&official().settings_config),
+        );
+        run(&db, op::APPLY, Some(&patch), PendingTarget::default()).expect("run");
         take_scheduled();
         // 墓碑早就写进去了（开着的会话读到过）：退出时不用等
         let store = DeviceStore::for_device();
@@ -674,7 +736,11 @@ mod tests {
         write_live(&live);
 
         // 第三方 → 官方：独有字段也写成空串，开着的会话重新打开思考
-        switch_to(&db, Some(&gateway), &official()).expect("to official");
+        let patch1 = direct_patch(
+            Some(&ClaudeProjection::of(&gateway.settings_config)),
+            &ClaudeProjection::of(&official().settings_config),
+        );
+        run(&db, op::APPLY, Some(&patch1), PendingTarget::default()).expect("to official");
         assert_eq!(
             read_live()["env"]["CLAUDE_CODE_DISABLE_THINKING"],
             json!("")
@@ -689,7 +755,11 @@ mod tests {
                 "ANTHROPIC_AUTH_TOKEN": "sk-other"
             }}),
         );
-        switch_to(&db, Some(&official()), &other).expect("to other");
+        let patch2 = direct_patch(
+            Some(&ClaudeProjection::of(&official().settings_config)),
+            &ClaudeProjection::of(&other.settings_config),
+        );
+        run(&db, op::APPLY, Some(&patch2), PendingTarget::default()).expect("to other");
         let carried = marker().unwrap();
         assert!(carried
             .keys

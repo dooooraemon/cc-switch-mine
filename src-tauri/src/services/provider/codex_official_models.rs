@@ -681,6 +681,23 @@ fn bundled_rows(env: &Env) -> Result<NativeRows, BundledSkip> {
         .ok_or(BundledSkip::NothingUsable)
 }
 
+/// 仅从本地缓存或自带列表读取可用的官方模型行（不发起网络请求），供聚合下拉选项展示使用。
+pub(crate) fn cached_or_bundled_rows() -> Option<Vec<Value>> {
+    let mut entries: Vec<Entry> = read_cache().into_values().collect();
+    entries.sort_by(|a, b| b.fetched_at.cmp(&a.fetched_at));
+    for entry in entries {
+        if let Some(rows) = normalize_codex_native_rows(entry.models) {
+            if has_listed_model(&rows) {
+                return Some(rows);
+            }
+        }
+    }
+    let env = env();
+    bundled_rows(&env)
+        .ok()
+        .and_then(|native| native.rows().map(|rows| rows.to_vec()))
+}
+
 /// 刷新一个身份的条目：一定联网，带 `If-None-Match`。304 只更新 `fetched_at`；失败保留
 /// 旧条目和旧的 `fetched_at`，等下一个检查点再试。返回列表有没有变；变了同时记下客户端
 /// 落后于缓存（见 [`take_client_behind`]）。

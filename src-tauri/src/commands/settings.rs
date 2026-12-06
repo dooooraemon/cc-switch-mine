@@ -60,6 +60,10 @@ pub async fn save_settings(
         || merged.codex_stack_subagent_reasoning_effort
             != existing.codex_stack_subagent_reasoning_effort
         || merged.codex_stack_auto_review_model != existing.codex_stack_auto_review_model;
+    let claude_stack_settings_changed = merged.claude_stack_subagent_model
+        != existing.claude_stack_subagent_model
+        || merged.claude_stack_subagent_model_force != existing.claude_stack_subagent_model_force
+        || merged.claude_stack_disable_fork_subagent != existing.claude_stack_disable_fork_subagent;
     let tray_style_changed = merged.native_tray_menu != existing.native_tray_menu;
     let visible_apps_changed = merged.visible_apps.clone().unwrap_or_default()
         != existing.visible_apps.clone().unwrap_or_default();
@@ -109,6 +113,23 @@ pub async fn save_settings(
             }
             return Err(format!(
                 "聚合设置未生效（Codex 配置重写失败） (The aggregation setting did not take effect: rewriting the Codex config failed): {err}"
+            ));
+        }
+    }
+
+    if claude_stack_settings_changed {
+        if let Err(err) = crate::mode::controller::resync_claude_stack(state.inner()).await {
+            log::warn!("Claude 聚合设置变更后重写客户端配置失败，回滚设置: {err}");
+            let mut rollback = crate::settings::get_settings();
+            rollback.claude_stack_subagent_model = existing.claude_stack_subagent_model.clone();
+            rollback.claude_stack_subagent_model_force = existing.claude_stack_subagent_model_force;
+            rollback.claude_stack_disable_fork_subagent =
+                existing.claude_stack_disable_fork_subagent;
+            if let Err(rollback_err) = crate::settings::update_settings(rollback) {
+                log::error!("回滚 Claude 聚合设置失败: {rollback_err}");
+            }
+            return Err(format!(
+                "聚合设置未生效（Claude 配置重写失败） (The aggregation setting did not take effect: rewriting the Claude config failed): {err}"
             ));
         }
     }

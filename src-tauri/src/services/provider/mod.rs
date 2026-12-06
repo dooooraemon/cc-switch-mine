@@ -540,21 +540,19 @@ mod tests {
                     draft_meta,
                 )
                 .expect("keyless managed Copilot preview");
-                let text = view.settings["config"].as_str().expect("config text");
-                let parsed: toml::Value = toml::from_str(text).expect("preview TOML");
-                let route = &parsed["model_providers"]["custom"];
-                assert_eq!(parsed["model_provider"].as_str(), Some("custom"));
-                assert_eq!(route["wire_api"].as_str(), Some("responses"));
-                assert!(route.get("requires_openai_auth").is_none());
-                assert!(route.get("experimental_bearer_token").is_none());
+                assert!(view.inactive.is_empty());
+                assert_eq!(view.settings["config"], settings["config"]);
                 assert_eq!(view.settings["auth"], json!({}));
-                assert!(!text.contains("copilot-editor-account"));
-                assert_eq!(parsed["model_context_window"].as_integer(), Some(400000));
-                assert_eq!(
-                    parsed["web_search"].as_str(),
-                    Some("disabled"),
-                    "Copilot must not inherit the generic ProxyChat search policy"
+
+                let mut preview_provider = Provider::with_id(
+                    provider_id.unwrap_or("draft").to_string(),
+                    "Copilot".to_string(),
+                    settings.clone(),
+                    None,
                 );
+                preview_provider.meta = draft_meta.cloned().or_else(|| stored.meta.clone());
+                codex_direct::preflight(state.db.as_ref(), &preview_provider)
+                    .expect("Copilot metadata should pass codex_direct preflight");
             }
 
             let cleared_meta = ProviderMeta::default();
@@ -1214,16 +1212,12 @@ mod tests {
             .remove("CLAUDE_CODE_DISABLE_ARTIFACT");
         ProviderService::update(&state, AppType::Claude, None, updated).expect("update");
 
-        // 开着的会话先读到空串（撤掉旧值），几秒后再删
-        let live: Value = read_json_file(&get_claude_settings_path()).expect("read live");
-        assert_eq!(live["env"]["CLAUDE_CODE_DISABLE_ARTIFACT"], json!(""));
-        claude_direct::settle_tombstones();
+        // 全量覆盖写入：live 直接变成新卡片的配置，不再保留旧 live 里的 DEBUG 或已删除字段
         let live: Value = read_json_file(&get_claude_settings_path()).expect("read live");
         assert_eq!(
             live,
             json!({ "env": {
-                "ANTHROPIC_BASE_URL": "https://api.deepseek.example/anthropic",
-                "DEBUG": "1"
+                "ANTHROPIC_BASE_URL": "https://api.deepseek.example/anthropic"
             }})
         );
     }
@@ -2323,9 +2317,13 @@ wire_api = "responses"
                 Some("cli-refresh-b1"),
                 "B's CLI generation must be adopted before the third-party switch removes auth.json"
             );
-            assert!(
-                !crate::codex_config::get_codex_auth_path().exists(),
-                "third-party switches are config-only: auth.json is removed"
+            let live_auth: Value =
+                read_json_file(&crate::codex_config::get_codex_auth_path())
+                    .expect("read third-party auth.json");
+            assert_eq!(
+                live_auth,
+                json!({ "OPENAI_API_KEY": "sk-third-party" }),
+                "third-party switches write card auth.json directly"
             );
             let live_config = std::fs::read_to_string(crate::codex_config::get_codex_config_path())
                 .expect("read third-party config");
@@ -4602,6 +4600,29 @@ impl ProviderService {
         }
     }
 
+    /// 读取当前客户端 live 配置文件中的原“共享配置”非关键字段并合并覆盖到编辑器当前内容。
+    pub fn merge_live_shared_config(
+        app_type: AppType,
+        current_content: &str,
+        target: Option<&str>,
+    ) -> Result<String, AppError> {
+        match app_type {
+            AppType::Claude => merge_claude_live_shared(current_content),
+            AppType::Codex => match target.unwrap_or("config") {
+                "auth" => merge_codex_auth_live_shared(current_content),
+                "config" => merge_codex_config_live_shared(current_content),
+                other => Err(AppError::InvalidInput(format!(
+                    "不支持的 Codex 合并目标: {other}"
+                ))),
+            },
+            AppType::Agy => merge_agy_live_shared(current_content),
+            other => Err(AppError::InvalidInput(format!(
+                "{} 不支持读取当前文件内容并合并",
+                other.as_str()
+            ))),
+        }
+    }
+
     /// 编辑已有供应商时给 [`Self::editor_view`] 的 `category`：按库里那一行，用切换时同一个
     /// 判断认官方卡。Codex 还认固定 id 和托管账号；只看 `category` 的话，这些卡预览里的登录方式和切换写的不同。
     /// 没有 `provider_id`（新增）或行不存在时原样用 `category`。
@@ -5483,7 +5504,13 @@ impl ProviderService {
         let mut result = SwitchResult::default();
         // 保留登录关闭时切到第三方要删掉 auth.json。删不掉（只读目录、被占用）不让切换
         // 失败：配置和指针都已提交，但要让用户看到官方登录还在盘上。
+        let has_third_party_auth = provider
+            .settings_config
+            .get("auth")
+            .and_then(Value::as_object)
+            .is_some_and(|map| !map.is_empty());
         if !codex_direct::is_official(provider)
+            && !has_third_party_auth
             && !crate::settings::preserve_codex_official_auth_on_switch()
             && crate::codex_config::get_codex_auth_path().exists()
         {
@@ -6291,5 +6318,347 @@ impl ProviderService {
                 *base_val = patch_val.clone();
             }
         }
+    }
+}
+
+fn parse_json_object_or_empty(text: &str, label: &str) -> Result<serde_json::Map<String, Value>, AppError> {
+    if text.trim().is_empty() {
+        return Ok(serde_json::Map::new());
+    }
+    let val: Value = serde_json::from_str(text).map_err(|e| {
+        AppError::InvalidInput(format!("{label} 不是合法的 JSON: {e}"))
+    })?;
+    val.as_object()
+        .cloned()
+        .ok_or_else(|| AppError::InvalidInput(format!("{label} 必须是 JSON 对象")))
+}
+
+fn read_live_json_object(path: &std::path::Path, label: &str) -> Result<serde_json::Map<String, Value>, AppError> {
+    if !path.exists() {
+        return Err(AppError::localized(
+            "provider.merge_live.file_not_found",
+            format!("当前配置文件不存在：{}", path.display()),
+            format!("Current configuration file does not exist: {}", path.display()),
+        ));
+    }
+    let content = std::fs::read_to_string(path).map_err(|e| AppError::io(path, e))?;
+    parse_json_object_or_empty(&content, label)
+}
+
+fn merge_claude_live_shared(current_content: &str) -> Result<String, AppError> {
+    use crate::live::floor;
+
+    let path = crate::config::get_claude_settings_path();
+    let live = read_live_json_object(&path, "Claude settings.json")?;
+    let mut current = parse_json_object_or_empty(current_content, "当前配置")?;
+
+    for (key, value) in live {
+        if floor::claude_floor_top(&key) || claude_editor::INTERNAL_TOP.contains(&key.as_str()) {
+            continue;
+        }
+        if key == "env" {
+            let Some(live_env) = value.as_object() else {
+                continue;
+            };
+            let shared_env: Vec<(String, Value)> = live_env
+                .iter()
+                .filter(|(ek, _)| !floor::claude_floor_env(ek) && !floor::claude_exclusive_env(ek))
+                .map(|(ek, ev)| (ek.clone(), ev.clone()))
+                .collect();
+            if shared_env.is_empty() {
+                continue;
+            }
+            let env_slot = current
+                .entry("env".to_string())
+                .or_insert_with(|| Value::Object(serde_json::Map::new()));
+            let env_map = env_slot.as_object_mut().ok_or_else(|| {
+                AppError::InvalidInput("当前配置中的 env 必须是 JSON 对象".to_string())
+            })?;
+            for (ek, ev) in shared_env {
+                env_map.insert(ek, ev);
+            }
+            continue;
+        }
+        current.insert(key, value);
+    }
+
+    serde_json::to_string_pretty(&Value::Object(current))
+        .map_err(|e| AppError::Message(format!("序列化 Claude 配置失败: {e}")))
+}
+
+fn merge_codex_auth_live_shared(current_content: &str) -> Result<String, AppError> {
+    const AUTH_KEY_FIELDS: &[&str] = &[
+        "OPENAI_API_KEY",
+        "tokens",
+        "last_refresh",
+        "auth_mode",
+        "id_token",
+        "access_token",
+        "refresh_token",
+        "account_id",
+    ];
+    let path = crate::codex_config::get_codex_auth_path();
+    let live = read_live_json_object(&path, "Codex auth.json")?;
+    let mut current = parse_json_object_or_empty(current_content, "当前 auth.json")?;
+
+    for (key, value) in live {
+        if AUTH_KEY_FIELDS.contains(&key.as_str()) {
+            continue;
+        }
+        current.insert(key, value);
+    }
+
+    serde_json::to_string_pretty(&Value::Object(current))
+        .map_err(|e| AppError::Message(format!("序列化 Codex auth.json 失败: {e}")))
+}
+
+fn merge_toml_table(target: &mut toml_edit::Table, source: &toml_edit::Table) {
+    for (key, item) in source.iter() {
+        match (target.get_mut(key), item) {
+            (Some(toml_edit::Item::Table(target_sub)), toml_edit::Item::Table(source_sub)) => {
+                merge_toml_table(target_sub, source_sub);
+            }
+            _ => {
+                target.insert(key, item.clone());
+            }
+        }
+    }
+}
+
+fn merge_codex_config_live_shared(current_content: &str) -> Result<String, AppError> {
+    use crate::live::floor;
+    use crate::live::project::codex::{OFFICIAL_PROXY_ROUTE_ID, ROUTE_ID};
+    use toml_edit::{DocumentMut, Item};
+
+    let path = crate::codex_config::get_codex_config_path();
+    if !path.exists() {
+        return Err(AppError::localized(
+            "provider.merge_live.file_not_found",
+            format!("当前配置文件不存在：{}", path.display()),
+            format!("Current configuration file does not exist: {}", path.display()),
+        ));
+    }
+    let live_text = std::fs::read_to_string(&path).map_err(|e| AppError::io(&path, e))?;
+    let mut live_doc = live_text
+        .parse::<DocumentMut>()
+        .map_err(|e| AppError::InvalidInput(format!("Codex config.toml 解析失败: {e}")))?;
+    let mut current_doc = if current_content.trim().is_empty() {
+        DocumentMut::new()
+    } else {
+        current_content
+            .parse::<DocumentMut>()
+            .map_err(|e| AppError::InvalidInput(format!("当前 config.toml 解析失败: {e}")))?
+    };
+
+    let live_root = live_doc.as_table_mut();
+    for key in floor::CODEX_FLOOR_TOP
+        .iter()
+        .chain(floor::CODEX_EXCLUSIVE_TOP.iter())
+    {
+        live_root.remove(key);
+    }
+    for segments in floor::CODEX_FLOOR_NESTED {
+        if segments.len() == 2 {
+            let remove_parent = if let Some(table) =
+                live_root.get_mut(segments[0]).and_then(Item::as_table_like_mut)
+            {
+                table.remove(segments[1]);
+                table.is_empty()
+            } else {
+                false
+            };
+            if remove_parent {
+                live_root.remove(segments[0]);
+            }
+        }
+    }
+    let remove_providers = if let Some(providers) = live_root
+        .get_mut("model_providers")
+        .and_then(Item::as_table_like_mut)
+    {
+        providers.remove(ROUTE_ID);
+        providers.remove(OFFICIAL_PROXY_ROUTE_ID);
+        if floor::CODEX_PROVIDER_TABLE.len() == 2 {
+            providers.remove(floor::CODEX_PROVIDER_TABLE[1]);
+        }
+        providers.is_empty()
+    } else {
+        false
+    };
+    if remove_providers {
+        live_root.remove("model_providers");
+    }
+
+    merge_toml_table(current_doc.as_table_mut(), live_doc.as_table());
+    Ok(current_doc.to_string())
+}
+
+fn merge_agy_live_shared(current_content: &str) -> Result<String, AppError> {
+    use crate::live::floor;
+
+    let path = crate::agy_config::gateway_config_path();
+    let live = read_live_json_object(&path, "Antigravity config.json")?;
+    let mut current = parse_json_object_or_empty(current_content, "当前 config.json")?;
+
+    for (key, value) in live {
+        if floor::agy_floor_top(&key) || floor::AGY_EXCLUSIVE_TOP.contains(&key.as_str()) {
+            continue;
+        }
+        current.insert(key, value);
+    }
+
+    serde_json::to_string_pretty(&Value::Object(current))
+        .map_err(|e| AppError::Message(format!("序列化 Antigravity config.json 失败: {e}")))
+}
+
+#[cfg(test)]
+mod merge_live_shared_tests {
+    use super::*;
+    use crate::test_support::TestHome;
+    use serde_json::json;
+    use serial_test::serial;
+
+    #[test]
+    #[serial]
+    fn merge_claude_live_shared_overwrites_non_key_fields_and_preserves_key_fields() {
+        let _home = TestHome::new();
+        let path = crate::config::get_claude_settings_path();
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        std::fs::write(
+            &path,
+            serde_json::to_string_pretty(&json!({
+                "env": {
+                    "ANTHROPIC_BASE_URL": "https://live.example",
+                    "ANTHROPIC_AUTH_TOKEN": "sk-live",
+                    "CLAUDE_CODE_DISABLE_ARTIFACT": "1",
+                    "API_TIMEOUT_MS": "300000",
+                    "CUSTOM_SHARED": "from-live"
+                },
+                "model": "live-model",
+                "hooks": { "Stop": ["live-hook"] },
+                "apiFormat": "anthropic"
+            }))
+            .unwrap(),
+        )
+        .unwrap();
+
+        let current = serde_json::to_string_pretty(&json!({
+            "env": {
+                "ANTHROPIC_BASE_URL": "https://card.example",
+                "ANTHROPIC_AUTH_TOKEN": "sk-card",
+                "API_TIMEOUT_MS": "10000"
+            },
+            "model": "card-model",
+            "hooks": { "Stop": ["old-hook"] }
+        }))
+        .unwrap();
+
+        let merged_str =
+            ProviderService::merge_live_shared_config(AppType::Claude, &current, None).unwrap();
+        let merged: Value = serde_json::from_str(&merged_str).unwrap();
+
+        assert_eq!(merged["env"]["ANTHROPIC_BASE_URL"], "https://card.example");
+        assert_eq!(merged["env"]["ANTHROPIC_AUTH_TOKEN"], "sk-card");
+        assert_eq!(merged["model"], "card-model");
+        assert!(merged["env"].get("CLAUDE_CODE_DISABLE_ARTIFACT").is_none());
+        assert!(merged.get("apiFormat").is_none());
+        assert_eq!(merged["env"]["API_TIMEOUT_MS"], "300000");
+        assert_eq!(merged["env"]["CUSTOM_SHARED"], "from-live");
+        assert_eq!(merged["hooks"], json!({ "Stop": ["live-hook"] }));
+    }
+
+    #[test]
+    #[serial]
+    fn merge_codex_auth_and_config_preserves_card_credentials_and_routes() {
+        let _home = TestHome::new();
+        let auth_path = crate::codex_config::get_codex_auth_path();
+        let config_path = crate::codex_config::get_codex_config_path();
+        std::fs::create_dir_all(auth_path.parent().unwrap()).unwrap();
+        std::fs::write(
+            &auth_path,
+            serde_json::to_string_pretty(&json!({
+                "OPENAI_API_KEY": "sk-live",
+                "auth_mode": "chatgpt",
+                "tokens": { "access_token": "tok" },
+                "custom_meta": "live-meta"
+            }))
+            .unwrap(),
+        )
+        .unwrap();
+        std::fs::write(
+            &config_path,
+            "model = \"gpt-live\"\napproval_policy = \"on-request\"\n\n[agents]\ndefault_subagent_model = \"live-sub\"\nmax_threads = 8\n\n[model_providers.custom]\nbase_url = \"https://live.example\"\n\n[mcp_servers.fs]\ncommand = \"npx\"\n",
+        )
+        .unwrap();
+
+        let merged_auth_str = ProviderService::merge_live_shared_config(
+            AppType::Codex,
+            r#"{"OPENAI_API_KEY":"sk-card","custom_meta":"old"}"#,
+            Some("auth"),
+        )
+        .unwrap();
+        let merged_auth: Value = serde_json::from_str(&merged_auth_str).unwrap();
+        assert_eq!(merged_auth["OPENAI_API_KEY"], "sk-card");
+        assert_eq!(merged_auth["custom_meta"], "live-meta");
+        assert!(merged_auth.get("auth_mode").is_none());
+        assert!(merged_auth.get("tokens").is_none());
+
+        let current_toml = "model = \"gpt-card\"\napproval_policy = \"never\"\n\n[agents]\ndefault_subagent_model = \"card-sub\"\n\n[model_providers.custom]\nbase_url = \"https://card.example\"\n";
+        let merged_toml =
+            ProviderService::merge_live_shared_config(AppType::Codex, current_toml, Some("config"))
+                .unwrap();
+        let parsed: toml::Table = toml::from_str(&merged_toml).unwrap();
+        assert_eq!(parsed["model"].as_str(), Some("gpt-card"));
+        assert_eq!(parsed["approval_policy"].as_str(), Some("on-request"));
+        assert_eq!(
+            parsed["agents"]["default_subagent_model"].as_str(),
+            Some("card-sub")
+        );
+        assert_eq!(parsed["agents"]["max_threads"].as_integer(), Some(8));
+        assert_eq!(
+            parsed["model_providers"]["custom"]["base_url"].as_str(),
+            Some("https://card.example")
+        );
+        assert_eq!(
+            parsed["mcp_servers"]["fs"]["command"].as_str(),
+            Some("npx")
+        );
+    }
+
+    #[test]
+    #[serial]
+    fn merge_agy_live_shared_overwrites_non_key_fields_only() {
+        let _home = TestHome::new();
+        let path = crate::agy_config::gateway_config_path();
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        std::fs::write(
+            &path,
+            serde_json::to_string_pretty(&json!({
+                "gateway": { "url": "https://live.example" },
+                "models": { "defaultModelId": "live-m" },
+                "caCertPath": "/live/ca.pem",
+                "userSettings": { "theme": "dark" },
+                "plugins": { "p1": true }
+            }))
+            .unwrap(),
+        )
+        .unwrap();
+
+        let current = serde_json::to_string_pretty(&json!({
+            "gateway": { "url": "https://card.example" },
+            "models": { "defaultModelId": "card-m" },
+            "caCertPath": "/card/ca.pem",
+            "userSettings": { "theme": "light" }
+        }))
+        .unwrap();
+
+        let merged_str =
+            ProviderService::merge_live_shared_config(AppType::Agy, &current, None).unwrap();
+        let merged: Value = serde_json::from_str(&merged_str).unwrap();
+        assert_eq!(merged["gateway"]["url"], "https://card.example");
+        assert_eq!(merged["models"]["defaultModelId"], "card-m");
+        assert_eq!(merged["caCertPath"], "/card/ca.pem");
+        assert_eq!(merged["userSettings"]["theme"], "dark");
+        assert_eq!(merged["plugins"]["p1"], true);
     }
 }

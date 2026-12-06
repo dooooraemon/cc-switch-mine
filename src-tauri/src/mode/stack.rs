@@ -227,6 +227,8 @@ pub struct StackModel {
     pub one_m: bool,
     /// 非 1M 模型的窗口：行里的 `CLAUDE_CODE_MAX_CONTEXT_TOKENS`，没有是 200K。
     pub window: u64,
+    /// 该模型在原卡 `modelSettings` 中的配置对象（已融合 `auto_compact_window`）。
+    pub model_settings: Option<Map<String, Value>>,
 }
 
 /// Claude 行发布的模型：配了 Stack 模型列表（`meta.stackModels`）就是列表，清空了就什么都不
@@ -252,11 +254,17 @@ struct Found {
     upstream: String,
     name: Option<String>,
     one_m: bool,
+    auto_compact_window: Option<u64>,
 }
 
 /// 按去掉 1M 标记后的名字去重地加入 `found`。同一个模型有一处带 1M 标记就按 1M，发往上游的
 /// 也用带标记的那个写法；显示名取第一个有的。
-fn push_found(found: &mut Vec<Found>, upstream: &str, name: Option<String>) {
+fn push_found(
+    found: &mut Vec<Found>,
+    upstream: &str,
+    name: Option<String>,
+    auto_compact_window: Option<u64>,
+) {
     let model = strip_one_m_suffix_for_upstream(upstream).trim().to_string();
     if model.is_empty() {
         return;
@@ -271,12 +279,16 @@ fn push_found(found: &mut Vec<Found>, upstream: &str, name: Option<String>) {
             if entry.name.is_none() {
                 entry.name = name;
             }
+            if entry.auto_compact_window.is_none() {
+                entry.auto_compact_window = auto_compact_window;
+            }
         }
         None => found.push(Found {
             model,
             upstream: upstream.to_string(),
             name,
             one_m,
+            auto_compact_window,
         }),
     }
 }
@@ -305,7 +317,8 @@ fn listed_models(list: &[ClaudeStackModel]) -> Vec<Found> {
             .map(str::trim)
             .filter(|name| !name.is_empty())
             .map(str::to_string);
-        push_found(&mut found, &upstream, name);
+        let auto_compact_window = entry.auto_compact_window.filter(|window| *window > 0);
+        push_found(&mut found, &upstream, name, auto_compact_window);
     }
     found
 }
@@ -337,9 +350,36 @@ fn mapped_models(env: &Map<String, Value>) -> Vec<Found> {
             continue;
         };
         let name = name_key.and_then(|name_key| env_string(env, name_key).map(str::to_string));
-        push_found(&mut found, upstream, name);
+        push_found(&mut found, upstream, name, None);
     }
     found
+}
+
+fn model_settings_for_found(provider: &Provider, found: &Found) -> Option<Map<String, Value>> {
+    let mut map = provider
+        .settings_config
+        .get("modelSettings")
+        .and_then(Value::as_object)
+        .and_then(|all| {
+            let candidates: Vec<String> = if found.one_m {
+                vec![
+                    format!("{}{}", found.model, "[1m]"),
+                    format!("{}{}", found.model, ONE_M_MARKER_FOR_CLIENT),
+                    found.upstream.clone(),
+                    found.model.clone(),
+                ]
+            } else {
+                vec![found.upstream.clone(), found.model.clone()]
+            };
+            candidates
+                .into_iter()
+                .find_map(|key| all.get(&key).and_then(Value::as_object).cloned())
+        })
+        .unwrap_or_default();
+    if let Some(window) = found.auto_compact_window {
+        map.insert("autoCompactWindow".to_string(), Value::from(window));
+    }
+    (!map.is_empty()).then_some(map)
 }
 
 /// 给找到的模型加上前缀、显示名和窗口。非 1M 模型的窗口是行里的
@@ -357,8 +397,9 @@ fn stack_models(key: &str, provider: &Provider, found: Vec<Found>) -> Vec<StackM
     found
         .into_iter()
         .map(|found| {
-            let name = found.name.unwrap_or_else(|| found.model.clone());
+            let name = found.name.clone().unwrap_or_else(|| found.model.clone());
             let shown_window = if found.one_m { 1_000_000 } else { window };
+            let model_settings = model_settings_for_found(provider, &found);
             StackModel {
                 id: encode(&AppType::Claude, key, &found.model, found.one_m),
                 display_name: display_name(&name, &provider.name),
@@ -367,6 +408,7 @@ fn stack_models(key: &str, provider: &Provider, found: Vec<Found>) -> Vec<StackM
                 upstream: found.upstream,
                 one_m: found.one_m,
                 window,
+                model_settings,
             }
         })
         .collect()
@@ -1201,6 +1243,7 @@ mod tests {
                     description: "Zhipu · glm-5.2 · 1M".to_string(),
                     one_m: true,
                     window: 128_000,
+                    model_settings: None,
                 },
                 StackModel {
                     id: "ccs-claude-zhipu--glm-4.7-air".to_string(),
@@ -1210,6 +1253,7 @@ mod tests {
                     description: "Zhipu · glm-4.7-air · 128K".to_string(),
                     one_m: false,
                     window: 128_000,
+                    model_settings: None,
                 },
             ]
         );

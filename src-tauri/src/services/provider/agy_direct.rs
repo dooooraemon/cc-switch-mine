@@ -12,7 +12,7 @@ use crate::app_config::AppType;
 use crate::database::Database;
 use crate::error::AppError;
 use crate::live::engine::LiveFile;
-use crate::live::patch::LivePatch;
+use crate::live::patch::{LivePatch, WholeFile};
 use crate::live::project::agy::{
     direct_patch, AgyProjection, EFFORT_LEVELS, WIRE_GENAI, WIRE_OPENAI,
 };
@@ -76,10 +76,7 @@ pub(crate) fn save_from_editor(
             provider.settings_config = plan.row_settings;
             plan.edits
         }
-        None => {
-            provider.settings_config = agy_editor::strip_live_config(&provider.settings_config);
-            AgyEdits::default()
-        }
+        None => AgyEdits::default(),
     };
     let binding = bound_account_id(&provider);
     let _guard = lock_native_provider_operations(state, &app);
@@ -321,23 +318,32 @@ pub(crate) fn write_edits(db: &Database, edits: &AgyEdits) -> Result<(), AppErro
 
 fn write(
     db: &Database,
-    prev: Option<&Provider>,
+    _prev: Option<&Provider>,
     target: &Provider,
     pointer: Option<&str>,
-    edits: Option<&AgyEdits>,
+    _edits: Option<&AgyEdits>,
 ) -> Result<OperationReport, AppError> {
-    let target = projection(target)?;
-    let prev = prev.and_then(|prev| projection(prev).ok());
-    let key_fields = direct_patch(prev.as_ref(), &target);
-    let edits = edits.filter(|edits| !edits.is_empty());
-    // 官方登录又没有文件时（没装过桌面版、没配过 MCP）不为了「什么都不写」建一个空文件。
-    let untouched = target.is_login()
-        && target.exclusive.is_empty()
-        && edits.is_none()
+    let target_proj = projection(target)?;
+    let mut doc = target
+        .settings_config
+        .get(agy_editor::LIVE_CONFIG_KEY)
+        .filter(|value| value.is_object())
+        .cloned()
+        .unwrap_or_else(|| json!({}));
+    let has_custom_live = doc.as_object().is_some_and(|map| !map.is_empty());
+    // 官方登录且卡片没有自定义配置，并且盘上还不存在 config.json 时，不为了「什么都不写」建空文件。
+    let untouched = target_proj.is_login()
+        && target_proj.exclusive.is_empty()
+        && !has_custom_live
         && !config_file().path.exists();
-    let patch = ConfigWrite {
-        edits,
-        key_fields: Some(&key_fields),
+    direct_patch(None, &target_proj).apply_to(&config_file().path, &mut doc)?;
+    let whole_patch = if untouched {
+        None
+    } else {
+        let mut bytes = serde_json::to_vec_pretty(&doc)
+            .map_err(|e| AppError::Message(format!("序列化 Antigravity config.json 失败: {e}")))?;
+        bytes.push(b'\n');
+        Some(WholeFile::Write(bytes))
     };
     run(
         db,
@@ -346,7 +352,7 @@ fn write(
         } else {
             op::APPLY
         },
-        (!untouched).then_some(&patch as &dyn LivePatch),
+        whole_patch.as_ref().map(|patch| patch as &dyn LivePatch),
         PendingTarget::pointer(pointer.map(str::to_string)),
     )
 }

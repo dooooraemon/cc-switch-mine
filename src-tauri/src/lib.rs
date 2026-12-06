@@ -1393,6 +1393,7 @@ pub fn run() {
             commands::add_provider,
             commands::update_provider,
             commands::get_provider_editor_view,
+            commands::merge_live_shared_config,
             commands::delete_provider,
             commands::add_provider_to_live_config,
             commands::remove_provider_from_live_config,

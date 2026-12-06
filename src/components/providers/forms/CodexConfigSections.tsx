@@ -7,8 +7,7 @@ import React, {
 } from "react";
 import { useTranslation } from "react-i18next";
 import JsonEditor from "@/components/JsonEditor";
-import type { ProviderEditorInactiveField } from "@/lib/api/providers";
-import { InactiveFieldsPanel } from "./InactiveFieldsPanel";
+import { MergeLiveSharedButton } from "./MergeLiveSharedButton";
 import {
   extractCodexTopLevelInt,
   isCodexRemoteCompactionEnabled,
@@ -64,12 +63,20 @@ export const CodexAuthSection: React.FC<CodexAuthSectionProps> = ({
 
   return (
     <div className="space-y-2">
-      <label
-        htmlFor="codexAuth"
-        className="block text-sm font-medium text-fg-1"
-      >
-        {t("codexConfig.authJson")}
-      </label>
+      <div className="flex flex-wrap items-center justify-between gap-2">
+        <label
+          htmlFor="codexAuth"
+          className="block text-sm font-medium text-fg-1"
+        >
+          {t("codexConfig.authJson")}
+        </label>
+        <MergeLiveSharedButton
+          appId="codex"
+          target="auth"
+          currentValue={value}
+          onMerged={handleChange}
+        />
+      </div>
 
       <JsonEditor
         value={value}
@@ -103,8 +110,6 @@ interface CodexConfigSectionProps {
   showRemoteCompaction?: boolean;
   configError?: string;
   isProxyTakeover?: boolean;
-  /** 行里保存着、但不随切换生效的全局设置（值是可以照抄的 TOML）。 */
-  inactiveFields?: ProviderEditorInactiveField[];
 }
 
 /**
@@ -117,7 +122,6 @@ export const CodexConfigSection: React.FC<CodexConfigSectionProps> = ({
   showRemoteCompaction = true,
   configError,
   isProxyTakeover = false,
-  inactiveFields = [],
 }) => {
   const { t } = useTranslation();
   const [isDarkMode, setIsDarkMode] = useState(false);
@@ -266,13 +270,19 @@ export const CodexConfigSection: React.FC<CodexConfigSectionProps> = ({
               {t("codexConfig.enableRemoteCompaction")}
             </label>
           )}
+          <MergeLiveSharedButton
+            appId="codex"
+            target="config"
+            currentValue={localValue}
+            onMerged={handleLocalChange}
+          />
         </div>
       </div>
 
       <p className="text-xs text-fg-2">
         {t("codexConfig.keyFieldsHint", {
           defaultValue:
-            "地址、Key、模型、推理档位、上下文窗口和兼容开关随供应商切换；其余是 Codex 全局设置，保存后对所有供应商生效。",
+            "每张卡片保存并拥有自己的完整配置；切换或应用当前卡片时将全量覆盖写入对应的 Codex 配置文件。",
         })}
       </p>
 
@@ -309,20 +319,6 @@ export const CodexConfigSection: React.FC<CodexConfigSectionProps> = ({
         rows={3}
         showValidation={false}
         language="javascript"
-      />
-
-      <InactiveFieldsPanel
-        fields={inactiveFields}
-        hint={t("codexConfig.inactiveFieldsHint", {
-          defaultValue:
-            "这些是旧版存进卡里的设置，现在切换不会写出去。点一下复制 TOML，需要时粘贴到上方。",
-        })}
-        action={{
-          kind: "copy",
-          copiedText: t("codexConfig.inactiveFieldCopied", {
-            defaultValue: "已复制",
-          }),
-        }}
       />
 
       {configError && <p className="text-xs text-danger-text">{configError}</p>}

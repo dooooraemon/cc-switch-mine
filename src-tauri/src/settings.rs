@@ -346,6 +346,15 @@ pub struct AppSettings {
     /// slug 还在合并目录里时写进目录行，规则同子 agent 模型。
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub codex_stack_auto_review_model: Option<String>,
+    /// Claude 聚合模式下子代理默认用的模型（编码后的模型 ID）。不设时不写 `CLAUDE_CODE_SUBAGENT_MODEL`。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub claude_stack_subagent_model: Option<String>,
+    /// Claude 聚合模式下是否强制指定子代理模型（写入 `CLAUDE_CODE_SUBAGENT_MODEL_FORCE="1"`）。
+    #[serde(default)]
+    pub claude_stack_subagent_model_force: bool,
+    /// Claude 聚合模式下是否禁止 Fork 子代理（写入 `CLAUDE_CODE_FORK_SUBAGENT="0"`）。
+    #[serde(default)]
+    pub claude_stack_disable_fork_subagent: bool,
     /// User has confirmed the failover toggle first-run notice
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub failover_confirmed: Option<bool>,
@@ -502,6 +511,9 @@ impl Default for AppSettings {
             codex_stack_subagent_model: None,
             codex_stack_subagent_reasoning_effort: None,
             codex_stack_auto_review_model: None,
+            claude_stack_subagent_model: None,
+            claude_stack_subagent_model_force: false,
+            claude_stack_disable_fork_subagent: false,
             failover_confirmed: None,
             first_run_notice_confirmed: None,
             onboarding_tour_seen: None,
@@ -1042,6 +1054,22 @@ pub fn codex_stack_auto_review_model() -> Option<String> {
         .map(str::trim)
         .filter(|model| !model.is_empty())
         .map(str::to_string)
+}
+
+/// Claude 聚合模式下的子代理设置：(模型 ID, 是否强制指定, 是否禁止 Fork)。
+pub fn claude_stack_subagent() -> (Option<String>, bool, bool) {
+    let settings = read_settings();
+    let model = settings
+        .claude_stack_subagent_model
+        .as_deref()
+        .map(str::trim)
+        .filter(|value| !value.is_empty())
+        .map(str::to_string);
+    (
+        model,
+        settings.claude_stack_subagent_model_force,
+        settings.claude_stack_disable_fork_subagent,
+    )
 }
 
 // ===== 当前供应商管理函数 =====

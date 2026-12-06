@@ -569,20 +569,17 @@ describe("SwitchModePanel — mode layer", () => {
     ).toBeInTheDocument();
     await user.click(classic);
 
-    // 换成 Kimi 当默认：它自己的模型不能当子代理，选过的那个标成已不在聚合里
+    // 换成 Kimi 当默认：现在聚合所有卡片（含默认卡片）的所有模型都可选
     const pick = screen.getByRole("combobox", {
       name: "mode.dialog.stackDefault",
     });
     await user.click(pick);
     await user.click(await screen.findByRole("option", { name: "kimi" }));
     expect(
-      await screen.findByTestId("stack-subagent-unavailable"),
-    ).toBeInTheDocument();
-    await user.click(pick);
-    await user.click(await screen.findByRole("option", { name: "a" }));
-    expect(
       screen.queryByTestId("stack-subagent-unavailable"),
     ).not.toBeInTheDocument();
+    await user.click(pick);
+    await user.click(await screen.findByRole("option", { name: "a" }));
 
     await user.click(screen.getByText("mode.dialog.confirmStack"));
     await waitFor(() => expect(order).toEqual(["save", "enter"]));

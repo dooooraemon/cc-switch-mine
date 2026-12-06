@@ -52,6 +52,13 @@ import {
 } from "./StackSubagentFields";
 import { RouteSettingsSheet } from "./RouteSettingsSheet";
 import { StackSettingsSheet } from "./StackSettingsSheet";
+import {
+  claudeStackSubagentSettings,
+  claudeStackSubagentValue,
+  sameClaudeStackSubagent,
+  type ClaudeStackSubagentValue,
+} from "./ClaudeStackSubagentFields";
+import { ClaudeStackSettingsSheet } from "./ClaudeStackSettingsSheet";
 import { useCodexPauseOfficialLogin } from "./CodexPauseOfficialLogin";
 import { useDesktopConfigMessages } from "./useDesktopConfigMessages";
 import { type AppIdWith, appHas } from "@/config/appSpecs";
@@ -341,6 +348,7 @@ export function SwitchModePanel({
     target: Exclude<AppMode, "direct">,
     pick: string,
     subagent?: StackSubagentValue,
+    claudeSubagent?: ClaudeStackSubagentValue,
   ) => {
     // 框里改了子代理设置就先存（聚合还没生效时后端只存不写），进入聚合时随契约一起写进去
     if (
@@ -351,6 +359,20 @@ export function SwitchModePanel({
       await settingsApi.save({
         ...current,
         ...stackSubagentSettings(subagent),
+      });
+      await queryClient.invalidateQueries({ queryKey: ["settings"] });
+    }
+    if (
+      claudeSubagent &&
+      !sameClaudeStackSubagent(
+        claudeSubagent,
+        claudeStackSubagentValue(settings),
+      )
+    ) {
+      const current = await settingsApi.get();
+      await settingsApi.save({
+        ...current,
+        ...claudeStackSubagentSettings(claudeSubagent),
       });
       await queryClient.invalidateQueries({ queryKey: ["settings"] });
     }
@@ -622,7 +644,9 @@ export function SwitchModePanel({
             : undefined
         }
         onOpenStackSettings={
-          app === "codex" && view === "stack" && active === "stack"
+          (app === "codex" || app === "claude") &&
+          view === "stack" &&
+          active === "stack"
             ? () => setStackSettingsOpen(true)
             : undefined
         }
@@ -671,6 +695,14 @@ export function SwitchModePanel({
               }
             : undefined
         }
+        claudeStackSubagent={
+          app === "claude" && settings
+            ? {
+                models: stack?.subagentModels ?? [],
+                value: claudeStackSubagentValue(settings),
+              }
+            : undefined
+        }
         onClose={() => setDialog(null)}
         onEnter={enterMode}
         onExit={(useProviderId) =>
@@ -699,16 +731,21 @@ export function SwitchModePanel({
         <StackSettingsSheet
           open={stackSettingsOpen}
           onOpenChange={setStackSettingsOpen}
-          // 默认那家不发布 `ccs-*` 模型
-          models={(stack?.subagentModels ?? []).filter(
-            (model) => model.providerId !== routeId,
-          )}
+          models={stack?.subagentModels ?? []}
           // 官方做默认那家时，合并目录里有官方的 codex-auto-review，自动审批默认用它
           routeOfficial={
             !!routeId &&
             (routeId === CODEX_OFFICIAL_PROVIDER_ID ||
               providers[routeId]?.category === "official")
           }
+        />
+      )}
+
+      {app === "claude" && (
+        <ClaudeStackSettingsSheet
+          open={stackSettingsOpen}
+          onOpenChange={setStackSettingsOpen}
+          models={stack?.subagentModels ?? []}
         />
       )}
 

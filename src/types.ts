@@ -255,6 +255,8 @@ export interface ClaudeStackModel {
   displayName?: string;
   // 上游是 1M 窗口
   oneM?: boolean;
+  // 单模型的自动压缩阈值（写入 modelSettings.<id>.autoCompactWindow）
+  autoCompactWindow?: number;
 }
 
 // Skill 同步方式
@@ -414,6 +416,11 @@ export interface Settings {
   // Codex aggregation: Auto Review (approval reviewer) model, a published
   // `ccs-<key>/<model>` id. Unset = Codex's default reviewer.
   codexStackAutoReviewModel?: string;
+  // Claude aggregation: sub-agent model id (`ccs-claude-<key>--<model>[1m]`),
+  // force flag (`CLAUDE_CODE_SUBAGENT_MODEL_FORCE="1"`), and disable fork flag (`CLAUDE_CODE_FORK_SUBAGENT="0"`).
+  claudeStackSubagentModel?: string;
+  claudeStackSubagentModelForce?: boolean;
+  claudeStackDisableForkSubagent?: boolean;
   // User has confirmed the failover toggle first-run notice
   failoverConfirmed?: boolean;
   // User has confirmed the first-run welcome notice

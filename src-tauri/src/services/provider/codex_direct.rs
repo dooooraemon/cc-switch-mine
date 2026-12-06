@@ -23,17 +23,18 @@ use crate::codex_config::{
     CodexCatalogRow, CodexStackCatalogMember, CodexStackRoute,
 };
 use crate::codex_config::{
-    codex_auth_has_credential_login_material, codex_config_auth_store_mode,
-    codex_disables_web_search, codex_live_auth_is_managed_chatgpt_login,
-    codex_managed_oauth_marker_bytes, extract_codex_auth_api_key, get_codex_auth_path,
-    get_codex_config_path, get_codex_managed_oauth_live_auth_marker_path,
-    get_codex_model_catalog_path, plan_codex_model_catalog, CodexAuthStoreMode,
+    codex_auth_has_credential_login_material, codex_auth_has_login_material,
+    codex_config_auth_store_mode, codex_disables_web_search,
+    codex_live_auth_is_managed_chatgpt_login, codex_managed_oauth_marker_bytes,
+    extract_codex_auth_api_key, get_codex_auth_path, get_codex_config_path,
+    get_codex_managed_oauth_live_auth_marker_path, get_codex_model_catalog_path,
+    plan_codex_model_catalog, CodexAuthStoreMode,
 };
 use crate::config::sorted_json_bytes;
 use crate::database::Database;
 use crate::error::AppError;
 use crate::live::engine::{digest, read_current, DeviceStore, LiveFile};
-use crate::live::patch::toml::{value_text, TomlDocPatch, TomlSteps};
+use crate::live::patch::toml::{parse as parse_toml, value_text, TomlDocPatch, TomlSteps};
 use crate::live::patch::{Guarded, LivePatch, WholeFile};
 use crate::live::project::codex::{
     official_mirror_table, proxy_route_table, requires_openai_auth, row_catalog_pointer,
@@ -591,6 +592,10 @@ pub(crate) struct Planned {
     /// Codex 0.167 起不会因为 provider 不一致把另一组会话变成只读。代理负责把请求带着的
     /// ChatGPT 身份剥掉、换上第三方的 Key。
     openai_route: Option<String>,
+    /// 直连写入卡片时的完整 `config.toml` 文本；为 `Some` 时全量覆盖写入 live。
+    direct_config: Option<String>,
+    /// 直连写入第三方卡片时的 `settings_config.auth`；在不保留原生官方登录时写入 `auth.json`。
+    direct_third_party_auth: Option<Value>,
     /// 代理契约（直连时也算，没有用处）。
     pub contract: Contract,
 }
@@ -815,6 +820,31 @@ pub(crate) fn plan(
         openai_route.is_some(),
         without_login,
     );
+    let direct_config = match target {
+        Target::Direct(Some(provider)) => Some(
+            provider
+                .settings_config
+                .get("config")
+                .and_then(Value::as_str)
+                .unwrap_or("")
+                .to_string(),
+        ),
+        Target::Proxy { route, stack, .. } if !stack.is_empty() => Some(
+            route
+                .settings_config
+                .get("config")
+                .and_then(Value::as_str)
+                .unwrap_or("")
+                .to_string(),
+        ),
+        _ => None,
+    };
+    let direct_third_party_auth = match target {
+        Target::Direct(Some(provider)) if !official => {
+            provider.settings_config.get("auth").cloned()
+        }
+        _ => None,
+    };
     Ok(Planned {
         config,
         stamp,
@@ -829,6 +859,8 @@ pub(crate) fn plan(
             .as_ref()
             .and_then(NativeRows::identity)
             .map(str::to_string),
+        direct_config,
+        direct_third_party_auth,
         contract,
     })
 }
@@ -921,6 +953,38 @@ pub(crate) fn stack_subagent_choices(
 ) -> Vec<crate::mode::stack::StackSubagentModel> {
     let mut choices = Vec::new();
     for member in members {
+        if member.route && is_official(&member.provider) {
+            let Some(entries) = codex_official_models::cached_or_bundled_rows() else {
+                continue;
+            };
+            for entry in &entries {
+                if entry
+                    .get("visibility")
+                    .and_then(Value::as_str)
+                    .is_some_and(|v| v != "list")
+                {
+                    continue;
+                }
+                let Some(model) = entry.get("slug").and_then(Value::as_str) else {
+                    continue;
+                };
+                let display = entry
+                    .get("display_name")
+                    .and_then(Value::as_str)
+                    .unwrap_or(model);
+                choices.push(crate::mode::stack::StackSubagentModel {
+                    id: model.to_string(),
+                    provider_id: member.provider.id.clone(),
+                    display_name: crate::mode::stack::display_name(display, &member.provider.name),
+                    efforts: catalog_entry_efforts(entry).map(str::to_string).collect(),
+                    default_effort: entry
+                        .get("default_reasoning_level")
+                        .and_then(Value::as_str)
+                        .map(str::to_string),
+                });
+            }
+            continue;
+        }
         let Ok(projection) = project(&member.provider) else {
             continue;
         };
@@ -941,8 +1005,13 @@ pub(crate) fn stack_subagent_choices(
                 .get("display_name")
                 .and_then(Value::as_str)
                 .unwrap_or(model);
+            let id = if member.route {
+                model.to_string()
+            } else {
+                crate::mode::stack::encode(&AppType::Codex, &member.key, model, false)
+            };
             choices.push(crate::mode::stack::StackSubagentModel {
-                id: crate::mode::stack::encode(&AppType::Codex, &member.key, model, false),
+                id,
                 provider_id: member.provider.id.clone(),
                 display_name: crate::mode::stack::display_name(display, &member.provider.name),
                 efforts: catalog_entry_efforts(entry).map(str::to_string).collect(),
@@ -1304,9 +1373,25 @@ pub(crate) fn run_with_edits(
         }
     }
 
-    let auth_patch = auth_plan
-        .auth
-        .clone()
+    let effective_auth = match (&planned.direct_third_party_auth, &auth_plan.auth) {
+        (Some(row_auth), Some(None)) => {
+            if row_auth.as_object().is_some_and(|map| !map.is_empty()) {
+                Some(Some(row_auth.clone()))
+            } else {
+                Some(None)
+            }
+        }
+        (Some(row_auth), None)
+            if live_auth
+                .as_ref()
+                .is_none_or(|live| !codex_auth_has_login_material(live))
+                && row_auth.as_object().is_some_and(|map| !map.is_empty()) =>
+        {
+            Some(Some(row_auth.clone()))
+        }
+        _ => auth_plan.auth.clone(),
+    };
+    let auth_patch = effective_auth
         .filter(|_| auth_readable)
         .map(|auth| {
             let then = match auth {
@@ -1342,6 +1427,17 @@ pub(crate) fn run_with_edits(
         })
         .transpose()?;
     let catalog_patch = planned.catalog.map(WholeFile::Write);
+    let config_path = get_codex_config_path();
+    let whole_config_patch = if let Some(row_toml) = &planned.direct_config {
+        let mut doc = parse_toml(&config_path, Some(row_toml.as_bytes()))?;
+        if let Some(edits) = edits {
+            edits.apply_to(&config_path, &mut doc)?;
+        }
+        config.apply_to(&config_path, &mut doc)?;
+        Some(WholeFile::Write(doc.to_string().into_bytes()))
+    } else {
+        None
+    };
     // 先应用编辑器里的全局改动（有的话），再换关键字段。
     let mut config_steps: Vec<&dyn TomlDocPatch> = Vec::new();
     if let Some(edits) = edits {
@@ -1349,6 +1445,10 @@ pub(crate) fn run_with_edits(
     }
     config_steps.push(&config);
     let config_patch = TomlSteps(config_steps);
+    let config_live_patch: &dyn LivePatch = match &whole_config_patch {
+        Some(whole) => whole,
+        None => &config_patch,
+    };
 
     let mut changes: Vec<FileChange<'_>> = Vec::new();
     // auth.json 放第一个：Codex CLI 恰好在这时刷新了登录，就在发布任何文件之前停下。
@@ -1359,8 +1459,8 @@ pub(crate) fn run_with_edits(
         });
     }
     changes.push(FileChange {
-        file: LiveFile::private(get_codex_config_path()),
-        patch: &config_patch,
+        file: LiveFile::private(config_path),
+        patch: config_live_patch,
     });
     if let Some(patch) = &catalog_patch {
         changes.push(FileChange {

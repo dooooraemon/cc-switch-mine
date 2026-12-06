@@ -31,9 +31,15 @@ export function createClaudeStackModelRow(
   return { model: "", ...seed, rowId: `stack-model-${nextRowId}` };
 }
 
+function validAutoCompactWindow(value: unknown): number | undefined {
+  if (typeof value !== "number" || !Number.isFinite(value)) return undefined;
+  const floored = Math.floor(value);
+  return floored > 0 ? floored : undefined;
+}
+
 /**
  * 存进 `meta.stackModels` 的样子：去掉空行，模型名里写的 `[1M]` 换成 `oneM`，同名的合并
- * （有一处勾了 1M 就按 1M，显示名取第一个填了的）。
+ * （有一处勾了 1M 就按 1M，显示名和自动压缩阈值取第一个填了的）。
  */
 export function normalizeClaudeStackModels(
   rows: ClaudeStackModel[],
@@ -45,11 +51,15 @@ export function normalizeClaudeStackModels(
     if (!model) continue;
     const oneM = row.oneM === true || hasClaudeOneMMarker(raw);
     const displayName = row.displayName?.trim() || undefined;
+    const autoCompactWindow = validAutoCompactWindow(row.autoCompactWindow);
     const existing = result.find((entry) => entry.model === model);
     if (existing) {
       if (oneM) existing.oneM = true;
       if (!existing.displayName && displayName) {
         existing.displayName = displayName;
+      }
+      if (existing.autoCompactWindow === undefined && autoCompactWindow !== undefined) {
+        existing.autoCompactWindow = autoCompactWindow;
       }
       continue;
     }
@@ -57,9 +67,31 @@ export function normalizeClaudeStackModels(
       model,
       ...(displayName ? { displayName } : {}),
       ...(oneM ? { oneM: true } : {}),
+      ...(autoCompactWindow !== undefined ? { autoCompactWindow } : {}),
     });
   }
   return result;
+}
+
+function readAutoCompactWindowFromSettings(
+  modelSettings: Record<string, unknown> | undefined,
+  model: string,
+  oneM: boolean,
+): number | undefined {
+  if (!modelSettings) return undefined;
+  const candidates = oneM
+    ? [`${model}[1m]`, `${model}[1M]`, model]
+    : [model, `${model}[1m]`, `${model}[1M]`];
+  for (const key of candidates) {
+    const entry = modelSettings[key];
+    if (entry && typeof entry === "object" && !Array.isArray(entry)) {
+      const val = validAutoCompactWindow(
+        (entry as Record<string, unknown>).autoCompactWindow,
+      );
+      if (val !== undefined) return val;
+    }
+  }
+  return undefined;
 }
 
 /** 模型映射里的字段：`ANTHROPIC_MODEL` 和各档，按后端 `mode::stack::mapped_models` 的顺序。 */
@@ -73,10 +105,12 @@ const MAPPED_MODEL_FIELDS: Array<[string, string | null]> = [
 
 /**
  * 没配列表时后端发布的模型（和 `mode::stack::mapped_models` 一致）：模型映射里的主模型和
- * 各档，按去掉 1M 标记后的名字去重，有一处带标记就按 1M，显示名取对应档位的。
+ * 各档，按去掉 1M 标记后的名字去重，有一处带标记就按 1M，显示名取对应档位的，并回读
+ * `modelSettings` 中对应的 `autoCompactWindow`。
  */
 export function claudeStackModelsFromEnv(
   env: Record<string, unknown> | undefined,
+  modelSettings?: Record<string, unknown>,
 ): ClaudeStackModel[] {
   const rows: ClaudeStackModel[] = [];
   for (const [modelKey, nameKey] of MAPPED_MODEL_FIELDS) {
@@ -88,7 +122,72 @@ export function claudeStackModelsFromEnv(
       displayName: typeof nameRaw === "string" ? nameRaw : undefined,
     });
   }
-  return normalizeClaudeStackModels(rows);
+  return normalizeClaudeStackModels(rows).map((entry) => {
+    const autoCompactWindow = readAutoCompactWindowFromSettings(
+      modelSettings,
+      entry.model,
+      entry.oneM === true,
+    );
+    return autoCompactWindow !== undefined
+      ? { ...entry, autoCompactWindow }
+      : entry;
+  });
+}
+
+/**
+ * 从 Claude settingsConfig 提取多模型列表：优先读取 `modelPicker.options`，没有时按旧四档
+ * `env` 导入，并统一从 `modelSettings` 回读 `autoCompactWindow`。
+ */
+export function claudeModelsFromConfig(
+  settingsConfig: Record<string, unknown> | undefined,
+): ClaudeStackModel[] {
+  const modelSettings =
+    settingsConfig?.modelSettings &&
+    typeof settingsConfig.modelSettings === "object" &&
+    !Array.isArray(settingsConfig.modelSettings)
+      ? (settingsConfig.modelSettings as Record<string, unknown>)
+      : undefined;
+  const picker =
+    settingsConfig?.modelPicker &&
+    typeof settingsConfig.modelPicker === "object" &&
+    !Array.isArray(settingsConfig.modelPicker)
+      ? (settingsConfig.modelPicker as Record<string, unknown>)
+      : undefined;
+  const options = Array.isArray(picker?.options) ? picker.options : null;
+  if (options && options.length > 0) {
+    const rows: ClaudeStackModel[] = [];
+    for (const item of options) {
+      if (!item || typeof item !== "object" || Array.isArray(item)) continue;
+      const option = item as Record<string, unknown>;
+      if (typeof option.model !== "string" || !option.model.trim()) continue;
+      const label =
+        typeof option.label === "string" && option.label.trim()
+          ? option.label.trim()
+          : undefined;
+      const rawModel = option.model.trim();
+      const base = stripClaudeOneMMarker(rawModel).trim();
+      const oneM = hasClaudeOneMMarker(rawModel);
+      const autoCompactWindow = readAutoCompactWindowFromSettings(
+        modelSettings,
+        base,
+        oneM,
+      );
+      rows.push({
+        model: rawModel,
+        ...(label && label !== base ? { displayName: label } : {}),
+        ...(oneM ? { oneM: true } : {}),
+        ...(autoCompactWindow !== undefined ? { autoCompactWindow } : {}),
+      });
+    }
+    return normalizeClaudeStackModels(rows);
+  }
+  const env =
+    settingsConfig?.env &&
+    typeof settingsConfig.env === "object" &&
+    !Array.isArray(settingsConfig.env)
+      ? (settingsConfig.env as Record<string, unknown>)
+      : undefined;
+  return claudeStackModelsFromEnv(env, modelSettings);
 }
 
 interface ClaudeStackModelsFieldProps {
@@ -190,7 +289,7 @@ export function ClaudeStackModelsField({
         </p>
       ) : (
         <div className="space-y-2">
-          <div className="hidden grid-cols-[1fr_minmax(0,1fr)_64px_36px] gap-2 px-1 text-xs font-medium text-fg-2 md:grid">
+          <div className="hidden grid-cols-[1fr_minmax(0,1fr)_130px_64px_36px] gap-2 px-1 text-xs font-medium text-fg-2 md:grid">
             <span>
               {t("providerForm.modelDisplayNameLabel", {
                 defaultValue: "显示名称",
@@ -199,6 +298,11 @@ export function ClaudeStackModelsField({
             <span>
               {t("providerForm.requestModelLabel", {
                 defaultValue: "实际请求模型",
+              })}
+            </span>
+            <span>
+              {t("providerForm.autoCompactWindowLabel", {
+                defaultValue: "自动压缩阈值",
               })}
             </span>
             <span>
@@ -211,7 +315,7 @@ export function ClaudeStackModelsField({
             return (
               <div
                 key={row.rowId}
-                className="grid grid-cols-1 gap-2 md:grid-cols-[1fr_minmax(0,1fr)_64px_36px]"
+                className="grid grid-cols-1 gap-2 md:grid-cols-[1fr_minmax(0,1fr)_130px_64px_36px]"
               >
                 <ImeSafeInput
                   value={row.displayName ?? ""}
@@ -251,6 +355,33 @@ export function ClaudeStackModelsField({
                     />
                   )}
                 </div>
+                <Input
+                  type="number"
+                  min={1}
+                  step={1000}
+                  value={row.autoCompactWindow ?? ""}
+                  onChange={(event) => {
+                    const raw = event.target.value.trim();
+                    if (!raw) {
+                      updateRow(row.rowId, { autoCompactWindow: undefined });
+                      return;
+                    }
+                    const parsed = Number(raw);
+                    updateRow(row.rowId, {
+                      autoCompactWindow:
+                        Number.isFinite(parsed) && parsed > 0
+                          ? Math.floor(parsed)
+                          : undefined,
+                    });
+                  }}
+                  placeholder={t("providerForm.autoCompactWindowPlaceholder", {
+                    defaultValue: "可选",
+                  })}
+                  aria-label={t("providerForm.autoCompactWindowLabel", {
+                    defaultValue: "自动压缩阈值",
+                  })}
+                  autoComplete="off"
+                />
                 <label className="flex h-9 items-center gap-2 text-sm text-fg-2">
                   <Checkbox
                     checked={

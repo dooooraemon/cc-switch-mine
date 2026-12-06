@@ -47,7 +47,7 @@ vi.mock("@/components/JsonEditor", () => ({
 }));
 
 describe("Common config modals", () => {
-  it("shows no Codex common config snippet and lists fields that do not follow the provider", () => {
+  it("shows merge buttons on Codex auth and config sections without inactive fields panel", () => {
     render(
       <CodexConfigEditor
         authValue="{}"
@@ -56,12 +56,6 @@ describe("Common config modals", () => {
         onConfigChange={() => {}}
         authError=""
         configError=""
-        inactiveFields={[
-          {
-            path: ["mcp_servers", "legacy"],
-            value: '[mcp_servers.legacy]\ncommand = "x"\n',
-          },
-        ]}
       />,
     );
 
@@ -71,15 +65,18 @@ describe("Common config modals", () => {
       }),
     ).not.toBeInTheDocument();
     expect(
-      screen.getByRole("button", { name: "mcp_servers.legacy" }),
-    ).toBeInTheDocument();
+      screen.getAllByRole("button", { name: "provider.mergeLiveShared" }),
+    ).toHaveLength(2);
   });
 });
 
-it("describes Antigravity's config.json instead of Gemini CLI global files", () => {
+it("describes Antigravity's config.json and renders merge button", () => {
   render(<AgyConfigEditor value="{}" onChange={vi.fn()} />);
   for (const key of ["keyFieldsHint", "configJson"]) {
     expect(screen.getByText(`provider.form.agy.${key}`)).toBeInTheDocument();
   }
+  expect(
+    screen.getByRole("button", { name: "provider.mergeLiveShared" }),
+  ).toBeInTheDocument();
   expect(screen.queryByText(/Gemini CLI/)).not.toBeInTheDocument();
 });

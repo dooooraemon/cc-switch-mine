@@ -27,6 +27,10 @@ import {
   StackSubagentFields,
   type StackSubagentValue,
 } from "./StackSubagentFields";
+import {
+  ClaudeStackSubagentFields,
+  type ClaudeStackSubagentValue,
+} from "./ClaudeStackSubagentFields";
 
 /** 路由模式改写的客户端文件（确认框里写明，用默认位置）。 */
 const CLIENT_FILE: Partial<Record<AppId, string>> = {
@@ -71,19 +75,26 @@ interface ModeDialogProps {
   /** 聚合名单（含默认那家）及各家的模型数；框里按选中的默认那家算「另有」哪几家 */
   stackMembers: { id: string; name: string; models: number }[];
   /**
-   * Codex 进入聚合时一起选子代理：名单里各家的模型（框里按选中的默认那家去掉它自己的）和
-   * 现在的设置。不传就不显示。
+   * Codex 进入聚合时一起选子代理：名单里各家的模型（含默认卡片）和现在的设置。不传就不显示。
    */
   stackSubagent?: {
     models: ProxyStackSubagentModel[];
     value: StackSubagentValue;
   };
+  /**
+   * Claude 进入聚合时一起选子代理与强制/Fork 开关。不传就不显示。
+   */
+  claudeStackSubagent?: {
+    models: ProxyStackSubagentModel[];
+    value: ClaudeStackSubagentValue;
+  };
   onClose: () => void;
-  /** `subagent`：进入聚合时框里的子代理设置（没改过也传，由调用方比对后保存） */
+  /** `subagent` / `claudeSubagent`：进入聚合时框里的子代理设置（没改过也传，由调用方比对后保存） */
   onEnter: (
     target: Exclude<AppMode, "direct">,
     pick: string,
     subagent?: StackSubagentValue,
+    claudeSubagent?: ClaudeStackSubagentValue,
   ) => Promise<void>;
   /** 回到直连（`useProviderId` 见 `exit` 状态） */
   onExit: (useProviderId?: string) => Promise<void>;
@@ -137,6 +148,7 @@ function EnterBody({
   defaultPick,
   stackMembers,
   stackSubagent,
+  claudeStackSubagent,
   onClose,
   onCancel,
   onEnter,
@@ -168,14 +180,19 @@ function EnterBody({
   const [subagent, setSubagent] = useState<StackSubagentValue | undefined>(
     stackSubagent?.value,
   );
-  // 默认那家不发布 `ccs-*` 模型：它自己的模型不能当子代理
-  const subagentModels = (stackSubagent?.models ?? []).filter(
-    (model) => model.providerId !== pick,
-  );
+  const subagentModels = stackSubagent?.models ?? [];
+
+  const showClaudeSubagent =
+    target === "stack" && claudeStackSubagent !== undefined;
+  const [claudeSubagent, setClaudeSubagent] = useState<
+    ClaudeStackSubagentValue | undefined
+  >(claudeStackSubagent?.value);
+  const claudeSubagentModels = claudeStackSubagent?.models ?? [];
 
   useEffect(() => {
     setPick(initialPick);
     setSubagent(stackSubagent?.value);
+    setClaudeSubagent(claudeStackSubagent?.value);
     // 每次打开按传进来的预选重置
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [state]);
@@ -282,7 +299,12 @@ function EnterBody({
     setBusy(true);
     setError(null);
     try {
-      await onEnter(target, pick, showSubagent ? subagent : undefined);
+      await onEnter(
+        target,
+        pick,
+        showSubagent ? subagent : undefined,
+        showClaudeSubagent ? claudeSubagent : undefined,
+      );
       onClose();
     } catch (err) {
       setError(extractErrorMessage(err) || t("common.unknown"));
@@ -359,6 +381,22 @@ function EnterBody({
             models={subagentModels}
             value={subagent}
             onChange={setSubagent}
+            disabled={busy}
+          />
+        </div>
+      )}
+
+      {showClaudeSubagent && claudeSubagent && (
+        <div className="space-y-2 border-t border-border pt-4">
+          <p className="text-caption text-fg-2">
+            {t("mode.claudeStackSettings.dialogLead", {
+              defaultValue: "可选配聚合模式下的子代理模型与强制/Fork 策略：",
+            })}
+          </p>
+          <ClaudeStackSubagentFields
+            models={claudeSubagentModels}
+            value={claudeSubagent}
+            onChange={setClaudeSubagent}
             disabled={busy}
           />
         </div>

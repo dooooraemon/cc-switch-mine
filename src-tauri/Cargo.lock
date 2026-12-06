@@ -768,7 +768,7 @@ dependencies = [
 
 [[package]]
 name = "cc-switch-mine"
-version = "4.0.51"
+version = "4.0.52"
 dependencies = [
  "anyhow",
  "arboard",

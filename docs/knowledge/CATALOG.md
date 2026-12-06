@@ -1,0 +1,48 @@
+---
+id: "DOC-CATALOG"
+title: "工程知识目录"
+document_type: "catalog"
+status: "draft"
+targets:
+  - "ALL"
+keywords:
+  - "目录"
+  - "索引"
+  - "知识库"
+  - "文档路由"
+source_files:
+  - "docs/knowledge/README.md"
+entry_symbols: []
+related_documents:
+  - "./README.md"
+last_verified: "2026-12-06"
+source_revision: "unavailable"
+verified_by: "待核验"
+verification_scope: "初始化骨架"
+invalidated_by:
+  - "docs/knowledge/**"
+---
+
+# 工程知识目录
+
+## 1. 用途
+
+本文件是处理工程任务时的第一知识入口，只回答三个问题：
+
+1. 当前主题应优先阅读哪几篇文档；
+2. 文档适用于哪些平台、目标或模块范围；
+3. 文档当前处于哪一级核验状态，哪些验证尚未执行。
+
+未创建的 `planned` 条目使用行内代码路径表示，不建立无效 Markdown 链接。
+
+## 2. 已落地文档
+
+| ID | 文档 | 用途与关键词 | 适用范围 | 状态 | 最后核验 |
+|---|---|---|---|---|---|
+| `DOC-KNOWLEDGE-README` | [README.md](./README.md) | 知识库使用、状态与维护规范 | 通用 | `draft` | 2026-12-06 |
+
+## 3. 计划补充路由（planned）
+
+| 主题 | 计划路径 | 关联源码/模块范围 | 说明 |
+|---|---|---|---|
+| （按需登记，避免无意义空壳） | — | — | — |
