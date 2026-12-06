@@ -355,6 +355,10 @@ pub struct AppSettings {
     /// Claude 聚合模式下是否禁止 Fork 子代理（写入 `CLAUDE_CODE_FORK_SUBAGENT="0"`）。
     #[serde(default)]
     pub claude_stack_disable_fork_subagent: bool,
+    /// Claude 聚合模式下子代理请求的思考强度（`off` / `low` / `medium` / `high` / `xhigh` /
+    /// `max`）。只影响本地代理对子代理请求的改写；不设时跟随请求本身。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub claude_stack_subagent_reasoning_effort: Option<String>,
     /// User has confirmed the failover toggle first-run notice
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub failover_confirmed: Option<bool>,
@@ -514,6 +518,7 @@ impl Default for AppSettings {
             claude_stack_subagent_model: None,
             claude_stack_subagent_model_force: false,
             claude_stack_disable_fork_subagent: false,
+            claude_stack_subagent_reasoning_effort: None,
             failover_confirmed: None,
             first_run_notice_confirmed: None,
             onboarding_tour_seen: None,
@@ -1070,6 +1075,19 @@ pub fn claude_stack_subagent() -> (Option<String>, bool, bool) {
         settings.claude_stack_subagent_model_force,
         settings.claude_stack_disable_fork_subagent,
     )
+}
+
+/// 子代理思考强度的可选档位（`off` 表示关闭思考）。
+pub const CLAUDE_SUBAGENT_EFFORTS: [&str; 6] = ["off", "low", "medium", "high", "xhigh", "max"];
+
+/// Claude 聚合模式下子代理请求的思考强度：空串和不认识的值都按没设处理。
+pub fn claude_stack_subagent_reasoning_effort() -> Option<String> {
+    read_settings()
+        .claude_stack_subagent_reasoning_effort
+        .as_deref()
+        .map(str::trim)
+        .filter(|effort| CLAUDE_SUBAGENT_EFFORTS.contains(effort))
+        .map(str::to_string)
 }
 
 // ===== 当前供应商管理函数 =====

@@ -376,7 +376,7 @@ pub fn deterministic_interaction_id(session_id: &str) -> Option<String> {
 /// 1. 遍历所有 user 消息（不仅是第一条，因为 context 压缩可能重排消息）
 /// 2. 在消息文本中查找 `__SUBAGENT_MARKER__` 关键字
 /// 3. 找到即判定为子代理请求
-fn detect_subagent(body: &Value) -> bool {
+pub(crate) fn detect_subagent(body: &Value) -> bool {
     // 信号 1: 显式 __SUBAGENT_MARKER__（Claude Code 2.x+ 自动注入）
     if extract_system_text(body).contains("__SUBAGENT_MARKER__") {
         return true;

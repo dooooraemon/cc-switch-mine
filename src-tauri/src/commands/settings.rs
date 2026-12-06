@@ -1,13 +1,6 @@
 use crate::error::AppError;
 use tauri::{AppHandle, Emitter};
 
-/// 应用更新下载进度（通过 `update-download-progress` 事件发给前端）。
-#[derive(Clone, serde::Serialize)]
-struct UpdateDownloadProgress {
-    downloaded: u64,
-    total: Option<u64>,
-}
-
 /// 开启统一会话历史后，后台把官方会话迁进共享组的那一轮跑完了（或失败）。
 const CODEX_UNIFY_MIGRATION_FINISHED_EVENT: &str = "codex-unify-migration-finished";
 
@@ -383,14 +376,10 @@ pub async fn install_update_and_restart(app: AppHandle) -> Result<bool, String> 
         }
         None => {
             log::info!("开始下载应用更新: {}", info.available_version);
-            let progress_handle = app.clone();
-            crate::app_update::download_release_bytes(&info, move |downloaded, total| {
-                let _ = progress_handle.emit(
-                    "update-download-progress",
-                    UpdateDownloadProgress { downloaded, total },
-                );
-            })
-            .await?
+            let progress_version = info.available_version.clone();
+            let progress =
+                crate::app_update::emit_download_progress_callback(app.clone(), progress_version);
+            crate::app_update::download_release_bytes(&info, progress).await?
         }
     };
 

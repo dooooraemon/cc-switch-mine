@@ -22,6 +22,34 @@ import {
 /** 表单里的一行：多一个只在前端用的行 id，删行时输入框不串位。 */
 export type ClaudeStackModelRow = ClaudeStackModel & { rowId: string };
 
+/** 未勾选 1M 时的默认自动压缩阈值。 */
+export const DEFAULT_AUTO_COMPACT_WINDOW = 170000;
+/** 勾选 1M 时的默认自动压缩阈值。 */
+export const DEFAULT_ONE_M_AUTO_COMPACT_WINDOW = 850000;
+
+/** 按 1M 状态取默认自动压缩阈值。 */
+export function defaultAutoCompactWindow(oneM: boolean): number {
+  return oneM ? DEFAULT_ONE_M_AUTO_COMPACT_WINDOW : DEFAULT_AUTO_COMPACT_WINDOW;
+}
+
+/**
+ * 切换 1M 勾选时自动压缩阈值怎么变：当前没填、或正是两档默认值之一时，换成目标档的默认值；
+ * 用户自己填的其他整数原样保留，不被覆盖。
+ */
+export function resolveAutoCompactWindowOnOneMToggle(
+  current: number | undefined,
+  nextOneM: boolean,
+): number | undefined {
+  if (
+    current === undefined ||
+    current === DEFAULT_AUTO_COMPACT_WINDOW ||
+    current === DEFAULT_ONE_M_AUTO_COMPACT_WINDOW
+  ) {
+    return defaultAutoCompactWindow(nextOneM);
+  }
+  return current;
+}
+
 let nextRowId = 0;
 
 export function createClaudeStackModelRow(
@@ -58,7 +86,10 @@ export function normalizeClaudeStackModels(
       if (!existing.displayName && displayName) {
         existing.displayName = displayName;
       }
-      if (existing.autoCompactWindow === undefined && autoCompactWindow !== undefined) {
+      if (
+        existing.autoCompactWindow === undefined &&
+        autoCompactWindow !== undefined
+      ) {
         existing.autoCompactWindow = autoCompactWindow;
       }
       continue;
@@ -230,7 +261,13 @@ export function ClaudeStackModelsField({
     );
     const additions = add
       .filter((id) => !configured.has(id))
-      .map((id) => createClaudeStackModelRow({ model: id }));
+      .map((id) =>
+        createClaudeStackModelRow({
+          model: id,
+          // 模型名自带 [1m] 标记的按 1M 档填默认阈值。
+          autoCompactWindow: defaultAutoCompactWindow(hasClaudeOneMMarker(id)),
+        }),
+      );
     onRowsChange([...kept, ...additions]);
   };
 
@@ -269,7 +306,12 @@ export function ClaudeStackModelsField({
               variant="outline"
               size="sm"
               onClick={() =>
-                onRowsChange([...rows, createClaudeStackModelRow()])
+                onRowsChange([
+                  ...rows,
+                  createClaudeStackModelRow({
+                    autoCompactWindow: defaultAutoCompactWindow(false),
+                  }),
+                ])
               }
               className="h-7 gap-1"
             >
@@ -358,7 +400,7 @@ export function ClaudeStackModelsField({
                 <Input
                   type="number"
                   min={1}
-                  step={1000}
+                  step={1}
                   value={row.autoCompactWindow ?? ""}
                   onChange={(event) => {
                     const raw = event.target.value.trim();
@@ -387,12 +429,17 @@ export function ClaudeStackModelsField({
                     checked={
                       row.oneM === true || hasClaudeOneMMarker(row.model)
                     }
-                    onCheckedChange={(checked) =>
+                    onCheckedChange={(checked) => {
+                      const nextOneM = checked === true;
                       updateRow(row.rowId, {
                         model: stripClaudeOneMMarker(row.model),
-                        oneM: checked === true,
-                      })
-                    }
+                        oneM: nextOneM,
+                        autoCompactWindow: resolveAutoCompactWindowOnOneMToggle(
+                          row.autoCompactWindow,
+                          nextOneM,
+                        ),
+                      });
+                    }}
                   />
                   {t("providerForm.modelOneMLabel", { defaultValue: "1M" })}
                 </label>

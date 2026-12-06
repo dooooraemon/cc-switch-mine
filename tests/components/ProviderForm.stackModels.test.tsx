@@ -1,4 +1,7 @@
 import { fireEvent, render, screen, waitFor } from "@testing-library/react";
+import userEvent from "@testing-library/user-event";
+import { act } from "react";
+import { EditorView } from "@codemirror/view";
 import { QueryClientProvider } from "@tanstack/react-query";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import {
@@ -195,9 +198,12 @@ describe("ProviderForm Stack layout (Claude Code)", () => {
     const { values, settings } = await save(onSubmit);
     expect(values.meta?.stackModels).toEqual([
       { model: "m-b", displayName: "B" },
-      { model: "m-c", oneM: true },
+      // 手动添加的新行默认带 170000；直接输入带 [1M] 的模型名不算切换 1M 勾选，阈值保留
+      { model: "m-c", oneM: true, autoCompactWindow: 170000 },
     ]);
-    expect(settings.env.ANTHROPIC_MODEL).toBe("m-a");
+    expect(settings.modelSettings["m-c[1m]"].autoCompactWindow).toBe(170000);
+    // 现有行为：动过列表后 ANTHROPIC_MODEL 跟着列表第一行（m-b）
+    expect(settings.env.ANTHROPIC_MODEL).toBe("m-b");
   });
 
   it("清空列表后保存为空列表，不再回落到模型映射", async () => {
@@ -396,5 +402,199 @@ describe("ProviderForm Stack layout (Codex)", () => {
     renderForm("codex", vi.fn(), { modeView: "stack" });
     expect(screen.getByText("模型列表")).toBeInTheDocument();
     expect(screen.queryByTestId("codex-config-editor")).toBeNull();
+  });
+});
+
+describe("ProviderForm Claude 卡片子代理配置", () => {
+  beforeEach(() => {
+    settingsState.enableStackMode = true;
+    Element.prototype.scrollIntoView = vi.fn();
+  });
+
+  it("打开的卡片回显已保存的 env 子代理配置", () => {
+    renderForm("claude", vi.fn(), {
+      meta: {
+        stackModels: [{ model: "m-b", displayName: "B" }],
+        claudeSubagentReasoningEffort: "low",
+      },
+    });
+
+    expect(screen.getByText("子代理配置")).toBeInTheDocument();
+    // 三个开关的初始状态：强制指定关、禁止 Fork 关
+    expect(
+      screen.getByRole("checkbox", { name: "强制指定子代理模型" }),
+    ).not.toBeChecked();
+    expect(
+      screen.getByRole("checkbox", { name: "禁止 Fork 子代理" }),
+    ).not.toBeChecked();
+  });
+
+  it("勾选强制指定与禁止 Fork 同步写入 env，取消勾选删除键", async () => {
+    const onSubmit = vi.fn();
+    renderForm("claude", onSubmit, {
+      meta: { stackModels: [{ model: "m-b", displayName: "B" }] },
+    });
+
+    fireEvent.click(
+      screen.getByRole("checkbox", { name: "强制指定子代理模型" }),
+    );
+    fireEvent.click(screen.getByRole("checkbox", { name: "禁止 Fork 子代理" }));
+
+    const { settings } = await save(onSubmit);
+    expect(settings.env.CLAUDE_CODE_SUBAGENT_MODEL_FORCE).toBe("1");
+    expect(settings.env.CLAUDE_CODE_FORK_SUBAGENT).toBe("0");
+    // 原有 env 原样保留
+    expect(settings.env.ANTHROPIC_MODEL).toBe("m-a");
+  });
+
+  it("简化面板不显示 JSON 编辑器，子代理配置区仍可用", () => {
+    renderForm("claude", vi.fn(), {
+      meta: { stackModels: [{ model: "m-b", displayName: "B" }] },
+    });
+
+    expect(screen.queryByTestId("settings-json-editor")).toBeNull();
+    expect(screen.getByText("子代理配置")).toBeInTheDocument();
+  });
+
+  it("选择子代理模型写入 CLAUDE_CODE_SUBAGENT_MODEL", async () => {
+    const user = userEvent.setup();
+    const onSubmit = vi.fn();
+    renderForm("claude", onSubmit, {
+      meta: { stackModels: [{ model: "m-b", displayName: "B" }] },
+    });
+
+    await user.click(screen.getByRole("combobox", { name: "子代理模型" }));
+    await user.click(await screen.findByRole("option", { name: "B" }));
+
+    const { settings } = await save(onSubmit);
+    expect(settings.env.CLAUDE_CODE_SUBAGENT_MODEL).toBe("m-b");
+  });
+
+  it("选择子代理思考强度提交到 meta.claudeSubagentReasoningEffort", async () => {
+    const user = userEvent.setup();
+    const onSubmit = vi.fn();
+    renderForm("claude", onSubmit, {
+      meta: { stackModels: [{ model: "m-b", displayName: "B" }] },
+    });
+
+    await user.click(screen.getByRole("combobox", { name: "子代理思考强度" }));
+    await user.click(await screen.findByRole("option", { name: "low" }));
+
+    const { values } = await save(onSubmit);
+    expect(values.meta?.claudeSubagentReasoningEffort).toBe("low");
+  });
+
+  it("跟随默认时提交的 meta 不带思考强度", async () => {
+    const onSubmit = vi.fn();
+    renderForm("claude", onSubmit, {
+      meta: { stackModels: [{ model: "m-b", displayName: "B" }] },
+    });
+
+    const { values } = await save(onSubmit);
+    expect(values.meta?.claudeSubagentReasoningEffort).toBeUndefined();
+  });
+});
+
+describe("ProviderForm Claude 卡片子代理配置（完整表单）", () => {
+  beforeEach(() => {
+    settingsState.enableStackMode = false;
+  });
+
+  it("打开的卡片回显 JSON 里已保存的三个 env 字段", () => {
+    const settingsConfig = {
+      env: {
+        ...CLAUDE_ENV,
+        CLAUDE_CODE_SUBAGENT_MODEL: "m-s",
+        CLAUDE_CODE_SUBAGENT_MODEL_FORCE: "1",
+        CLAUDE_CODE_FORK_SUBAGENT: "0",
+      },
+    };
+    render(
+      <QueryClientProvider client={createTestQueryClient()}>
+        <ProviderForm
+          appId="claude"
+          providerId="relay"
+          submitLabel="save-provider"
+          onSubmit={vi.fn()}
+          onCancel={vi.fn()}
+          modeView="direct"
+          initialData={{
+            name: "Relay",
+            category: "third_party",
+            settingsConfig,
+          }}
+        />
+      </QueryClientProvider>,
+    );
+
+    // 高级区默认已因已有模型/思考强度展开；收起时再展开
+    const toggle = screen.getByRole("button", {
+      name: "providerForm.advancedOptionsToggle",
+    });
+    if (toggle.getAttribute("aria-expanded") === "false") {
+      fireEvent.click(toggle);
+    }
+    expect(screen.getByText("子代理配置")).toBeInTheDocument();
+    expect(
+      screen.getByRole("checkbox", { name: "强制指定子代理模型" }),
+    ).toBeChecked();
+    expect(
+      screen.getByRole("checkbox", { name: "禁止 Fork 子代理" }),
+    ).toBeChecked();
+  });
+
+  it("在 JSON 编辑器里改写 env 时上方子代理开关随之同步", () => {
+    const onSubmit = vi.fn();
+    render(
+      <QueryClientProvider client={createTestQueryClient()}>
+        <ProviderForm
+          appId="claude"
+          providerId="relay"
+          submitLabel="save-provider"
+          onSubmit={onSubmit}
+          onCancel={vi.fn()}
+          modeView="direct"
+          initialData={{
+            name: "Relay",
+            category: "third_party",
+            settingsConfig: { env: CLAUDE_ENV },
+          }}
+        />
+      </QueryClientProvider>,
+    );
+
+    // 高级区可能已经因默认值展开；不一致时再点一次
+    const toggle = screen.getByRole("button", {
+      name: "providerForm.advancedOptionsToggle",
+    });
+    if (toggle.getAttribute("aria-expanded") === "false") {
+      fireEvent.click(toggle);
+    }
+    const content = document.querySelector(".cm-content") as HTMLElement;
+    const view = EditorView.findFromDOM(content);
+    expect(view).toBeDefined();
+    act(() => {
+      view?.dispatch({
+        changes: {
+          from: 0,
+          to: view.state.doc.length,
+          insert: JSON.stringify({
+            env: {
+              ...CLAUDE_ENV,
+              CLAUDE_CODE_SUBAGENT_MODEL_FORCE: "1",
+            },
+          }),
+        },
+      });
+    });
+
+    expect(
+      screen.getByRole("checkbox", { name: "强制指定子代理模型" }),
+    ).toBeChecked();
+  });
+
+  it("官方卡不显示子代理配置区", () => {
+    renderForm("claude", vi.fn(), { category: "official" });
+    expect(screen.queryByText("子代理配置")).toBeNull();
   });
 });

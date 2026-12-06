@@ -13,7 +13,7 @@ use sha2::{Digest, Sha256};
 use std::cmp::Ordering as CmpOrdering;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Mutex;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 use tauri::{AppHandle, Emitter};
 
 /// 本项目 GitHub Releases（唯一更新源）。
@@ -26,6 +26,12 @@ const LATEST_RELEASE_API_URL: &str =
 /// 待安装的版本变了就发给前端：载荷是 `Option<ReadyUpdate>`，`null` 表示缓存作废了
 /// （版本被撤回），提示要收起。
 pub const UPDATE_READY_EVENT: &str = "app-update-ready";
+
+/// 手动安装或后台自动下载更新包时推送的进度事件。
+pub const UPDATE_DOWNLOAD_PROGRESS_EVENT: &str = "update-download-progress";
+
+/// 下载进度事件的最小推送间隔；首包与到达 100% 的末包不受限制。
+const PROGRESS_EMIT_INTERVAL: Duration = Duration::from_millis(100);
 
 /// 启动后第一次检查的延迟：避开启动时的接管、导入等重活。
 const FIRST_CHECK_DELAY: Duration = Duration::from_secs(60);
@@ -64,6 +70,15 @@ static INSTALLING: AtomicBool = AtomicBool::new(false);
 pub struct ReadyUpdate {
     pub version: String,
     pub notes: Option<String>,
+}
+
+/// 更新包下载进度（`downloaded` / `total` 单位为字节）。
+#[derive(Debug, Clone, Serialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct UpdateDownloadProgress {
+    pub version: String,
+    pub downloaded: u64,
+    pub total: Option<u64>,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -174,6 +189,62 @@ pub fn discard_pending(app: &AppHandle) {
         log::info!("已下载的应用更新不再可用，已丢弃");
         let _ = app.emit(UPDATE_READY_EVENT, None::<ReadyUpdate>);
         crate::tray::refresh_tray_menu(app);
+    }
+}
+
+/// 生成下载进度回调：约每 100ms 最多推送一次，避免大文件高频 chunk 刷屏 IPC；
+/// 首包与到达总大小（100%）时立即推送，保证进度条起得来、最终能走到 100%。
+pub fn emit_download_progress_callback(
+    app: AppHandle,
+    version: String,
+) -> impl FnMut(u64, Option<u64>) {
+    let mut state = ProgressEmitter::new(version, move |progress| {
+        // 窗口关闭 / 应用退出时事件发不出去，忽略即可，不影响下载本身。
+        let _ = app.emit(UPDATE_DOWNLOAD_PROGRESS_EVENT, progress);
+    });
+    move |downloaded, total| state.on_progress(downloaded, total)
+}
+
+/// 进度回调的节流状态（与具体事件发送解耦，便于单元测试）。
+struct ProgressEmitter<F: FnMut(UpdateDownloadProgress)> {
+    version: String,
+    emit: F,
+    last_emit_at: Option<Instant>,
+    last_downloaded: u64,
+}
+
+impl<F: FnMut(UpdateDownloadProgress)> ProgressEmitter<F> {
+    fn new(version: String, emit: F) -> Self {
+        Self {
+            version,
+            emit,
+            last_emit_at: None,
+            last_downloaded: 0,
+        }
+    }
+
+    fn on_progress(&mut self, downloaded: u64, total: Option<u64>) {
+        // 同一次下载里进度只会前进；收到乱序/回退的值直接忽略。
+        if downloaded < self.last_downloaded {
+            return;
+        }
+        self.last_downloaded = downloaded;
+
+        let first = self.last_emit_at.is_none();
+        let finished = total.is_some_and(|total| total > 0 && downloaded >= total);
+        let due = self
+            .last_emit_at
+            .is_some_and(|at| at.elapsed() >= PROGRESS_EMIT_INTERVAL);
+        if !first && !finished && !due {
+            return;
+        }
+
+        self.last_emit_at = Some(Instant::now());
+        (self.emit)(UpdateDownloadProgress {
+            version: self.version.clone(),
+            downloaded,
+            total,
+        });
     }
 }
 
@@ -607,7 +678,9 @@ pub async fn download_latest(app: &AppHandle) -> Result<Option<ReadyUpdate>, Str
     }
 
     log::info!("后台下载应用更新: {}", info.available_version);
-    let bytes = download_release_bytes(&info, |_, _| {}).await?;
+    let progress_version = info.available_version.clone();
+    let progress = emit_download_progress_callback(app.clone(), progress_version);
+    let bytes = download_release_bytes(&info, progress).await?;
     log::info!(
         "应用更新已下载，等待用户确认安装: {}",
         info.available_version
@@ -720,6 +793,61 @@ mod tests {
             Some("0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef")
         );
         assert!(parse_sha256_for_asset(content, "missing.msi").is_none());
+    }
+
+    #[test]
+    fn download_progress_callback_emits_first_throttles_middle_and_always_finishes() {
+        let emitted = std::rc::Rc::new(std::cell::RefCell::new(Vec::new()));
+        let sink = emitted.clone();
+        let mut callback = ProgressEmitter::new("4.0.54".to_string(), move |progress| {
+            sink.borrow_mut().push(progress);
+        });
+
+        // 首包立即推送（即使与下一包间隔不到 100ms）
+        callback.on_progress(1024, Some(4096));
+        assert_eq!(emitted.borrow().len(), 1);
+        assert_eq!(
+            emitted.borrow()[0],
+            UpdateDownloadProgress {
+                version: "4.0.54".to_string(),
+                downloaded: 1024,
+                total: Some(4096),
+            }
+        );
+
+        // 首包之后的中间包：不到 100ms 节流，不推送
+        callback.on_progress(2048, Some(4096));
+        callback.on_progress(3072, Some(4096));
+        assert_eq!(emitted.borrow().len(), 1);
+
+        // 到达总大小（100%）时必须立即推送，不能被节流吞掉
+        callback.on_progress(4096, Some(4096));
+        assert_eq!(emitted.borrow().len(), 2);
+        assert_eq!(emitted.borrow()[1].downloaded, 4096);
+        assert_eq!(emitted.borrow()[1].total, Some(4096));
+    }
+
+    #[test]
+    fn download_progress_callback_emits_periodically_when_not_final() {
+        let emitted = std::rc::Rc::new(std::cell::RefCell::new(Vec::new()));
+        let sink = emitted.clone();
+        let mut callback = ProgressEmitter::new("4.0.54".to_string(), move |progress| {
+            sink.borrow_mut().push(progress);
+        });
+
+        callback.on_progress(1024, Some(8192));
+        assert_eq!(emitted.borrow().len(), 1);
+        std::thread::sleep(PROGRESS_EMIT_INTERVAL + Duration::from_millis(20));
+        callback.on_progress(2048, Some(8192));
+        assert_eq!(emitted.borrow().len(), 2);
+
+        // total 为空时（上游无 Content-Length）也能按节流周期上报已下载大小
+        callback.on_progress(4096, None);
+        assert_eq!(emitted.borrow().len(), 2);
+        std::thread::sleep(PROGRESS_EMIT_INTERVAL + Duration::from_millis(20));
+        callback.on_progress(8192, None);
+        assert_eq!(emitted.borrow().len(), 3);
+        assert_eq!(emitted.borrow()[2].total, None);
     }
 
     #[tokio::test]

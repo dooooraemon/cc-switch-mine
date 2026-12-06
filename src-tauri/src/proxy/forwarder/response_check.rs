@@ -600,9 +600,17 @@ struct OptionalParamErrorFields<'a> {
     message: Option<std::borrow::Cow<'a, str>>,
 }
 
-/// Returns `"temperature"` or `"top_p"` when a structured 400/422 error explicitly
-/// rejects the parameter itself (never value errors like `unsupported_value`).
-pub(super) fn rejected_optional_sampling_param(
+/// Returns the request field a structured 400/422 error explicitly rejects
+/// (never value errors like `unsupported_value`) and that the caller may safely
+/// drop and retry once without.
+///
+/// Besides optional sampling fields, `max_tool_calls` is included: the
+/// Claude→Responses bridge derives it from Anthropic's `web_search.max_uses`
+/// (which Claude Code always sends, default 8), but some Responses gateways do
+/// not implement the aggregate built-in-tool cap and reject the whole request.
+/// The only effect of the field is a cap on hosted search calls, so dropping it
+/// trades that cap for the request succeeding at all.
+pub(super) fn rejected_optional_request_field(
     status: u16,
     body: Option<&str>,
 ) -> Option<&'static str> {
@@ -614,12 +622,27 @@ pub(super) fn rejected_optional_sampling_param(
     let error = serde_json::from_str::<OptionalParamErrorEnvelope<'_>>(body)
         .ok()?
         .error?;
-    let param = match error.param.as_deref()? {
-        "temperature" => "temperature",
-        "top_p" => "top_p",
+    // Gateways are inconsistent: OpenAI-style upstreams put the field in
+    // `error.param`, while some relays (e.g. ccfarm) only spell it out in the
+    // message ("Unsupported parameter: max_tool_calls"). Accept both, but only
+    // for the allowlisted fields below so a stray word never removes a field.
+    let param = match error.param.as_deref() {
+        Some("temperature") => "temperature",
+        Some("top_p") => "top_p",
+        Some("max_tool_calls") => "max_tool_calls",
+        None => parameter_named_in_message(error.message.as_deref())?,
         _ => return None,
     };
     is_unsupported_parameter_error(&error).then_some(param)
+}
+
+/// The allowlisted request field whose name appears in an error message, for
+/// upstreams that omit `error.param`.
+fn parameter_named_in_message(message: Option<&str>) -> Option<&'static str> {
+    let message = message?.to_ascii_lowercase();
+    ["temperature", "top_p", "max_tool_calls"]
+        .into_iter()
+        .find(|name| message.contains(name))
 }
 
 fn is_unsupported_parameter_error(error: &OptionalParamErrorFields<'_>) -> bool {

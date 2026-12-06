@@ -14,8 +14,33 @@ const mocks = vi.hoisted(() => ({
   downloadAppUpdate: vi.fn(),
 }));
 
+const eventMocks = vi.hoisted(() => {
+  const handlers = new Map<
+    string,
+    Set<(event: { payload: unknown }) => void>
+  >();
+  return {
+    handlers,
+    listen: vi.fn(
+      async (name: string, handler: (event: { payload: unknown }) => void) => {
+        let set = handlers.get(name);
+        if (!set) {
+          set = new Set();
+          handlers.set(name, set);
+        }
+        set.add(handler);
+        return () => set.delete(handler);
+      },
+    ),
+    emit: (name: string, payload: unknown) => {
+      handlers.get(name)?.forEach((handler) => handler({ payload }));
+    },
+    clear: () => handlers.clear(),
+  };
+});
+
 vi.mock("@tauri-apps/api/event", () => ({
-  listen: vi.fn(async () => () => {}),
+  listen: eventMocks.listen,
 }));
 
 vi.mock("@/lib/api/settings", () => ({
@@ -53,6 +78,7 @@ describe("UpdateProvider auto update", () => {
     mocks.checkForUpdate.mockReset();
     mocks.downloadAppUpdate.mockReset();
     mocks.downloadAppUpdate.mockResolvedValue(null);
+    eventMocks.clear();
   });
 
   afterEach(() => {
@@ -140,5 +166,78 @@ describe("UpdateProvider auto update", () => {
       });
     }
     expect(mocks.checkForUpdate.mock.calls.length).toBe(callsAfterFirstRecheck);
+  });
+
+  it("tracks download progress and clears it when the update is ready", async () => {
+    render(
+      <UpdateProvider>
+        <Probe />
+      </UpdateProvider>,
+    );
+    await waitFor(() => expect(eventMocks.listen).toHaveBeenCalled());
+
+    act(() => {
+      eventMocks.emit("update-download-progress", {
+        version: "4.1.0",
+        downloaded: 2048,
+        total: 4096,
+      });
+    });
+    expect(ctx.downloadProgress).toEqual({
+      version: "4.1.0",
+      downloaded: 2048,
+      total: 4096,
+    });
+    expect(ctx.autoUpdateDownloading).toBe(false);
+
+    // 后台下载状态刷新为 downloading 时，进度仍保留
+    mocks.status.downloading = true;
+    await act(async () => {
+      await ctx.refreshAutoUpdate();
+    });
+    expect(ctx.autoUpdateDownloading).toBe(true);
+    expect(ctx.downloadProgress?.downloaded).toBe(2048);
+
+    // 后台下好（app-update-ready）：进度收起且有更新可装
+    act(() => {
+      eventMocks.emit("app-update-ready", { version: "4.1.0" });
+    });
+    expect(ctx.downloadProgress).toBeNull();
+    expect(ctx.readyUpdate?.version).toBe("4.1.0");
+    expect(ctx.autoUpdateDownloading).toBe(false);
+  });
+
+  it("clears download progress when an auto download ends or fails", async () => {
+    mocks.status.enabled = true;
+    // 后台开始下载时后端状态为 downloading
+    mocks.status.downloading = true;
+    render(
+      <UpdateProvider>
+        <Probe />
+      </UpdateProvider>,
+    );
+    await waitFor(() => expect(ctx.autoUpdateDownloading).toBe(true));
+
+    act(() => {
+      eventMocks.emit("update-download-progress", {
+        version: "4.1.0",
+        downloaded: 1024,
+        total: null,
+      });
+    });
+    expect(ctx.downloadProgress).toEqual({
+      version: "4.1.0",
+      downloaded: 1024,
+      total: null,
+    });
+
+    // 下载失败（后端调用返回错误、状态回到未下载）：手动 startAutoDownload 的 finally 清空进度
+    mocks.status.downloading = false;
+    mocks.downloadAppUpdate.mockRejectedValueOnce(new Error("network"));
+    await act(async () => {
+      await ctx.startAutoDownload();
+    });
+    expect(ctx.downloadProgress).toBeNull();
+    expect(ctx.autoUpdateDownloading).toBe(false);
   });
 });

@@ -544,6 +544,9 @@ function ProviderFormFull({
       ),
     );
     setClaudeStackRows(initialClaudeStackRows(initialData?.meta?.stackModels));
+    setClaudeCardSubagentReasoningEffort(
+      initialData?.meta?.claudeSubagentReasoningEffort ?? "",
+    );
   }, [appId, initialData, supportsFullUrl]);
 
   const defaultValues: ProviderFormData = useMemo(
@@ -818,6 +821,88 @@ function ProviderFormFull({
     );
   }, [claudeSettingsConfig]);
   const shownClaudeStackRows = claudeStackRows ?? mappedClaudeStackRows;
+  // 卡片子代理配置：从底部 JSON 实时派生三个 env 字段（用户在 JSON 里直接改也会同步到上方控件）。
+  const claudeCardSubagentEnv = useMemo(() => {
+    let parsed: Record<string, unknown> | undefined;
+    try {
+      parsed = asRecord(JSON.parse(claudeSettingsConfig || "{}"));
+    } catch {
+      parsed = undefined;
+    }
+    const env = asRecord(parsed?.env);
+    const subagentModel =
+      typeof env.CLAUDE_CODE_SUBAGENT_MODEL === "string"
+        ? env.CLAUDE_CODE_SUBAGENT_MODEL.trim()
+        : "";
+    return {
+      subagentModel,
+      force:
+        env.CLAUDE_CODE_SUBAGENT_MODEL_FORCE === "1" ||
+        env.CLAUDE_CODE_SUBAGENT_MODEL_FORCE === 1,
+      disableFork:
+        env.CLAUDE_CODE_FORK_SUBAGENT === "0" ||
+        env.CLAUDE_CODE_FORK_SUBAGENT === 0,
+    };
+  }, [claudeSettingsConfig]);
+
+  // 回写卡片 env：value 为 undefined 时删除该键，空对象时删掉整个 env。
+  const writeClaudeCardSubagentEnv = useCallback(
+    (key: string, value: string | undefined) => {
+      try {
+        const raw = form.getValues("settingsConfig");
+        const config = asRecord(JSON.parse(raw || "{}"));
+        const env = asRecord(config.env);
+        if (value === undefined) {
+          delete env[key];
+        } else {
+          env[key] = value;
+        }
+        if (Object.keys(env).length > 0) {
+          config.env = env;
+        } else {
+          delete config.env;
+        }
+        form.setValue("settingsConfig", JSON.stringify(config, null, 2), {
+          shouldDirty: true,
+        });
+      } catch {
+        // 半截非法 JSON 时不动配置，等用户把 JSON 修好。
+      }
+    },
+    [form],
+  );
+
+  const handleCardSubagentModelChange = useCallback(
+    (value: string) =>
+      writeClaudeCardSubagentEnv(
+        "CLAUDE_CODE_SUBAGENT_MODEL",
+        value || undefined,
+      ),
+    [writeClaudeCardSubagentEnv],
+  );
+  const handleCardSubagentModelForceChange = useCallback(
+    (checked: boolean) =>
+      writeClaudeCardSubagentEnv(
+        "CLAUDE_CODE_SUBAGENT_MODEL_FORCE",
+        checked ? "1" : undefined,
+      ),
+    [writeClaudeCardSubagentEnv],
+  );
+  const handleCardSubagentDisableForkChange = useCallback(
+    (checked: boolean) =>
+      writeClaudeCardSubagentEnv(
+        "CLAUDE_CODE_FORK_SUBAGENT",
+        checked ? "0" : undefined,
+      ),
+    [writeClaudeCardSubagentEnv],
+  );
+  // 子代理思考强度存在 meta 里（只影响本地代理改写），选「跟随默认」时清空。
+  const [
+    claudeCardSubagentReasoningEffort,
+    setClaudeCardSubagentReasoningEffort,
+  ] = useState<string>(
+    () => initialData?.meta?.claudeSubagentReasoningEffort ?? "",
+  );
   // 列表变更时同步更新卡片 JSON：modelPicker、modelSettings.<id>.autoCompactWindow 与 env.ANTHROPIC_MODEL。
   const handleClaudeStackRowsChange = (rows: ClaudeStackModelRow[]) => {
     setClaudeStackRows(rows);
@@ -1832,6 +1917,13 @@ function ProviderFormFull({
         localIsFullUrl
           ? true
           : undefined,
+      // 卡片子代理思考强度：仅非官方卡保存，跟随默认时不写。
+      claudeSubagentReasoningEffort:
+        appId === "claude" &&
+        category !== "official" &&
+        claudeCardSubagentReasoningEffort
+          ? claudeCardSubagentReasoningEffort
+          : undefined,
       stackModels,
     };
 
@@ -2161,6 +2253,30 @@ function ProviderFormFull({
               directModeFormatNotice={directModeFormatNotice}
               stackModelRows={shownClaudeStackRows}
               onStackModelRowsChange={handleClaudeStackRowsChange}
+              cardSubagentModel={claudeCardSubagentEnv.subagentModel}
+              onCardSubagentModelChange={
+                category !== "official"
+                  ? handleCardSubagentModelChange
+                  : undefined
+              }
+              cardSubagentModelForce={claudeCardSubagentEnv.force}
+              onCardSubagentModelForceChange={
+                category !== "official"
+                  ? handleCardSubagentModelForceChange
+                  : undefined
+              }
+              cardSubagentDisableFork={claudeCardSubagentEnv.disableFork}
+              onCardSubagentDisableForkChange={
+                category !== "official"
+                  ? handleCardSubagentDisableForkChange
+                  : undefined
+              }
+              cardSubagentReasoningEffort={claudeCardSubagentReasoningEffort}
+              onCardSubagentReasoningEffortChange={
+                category !== "official"
+                  ? setClaudeCardSubagentReasoningEffort
+                  : undefined
+              }
             />
           )}
 

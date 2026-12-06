@@ -245,6 +245,9 @@ export interface ProviderMeta {
   githubAccountId?: string;
   // Stack 模式下这家 Claude Code 供应商发布的模型；没有时按模型映射发布，空列表什么都不发布
   stackModels?: ClaudeStackModel[];
+  // 路由模式下这张卡片的子代理请求思考强度（`off` / `low` / `medium` / `high` / `xhigh` /
+  // `max`）；只在本地代理改写子代理请求时生效，不设 = 跟随默认。
+  claudeSubagentReasoningEffort?: string;
 }
 
 // Stack 模式下 Claude Code 供应商发布的一个模型
@@ -421,6 +424,9 @@ export interface Settings {
   claudeStackSubagentModel?: string;
   claudeStackSubagentModelForce?: boolean;
   claudeStackDisableForkSubagent?: boolean;
+  // Claude 聚合：子代理请求的思考强度（`off` / `low` / `medium` / `high` / `xhigh` / `max`），
+  // 只在本地代理改写子代理请求时生效；不设 = 跟随默认。
+  claudeStackSubagentReasoningEffort?: string;
   // User has confirmed the failover toggle first-run notice
   failoverConfirmed?: boolean;
   // User has confirmed the first-run welcome notice

@@ -17,10 +17,7 @@ import {
   SelectTrigger,
   SelectValue,
 } from "@/components/ui/select";
-import {
-  ChevronDown,
-  ChevronRight,
-} from "lucide-react";
+import { ChevronDown, ChevronRight } from "lucide-react";
 import EndpointSpeedTest from "./EndpointSpeedTest";
 import {
   ApiKeySection,
@@ -36,9 +33,7 @@ import {
   copilotGetModelsForAccount,
 } from "@/lib/api/copilot";
 import type { CopilotModel } from "@/lib/api/copilot";
-import {
-  copilotFetchedModels as buildCopilotFetchedModels,
-} from "@/lib/copilot-model-options";
+import { copilotFetchedModels as buildCopilotFetchedModels } from "@/lib/copilot-model-options";
 import {
   fetchCodexOauthModels,
   claudeModelFetchApiFormat,
@@ -52,6 +47,7 @@ import {
   ClaudeStackModelsField,
   type ClaudeStackModelRow,
 } from "./ClaudeStackModelsField";
+import { ClaudeCardSubagentFields } from "./ClaudeCardSubagentFields";
 import { LocalProxyRequestOverridesField } from "./LocalProxyRequestOverridesField";
 import { BillingMultiplierField } from "./BillingMultiplierField";
 import {
@@ -175,6 +171,20 @@ interface ClaudeFormFieldsProps {
   /** Stack 布局的模型列表（第一行是这家的默认模型）。 */
   stackModelRows?: ClaudeStackModelRow[];
   onStackModelRowsChange?: (rows: ClaudeStackModelRow[]) => void;
+
+  // 卡片子代理配置区（模型列表下方，classic / stack 共用；官方卡不显示）
+  /** `env.CLAUDE_CODE_SUBAGENT_MODEL`，空串 = 跟随主模型。 */
+  cardSubagentModel?: string;
+  onCardSubagentModelChange?: (value: string) => void;
+  /** `env.CLAUDE_CODE_SUBAGENT_MODEL_FORCE === "1"`。 */
+  cardSubagentModelForce?: boolean;
+  onCardSubagentModelForceChange?: (checked: boolean) => void;
+  /** `env.CLAUDE_CODE_FORK_SUBAGENT === "0"`。 */
+  cardSubagentDisableFork?: boolean;
+  onCardSubagentDisableForkChange?: (checked: boolean) => void;
+  /** `meta.claudeSubagentReasoningEffort`，空串 = 跟随默认。 */
+  cardSubagentReasoningEffort?: string;
+  onCardSubagentReasoningEffortChange?: (value: string) => void;
 }
 
 /** 清空列表的 state 更新：已经是空的就原样返回，React 不会因此重渲染 */
@@ -245,6 +255,14 @@ export function ClaudeFormFields({
   directModeFormatNotice,
   stackModelRows = [],
   onStackModelRowsChange,
+  cardSubagentModel = "",
+  onCardSubagentModelChange,
+  cardSubagentModelForce = false,
+  onCardSubagentModelForceChange,
+  cardSubagentDisableFork = false,
+  onCardSubagentDisableForkChange,
+  cardSubagentReasoningEffort = "",
+  onCardSubagentReasoningEffortChange,
 }: ClaudeFormFieldsProps) {
   const { t } = useTranslation();
   const hasRequestOverrides = Boolean(
@@ -778,6 +796,28 @@ export function ClaudeFormFields({
     </>
   );
 
+  // 卡片子代理配置区：classic / stack 共用，仅非官方卡显示；模型选项取当前模型列表。
+  const showCardSubagent = !!onCardSubagentModelChange;
+  const cardSubagentSection = showCardSubagent && (
+    <ClaudeCardSubagentFields
+      rows={stackModelRows}
+      subagentModel={cardSubagentModel}
+      onSubagentModelChange={(value) => onCardSubagentModelChange?.(value)}
+      forceSubagentModel={cardSubagentModelForce}
+      onForceSubagentModelChange={(checked) =>
+        onCardSubagentModelForceChange?.(checked)
+      }
+      disableForkSubagent={cardSubagentDisableFork}
+      onDisableForkSubagentChange={(checked) =>
+        onCardSubagentDisableForkChange?.(checked)
+      }
+      reasoningEffort={cardSubagentReasoningEffort}
+      onReasoningEffortChange={(value) =>
+        onCardSubagentReasoningEffortChange?.(value)
+      }
+    />
+  );
+
   if (variant === "stack") {
     // 批量勾选模型用当前预设对应的那份上游列表。
     const stackFetchedModels: FetchedModel[] = isCopilotPreset
@@ -813,6 +853,8 @@ export function ClaudeFormFields({
             baseUrl={baseUrl}
           />
         )}
+
+        {cardSubagentSection}
 
         {/* 高级区只有 UA 和请求覆盖；Copilot 的转发会跳过这两项，整块不显示 */}
         {!isCopilotPreset && (
@@ -910,6 +952,9 @@ export function ClaudeFormFields({
                 />
               </div>
             )}
+
+            {/* 卡片子代理配置区（与 stack 布局共用的同一片段） */}
+            {cardSubagentSection}
 
             {/* Copilot 的请求由转发层按 Copilot 客户端的样子发，UA 和请求覆盖都会被跳过 */}
             {!isCopilotPreset && (

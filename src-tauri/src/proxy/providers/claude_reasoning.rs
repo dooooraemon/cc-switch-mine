@@ -206,6 +206,75 @@ pub(crate) fn apply(result: &mut Value, api_format: &str, plan: EffortPlan) {
     }
 }
 
+/// 子代理思考强度的合法取值：`off`（关闭思考）与 Anthropic 的思考档位。
+const SUBAGENT_EFFORTS: [&str; 6] = ["off", "low", "medium", "high", "xhigh", "max"];
+
+/// 校验并规范化子代理思考强度：空串、大小写不一致或不认识的值都按没设处理。
+pub(crate) fn normalize_subagent_effort(raw: Option<&str>) -> Option<&'static str> {
+    let raw = raw?.trim().to_ascii_lowercase();
+    SUBAGENT_EFFORTS.into_iter().find(|effort| *effort == raw)
+}
+
+/// 按配置改写子代理请求的思考参数（`body` 是模型映射后的 Anthropic 请求体）。
+///
+/// - `off`：写 `thinking.type = "disabled"`，并删掉 `output_config.effort`
+///   （Anthropic 原生上游不允许 `thinking: disabled` 与 `effort` 同时出现）；
+/// - 其余档位：思考关着（缺省或 `disabled`）时先打开成 `adaptive`，再写
+///   `output_config.effort`，`output_config` 的其他字段保持不变。
+///
+/// 返回是否真的改动了请求体。
+pub(crate) fn apply_subagent_effort_override(body: &mut Value, effort: &str) -> bool {
+    let Some(effort) = normalize_subagent_effort(Some(effort)) else {
+        return false;
+    };
+    let Some(obj) = body.as_object_mut() else {
+        return false;
+    };
+
+    let mut changed = false;
+    if effort == "off" {
+        if obj.get("thinking") != Some(&json!({ "type": "disabled" })) {
+            obj.insert("thinking".to_string(), json!({ "type": "disabled" }));
+            changed = true;
+        }
+        let empty = match obj.get_mut("output_config").and_then(Value::as_object_mut) {
+            Some(output_config) => {
+                changed |= output_config.remove("effort").is_some();
+                output_config.is_empty()
+            }
+            None => false,
+        };
+        if empty {
+            obj.remove("output_config");
+        }
+        return changed;
+    }
+
+    let thinking_off = matches!(
+        obj.get("thinking")
+            .and_then(|thinking| thinking.get("type"))
+            .and_then(Value::as_str),
+        None | Some("disabled")
+    );
+    if thinking_off {
+        obj.insert("thinking".to_string(), json!({ "type": "adaptive" }));
+        changed = true;
+    }
+    let output_config = obj
+        .entry("output_config".to_string())
+        .or_insert_with(|| json!({}));
+    if !output_config.is_object() {
+        *output_config = json!({});
+    }
+    if let Some(output_config) = output_config.as_object_mut() {
+        if output_config.get("effort") != Some(&json!(effort)) {
+            output_config.insert("effort".to_string(), json!(effort));
+            changed = true;
+        }
+    }
+    changed
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -538,5 +607,82 @@ mod tests {
         let mut untouched = json!({ "reasoning_effort": "xhigh" });
         apply(&mut untouched, "openai_chat", EffortPlan::Unchanged);
         assert_eq!(untouched["reasoning_effort"], "xhigh");
+    }
+
+    #[test]
+    fn normalize_subagent_effort_accepts_known_levels_only() {
+        for effort in ["off", "low", "medium", "high", "xhigh", "max"] {
+            assert_eq!(normalize_subagent_effort(Some(effort)), Some(effort));
+        }
+        assert_eq!(normalize_subagent_effort(Some(" HIGH ")), Some("high"));
+        for unknown in ["", "none", "turbo", "disabled"] {
+            assert_eq!(normalize_subagent_effort(Some(unknown)), None, "{unknown}");
+        }
+        assert_eq!(normalize_subagent_effort(None), None);
+    }
+
+    #[test]
+    fn subagent_override_off_disables_thinking_and_drops_effort() {
+        let mut body = json!({
+            "model": "m",
+            "thinking": { "type": "adaptive" },
+            "output_config": { "effort": "high", "other": 1 }
+        });
+        assert!(apply_subagent_effort_override(&mut body, "off"));
+        assert_eq!(body["thinking"], json!({ "type": "disabled" }));
+        assert_eq!(body["output_config"], json!({ "other": 1 }));
+
+        // output_config 只剩 effort：整个键一起删掉。
+        let mut only_effort = json!({
+            "thinking": { "type": "enabled", "budget_tokens": 4096 },
+            "output_config": { "effort": "max" }
+        });
+        assert!(apply_subagent_effort_override(&mut only_effort, "off"));
+        assert_eq!(only_effort["thinking"], json!({ "type": "disabled" }));
+        assert!(only_effort.get("output_config").is_none());
+
+        // 已经是关闭状态：不重复改动。
+        let mut already = json!({ "thinking": { "type": "disabled" } });
+        assert!(!apply_subagent_effort_override(&mut already, "off"));
+    }
+
+    #[test]
+    fn subagent_override_level_opens_thinking_and_keeps_other_output_fields() {
+        let mut off = json!({
+            "model": "m",
+            "thinking": { "type": "disabled" },
+            "output_config": { "other": true }
+        });
+        assert!(apply_subagent_effort_override(&mut off, "low"));
+        assert_eq!(off["thinking"], json!({ "type": "adaptive" }));
+        assert_eq!(
+            off["output_config"],
+            json!({ "other": true, "effort": "low" })
+        );
+
+        // thinking 缺省同样打开；已开启的思考不重写。
+        let mut missing = json!({ "model": "m" });
+        assert!(apply_subagent_effort_override(&mut missing, "max"));
+        assert_eq!(missing["thinking"], json!({ "type": "adaptive" }));
+        assert_eq!(missing["output_config"], json!({ "effort": "max" }));
+
+        let mut adaptive = json!({
+            "thinking": { "type": "adaptive", "display": "summarized" },
+            "output_config": { "effort": "high" }
+        });
+        assert!(apply_subagent_effort_override(&mut adaptive, "xhigh"));
+        assert_eq!(
+            adaptive["thinking"],
+            json!({ "type": "adaptive", "display": "summarized" })
+        );
+        assert_eq!(adaptive["output_config"], json!({ "effort": "xhigh" }));
+
+        // 不认识的值不动请求体。
+        let mut untouched = json!({
+            "thinking": { "type": "adaptive" },
+            "output_config": { "effort": "high" }
+        });
+        assert!(!apply_subagent_effort_override(&mut untouched, "turbo"));
+        assert_eq!(untouched["output_config"], json!({ "effort": "high" }));
     }
 }

@@ -556,6 +556,13 @@ pub struct ProviderMeta {
         skip_serializing_if = "Option::is_none"
     )]
     pub claude_reasoning_effort: Option<String>,
+    /// 路由模式下这张 Claude 卡片的子代理请求思考强度（`off` / `low` / `medium` / `high` /
+    /// `xhigh` / `max`）。由本地代理在识别到子代理请求时改写思考参数；缺省跟随请求本身。
+    #[serde(
+        rename = "claudeSubagentReasoningEffort",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub claude_subagent_reasoning_effort: Option<String>,
     /// Codex → Anthropic path: whether to emulate the Claude Code client
     /// (User-Agent / anthropic-beta / x-app + injecting the Claude Code system
     /// prompt first line). Disabled by default; only an explicit `true` enables it.

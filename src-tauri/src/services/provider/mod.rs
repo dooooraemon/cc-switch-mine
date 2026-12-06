@@ -1770,10 +1770,11 @@ command = "legacy-cmd"
             env["ANTHROPIC_DEFAULT_SONNET_MODEL_NAME"], "model-updated",
             "the contract's display names follow the edited provider"
         );
+        // 路由模式已改为按卡片完整配置全量写入：live 里卡片没有的用户字段不再保留。
         assert_eq!(
-            live["permissions"],
-            json!({ "allow": ["Bash"] }),
-            "user settings in live are left alone"
+            live.get("permissions"),
+            None,
+            "the route card's whole config is the base of settings.json"
         );
 
         state
@@ -6050,78 +6051,38 @@ impl ProviderService {
     }
 }
 
-/// Normalize Claude model keys in a JSON value
+/// 清理 Claude 已废弃的模型键：只处理旧键 `ANTHROPIC_SMALL_FAST_MODEL`，不再根据
+/// `ANTHROPIC_MODEL` 自动补齐三档 `ANTHROPIC_DEFAULT_*_MODEL`。
 ///
-/// Reads old key (ANTHROPIC_SMALL_FAST_MODEL), writes new keys (DEFAULT_*), and deletes old key.
+/// 旧卡片可能还带着 `ANTHROPIC_SMALL_FAST_MODEL`：原来它被当成 haiku 档的上游。存在旧键、
+/// 没有 `ANTHROPIC_DEFAULT_HAIKU_MODEL` 且卡片没有自己的 `modelPicker` 时，先把它迁移到
+/// HAIKU 档再删除旧键；其余情况直接删除旧键。没有旧键时不对 `env` 做任何增补，返回 `false`。
 pub(crate) fn normalize_claude_models_in_value(settings: &mut Value) -> bool {
-    let mut changed = false;
+    let has_model_picker = settings.get("modelPicker").is_some();
     let env = match settings.get_mut("env").and_then(|v| v.as_object_mut()) {
         Some(obj) => obj,
-        None => return changed,
+        None => return false,
     };
 
-    let model = env
-        .get("ANTHROPIC_MODEL")
-        .and_then(|v| v.as_str())
-        .map(|s| s.to_string());
-    let small_fast = env
-        .get("ANTHROPIC_SMALL_FAST_MODEL")
-        .and_then(|v| v.as_str())
-        .map(|s| s.to_string());
+    let Some(small_fast) = env.get("ANTHROPIC_SMALL_FAST_MODEL") else {
+        return false;
+    };
+    let small_fast = small_fast
+        .as_str()
+        .map(str::trim)
+        .filter(|model| !model.is_empty())
+        .map(str::to_string);
 
-    let current_haiku = env
-        .get("ANTHROPIC_DEFAULT_HAIKU_MODEL")
-        .and_then(|v| v.as_str())
-        .map(|s| s.to_string());
-    let current_sonnet = env
-        .get("ANTHROPIC_DEFAULT_SONNET_MODEL")
-        .and_then(|v| v.as_str())
-        .map(|s| s.to_string());
-    let current_opus = env
-        .get("ANTHROPIC_DEFAULT_OPUS_MODEL")
-        .and_then(|v| v.as_str())
-        .map(|s| s.to_string());
-
-    let target_haiku = current_haiku
-        .or_else(|| small_fast.clone())
-        .or_else(|| model.clone());
-    let target_sonnet = current_sonnet
-        .or_else(|| model.clone())
-        .or_else(|| small_fast.clone());
-    let target_opus = current_opus
-        .or_else(|| model.clone())
-        .or_else(|| small_fast.clone());
-
-    if env.get("ANTHROPIC_DEFAULT_HAIKU_MODEL").is_none() {
-        if let Some(v) = target_haiku {
+    if let Some(model) = small_fast {
+        if !has_model_picker && env.get("ANTHROPIC_DEFAULT_HAIKU_MODEL").is_none() {
             env.insert(
                 "ANTHROPIC_DEFAULT_HAIKU_MODEL".to_string(),
-                Value::String(v),
+                Value::String(model),
             );
-            changed = true;
         }
     }
-    if env.get("ANTHROPIC_DEFAULT_SONNET_MODEL").is_none() {
-        if let Some(v) = target_sonnet {
-            env.insert(
-                "ANTHROPIC_DEFAULT_SONNET_MODEL".to_string(),
-                Value::String(v),
-            );
-            changed = true;
-        }
-    }
-    if env.get("ANTHROPIC_DEFAULT_OPUS_MODEL").is_none() {
-        if let Some(v) = target_opus {
-            env.insert("ANTHROPIC_DEFAULT_OPUS_MODEL".to_string(), Value::String(v));
-            changed = true;
-        }
-    }
-
-    if env.remove("ANTHROPIC_SMALL_FAST_MODEL").is_some() {
-        changed = true;
-    }
-
-    changed
+    env.remove("ANTHROPIC_SMALL_FAST_MODEL");
+    true
 }
 
 #[derive(Debug, Clone, Deserialize)]
@@ -6660,5 +6621,96 @@ mod merge_live_shared_tests {
         assert_eq!(merged["caCertPath"], "/card/ca.pem");
         assert_eq!(merged["userSettings"]["theme"], "dark");
         assert_eq!(merged["plugins"]["p1"], true);
+    }
+}
+
+#[cfg(test)]
+mod normalize_claude_models_tests {
+    use super::normalize_claude_models_in_value;
+    use serde_json::json;
+
+    #[test]
+    fn only_anthropic_model_is_never_backfilled_with_default_tiers() {
+        let mut settings = json!({ "env": {
+            "ANTHROPIC_MODEL": "claude-sonnet-4-6",
+            "ANTHROPIC_BASE_URL": "https://relay.example"
+        }});
+        // 旧实现会按 `ANTHROPIC_MODEL` 补齐三档；需求 5 取消了这一行为。
+        assert!(!normalize_claude_models_in_value(&mut settings));
+        assert_eq!(
+            settings,
+            json!({ "env": {
+                "ANTHROPIC_MODEL": "claude-sonnet-4-6",
+                "ANTHROPIC_BASE_URL": "https://relay.example"
+            }})
+        );
+    }
+
+    #[test]
+    fn deleted_default_tiers_stay_deleted() {
+        let mut settings = json!({ "env": {
+            "ANTHROPIC_MODEL": "claude-sonnet-4-6",
+            "ANTHROPIC_DEFAULT_FABLE_MODEL": "claude-fable-5"
+        }, "modelPicker": { "options": [{ "model": "claude-sonnet-4-6" }] }});
+        assert!(!normalize_claude_models_in_value(&mut settings));
+        let env = settings.get("env").unwrap().as_object().unwrap();
+        assert!(!env.contains_key("ANTHROPIC_DEFAULT_HAIKU_MODEL"));
+        assert!(!env.contains_key("ANTHROPIC_DEFAULT_SONNET_MODEL"));
+        assert!(!env.contains_key("ANTHROPIC_DEFAULT_OPUS_MODEL"));
+    }
+
+    #[test]
+    fn legacy_small_fast_model_migrates_to_haiku_without_model_picker() {
+        let mut settings = json!({ "env": {
+            "ANTHROPIC_MODEL": "claude-sonnet-4-6",
+            "ANTHROPIC_SMALL_FAST_MODEL": "claude-haiku-4-5"
+        }});
+        assert!(normalize_claude_models_in_value(&mut settings));
+        assert_eq!(
+            settings,
+            json!({ "env": {
+                "ANTHROPIC_MODEL": "claude-sonnet-4-6",
+                "ANTHROPIC_DEFAULT_HAIKU_MODEL": "claude-haiku-4-5"
+            }})
+        );
+    }
+
+    #[test]
+    fn legacy_small_fast_model_is_removed_when_haiku_or_picker_exists() {
+        // HAIKU 已经配了：直接删旧键，不覆盖用户配置。
+        let mut with_haiku = json!({ "env": {
+            "ANTHROPIC_DEFAULT_HAIKU_MODEL": "my-haiku",
+            "ANTHROPIC_SMALL_FAST_MODEL": "old-haiku"
+        }});
+        assert!(normalize_claude_models_in_value(&mut with_haiku));
+        assert_eq!(
+            with_haiku,
+            json!({ "env": { "ANTHROPIC_DEFAULT_HAIKU_MODEL": "my-haiku" }})
+        );
+
+        // 卡片有自己的 modelPicker：以选择器为准，同样只删旧键、不迁移。
+        let mut with_picker = json!({
+            "env": { "ANTHROPIC_SMALL_FAST_MODEL": "old-haiku" },
+            "modelPicker": { "options": [{ "model": "picked" }] }
+        });
+        assert!(normalize_claude_models_in_value(&mut with_picker));
+        assert_eq!(
+            with_picker,
+            json!({
+                "env": {},
+                "modelPicker": { "options": [{ "model": "picked" }] }
+            })
+        );
+    }
+
+    #[test]
+    fn missing_env_or_legacy_key_is_a_no_op() {
+        let mut no_env = json!({ "model": "x" });
+        assert!(!normalize_claude_models_in_value(&mut no_env));
+        assert_eq!(no_env, json!({ "model": "x" }));
+
+        let mut no_legacy = json!({ "env": { "ANTHROPIC_MODEL": "m" }});
+        assert!(!normalize_claude_models_in_value(&mut no_legacy));
+        assert_eq!(no_legacy, json!({ "env": { "ANTHROPIC_MODEL": "m" }}));
     }
 }

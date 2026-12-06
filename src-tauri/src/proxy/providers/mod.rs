@@ -88,6 +88,7 @@ pub use claude::{
     normalize_anthropic_messages_for_provider, transform_claude_request_for_api_format,
     ClaudeAdapter,
 };
+pub(crate) use claude_reasoning::{apply_subagent_effort_override, normalize_subagent_effort};
 pub(crate) use codex::has_explicit_codex_third_party_upstream;
 pub use codex::CodexAdapter;
 pub use codex::{

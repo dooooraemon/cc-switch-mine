@@ -4636,6 +4636,67 @@ mod bookkeeping {
     }
 
     #[tokio::test]
+    async fn retries_once_without_a_rejected_max_tool_calls() {
+        // Claude Code always sends `web_search.max_uses`; the bridge turns it
+        // into `max_tool_calls`, which some Responses gateways reject outright.
+        let upstream = upstream(vec![
+            (
+                400,
+                json!({
+                    "error": {
+                        "type": "invalid_request_error",
+                        "message": "Unsupported parameter: max_tool_calls"
+                    }
+                }),
+            ),
+            (
+                200,
+                json!({ "id": "resp_1", "object": "response", "output": [] }),
+            ),
+        ])
+        .await;
+        let provider = responses_provider(&upstream);
+        let forwarder = forwarder(1, "p-responses");
+
+        let result = send(
+            &forwarder,
+            vec![provider],
+            json!({
+                "model": "claude-sonnet-4-5",
+                "max_tokens": 16,
+                "messages": [{ "role": "user", "content": "hi" }],
+                "tools": [{
+                    "type": "web_search_20250305",
+                    "name": "web_search",
+                    "max_uses": 8
+                }]
+            }),
+        )
+        .await
+        .map_err(|error| error.error.to_string());
+
+        assert!(result.is_ok(), "{:?}", result.err());
+        let requests = upstream.requests.lock().await;
+        assert_eq!(requests.len(), 2, "one retry without the rejected field");
+        assert_eq!(
+            requests[0].get("max_tool_calls").and_then(Value::as_u64),
+            Some(8)
+        );
+        assert!(requests[1].get("max_tool_calls").is_none(), "{}", requests[1]);
+        // The hosted search tool itself must stay so the retry can still search.
+        assert!(
+            requests[1]
+                .get("tools")
+                .and_then(Value::as_array)
+                .is_some_and(|tools| tools.iter().any(|tool| {
+                    tool.get("type").and_then(Value::as_str) == Some("web_search")
+                })),
+            "{}",
+            requests[1]
+        );
+    }
+
+    #[tokio::test]
     async fn retries_once_without_a_rejected_optional_sampling_param() {
         // #6394: gateways that reject temperature/top_p must not break Auto Mode.
         let upstream = upstream(vec![
@@ -4686,7 +4747,7 @@ mod bookkeeping {
     }
 
     #[test]
-    fn rejected_optional_sampling_param_filters_errors() {
+    fn rejected_optional_request_field_filters_errors() {
         for (status, body, expected) in [
             (
                 400,
@@ -4719,6 +4780,22 @@ mod bookkeeping {
                         .to_string(),
                 ),
                 None,
+            ),
+            (
+                400,
+                Some(
+                    json!({"error": {"type": "invalid_request_error", "message": "Unsupported parameter: max_tool_calls"}})
+                        .to_string(),
+                ),
+                Some("max_tool_calls"),
+            ),
+            (
+                400,
+                Some(
+                    json!({"error": {"param": "max_tool_calls", "message": "ccfarm: Unsupported parameter: max_tool_calls (ref call_g7gauyds)"}})
+                        .to_string(),
+                ),
+                Some("max_tool_calls"),
             ),
             (
                 400,
@@ -4764,7 +4841,7 @@ mod bookkeeping {
             (400, None, None),
         ] {
             assert_eq!(
-                rejected_optional_sampling_param(status, body.as_deref()),
+                rejected_optional_request_field(status, body.as_deref()),
                 expected,
                 "status={status} body={body:?}"
             );
@@ -5914,4 +5991,145 @@ mod system_proxy_quit {
         );
         assert_eq!(http_client::generation(), generation);
     }
+}
+
+/// 起一个只记录请求体的上游（Anthropic Messages），返回地址与收到的请求体。
+fn spawn_recording_messages_upstream() -> (String, Arc<tokio::sync::Mutex<Vec<Value>>>) {
+    use axum::{body::to_bytes, extract::Request, response::IntoResponse, Json};
+    let requests = Arc::new(tokio::sync::Mutex::new(Vec::new()));
+    let recorded = requests.clone();
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").expect("bind");
+    listener.set_nonblocking(true).expect("non-blocking");
+    let addr = listener.local_addr().expect("addr");
+    tokio::spawn(async move {
+        let listener = tokio::net::TcpListener::from_std(listener).expect("listener");
+        let app = axum::Router::new().fallback(move |request: Request| {
+            let recorded = recorded.clone();
+            async move {
+                let (_, body) = request.into_parts();
+                let bytes = to_bytes(body, 256 * 1024).await.unwrap_or_default();
+                let value = serde_json::from_slice(&bytes).unwrap_or(Value::Null);
+                recorded.lock().await.push(value);
+                Json(json!({"type": "message", "content": []})).into_response()
+            }
+        });
+        axum::serve(listener, app).await.unwrap();
+    });
+    (format!("http://{addr}"), requests)
+}
+
+fn subagent_body() -> Value {
+    json!({
+        "model": "claude-sonnet-4-6",
+        "max_tokens": 64,
+        "thinking": { "type": "adaptive" },
+        "output_config": { "effort": "high" },
+        "system": "<system-reminder>\n{\"__SUBAGENT_MARKER__\":{\"agent_id\":\"explore-1\"}}\n</system-reminder>",
+        "messages": [{ "role": "user", "content": "search" }]
+    })
+}
+
+/// 路由模式：卡片 `meta.claudeSubagentReasoningEffort` 只改写子代理请求，主对话原样。
+#[tokio::test]
+#[serial_test::serial]
+async fn route_mode_subagent_effort_override_rewrites_only_subagent_requests() {
+    let _ = rustls::crypto::ring::default_provider().install_default();
+    // 独立 home：不能读到开发机或别的测试残留的聚合模式状态。
+    let _home = crate::test_support::TestHome::new();
+    let (base, requests) = spawn_recording_messages_upstream();
+    let mut provider = test_provider_with_type(Some("anthropic"));
+    provider.settings_config = json!({ "env": {
+        "ANTHROPIC_BASE_URL": base,
+        "ANTHROPIC_MODEL": "claude-sonnet-4-6"
+    }});
+    provider.meta = Some(crate::provider::ProviderMeta {
+        claude_subagent_reasoning_effort: Some("low".to_string()),
+        ..Default::default()
+    });
+    assert!(!crate::mode::stack::stack_mode_now(&AppType::Claude));
+    let forwarder = test_forwarder(Duration::from_secs(5), Duration::from_secs(5));
+    let forward = async |body: Value| {
+        forwarder
+            .forward_with_retry(
+                &AppType::Claude,
+                http::Method::POST,
+                "/v1/messages",
+                ForwardBody::from_parsed(
+                    body.clone(),
+                    Bytes::from(serde_json::to_vec(&body).unwrap()),
+                ),
+                HeaderMap::new(),
+                Extensions::new(),
+                std::slice::from_ref(&provider),
+            )
+            .await
+            .unwrap_or_else(|failure| panic!("forward request: {}", failure.error));
+    };
+
+    forward(subagent_body()).await;
+    let mut plain = subagent_body();
+    plain["system"] = json!("You are a coding assistant");
+    forward(plain).await;
+
+    let requests = requests.lock().await;
+    let subagent = &requests[0];
+    assert_eq!(subagent["thinking"], json!({ "type": "adaptive" }));
+    assert_eq!(subagent["output_config"]["effort"], "low");
+    // 主对话保持原思考参数。
+    let main = &requests[1];
+    assert_eq!(main["thinking"], json!({ "type": "adaptive" }));
+    assert_eq!(main["output_config"]["effort"], "high");
+}
+
+/// 聚合模式：全局设置的 `claudeStackSubagentReasoningEffort` 生效；`off` 关闭思考并清掉
+/// `output_config.effort`（Anthropic 原生上游不允许两者同时出现）。
+#[tokio::test]
+#[serial_test::serial]
+async fn stack_mode_subagent_effort_off_disables_thinking_for_subagents() {
+    let _ = rustls::crypto::ring::default_provider().install_default();
+    let _home = crate::test_support::TestHome::new();
+    let store = crate::live::engine::DeviceStore::for_device();
+    crate::mode::state::update(&store, |live| {
+        let app = live
+            .apps
+            .entry(AppType::Claude.as_str().to_string())
+            .or_default();
+        app.mode = Some(crate::mode::state::Mode::Proxy);
+        app.stack.enabled = true;
+    })
+    .expect("enable stack mode");
+    crate::settings::update_settings(crate::settings::AppSettings {
+        claude_stack_subagent_reasoning_effort: Some("off".to_string()),
+        ..crate::settings::get_settings()
+    })
+    .expect("save subagent effort");
+    assert!(crate::mode::stack::stack_mode_now(&AppType::Claude));
+
+    let (base, requests) = spawn_recording_messages_upstream();
+    let mut provider = test_provider_with_type(Some("anthropic"));
+    provider.settings_config = json!({ "env": {
+        "ANTHROPIC_BASE_URL": base,
+        "ANTHROPIC_MODEL": "claude-sonnet-4-6"
+    }});
+    let forwarder = test_forwarder(Duration::from_secs(5), Duration::from_secs(5));
+    let body = subagent_body();
+    forwarder
+        .forward_with_retry(
+            &AppType::Claude,
+            http::Method::POST,
+            "/v1/messages",
+            ForwardBody::from_parsed(
+                body.clone(),
+                Bytes::from(serde_json::to_vec(&body).unwrap()),
+            ),
+            HeaderMap::new(),
+            Extensions::new(),
+            std::slice::from_ref(&provider),
+        )
+        .await
+        .unwrap_or_else(|failure| panic!("forward request: {}", failure.error));
+
+    let requests = requests.lock().await;
+    assert_eq!(requests[0]["thinking"], json!({ "type": "disabled" }));
+    assert!(requests[0].get("output_config").is_none());
 }

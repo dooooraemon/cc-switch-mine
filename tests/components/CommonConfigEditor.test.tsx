@@ -124,6 +124,63 @@ describe("CommonConfigEditor auto mode server toggle", () => {
   });
 });
 
+describe("CommonConfigEditor skipWebFetchPreflight toggle", () => {
+  const skipCheckbox = () =>
+    screen.getByRole("checkbox", {
+      name: "claudeConfig.skipWebFetchPreflight",
+    });
+
+  it("reads a top-level true as checked", () => {
+    renderEditor(JSON.stringify({ skipWebFetchPreflight: true }));
+
+    expect(skipCheckbox()).toBeChecked();
+  });
+
+  it("only a boolean true counts as checked", () => {
+    renderEditor(JSON.stringify({ skipWebFetchPreflight: "true" }));
+
+    expect(skipCheckbox()).not.toBeChecked();
+  });
+
+  it("writes the top-level key when checked", () => {
+    const onChange = renderEditor(
+      JSON.stringify({ env: { ANTHROPIC_BASE_URL: "https://gw.example" } }),
+    );
+
+    fireEvent.click(skipCheckbox());
+
+    expect(JSON.parse(onChange.mock.calls[0][0])).toEqual({
+      env: { ANTHROPIC_BASE_URL: "https://gw.example" },
+      skipWebFetchPreflight: true,
+    });
+  });
+
+  it("removes the top-level key when unchecked", () => {
+    const onChange = renderEditor(
+      JSON.stringify({ skipWebFetchPreflight: true }),
+    );
+
+    fireEvent.click(skipCheckbox());
+
+    expect(JSON.parse(onChange.mock.calls[0][0])).toEqual({});
+  });
+
+  it("syncs the checkbox when the JSON changes from outside", () => {
+    const { rerender } = render(
+      <CommonConfigEditor
+        value={JSON.stringify({ skipWebFetchPreflight: true })}
+        onChange={vi.fn()}
+      />,
+    );
+    expect(skipCheckbox()).toBeChecked();
+
+    rerender(
+      <CommonConfigEditor value={JSON.stringify({})} onChange={vi.fn()} />,
+    );
+    expect(skipCheckbox()).not.toBeChecked();
+  });
+});
+
 describe("CommonConfigEditor quick toggle help", () => {
   it("gives every toggle a help button that does not toggle it", () => {
     const onChange = renderEditor("{}");
@@ -134,6 +191,7 @@ describe("CommonConfigEditor quick toggle help", () => {
       "disableAutoUpgrade",
       "disableArtifact",
       "disableAutoModeServer",
+      "skipWebFetchPreflight",
     ]) {
       const help = screen.getByRole("button", { name: `claudeConfig.${key}` });
       expect(help).toHaveAccessibleDescription(`claudeConfig.${key}Help`);

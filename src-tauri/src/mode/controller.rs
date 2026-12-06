@@ -19,7 +19,7 @@
 //! 写锁在更里面拿，两把锁不反向嵌套。
 
 use crate::sync_utils::MutexExt;
-use serde_json::{json, Value};
+use serde_json::{json, Map, Value};
 use tokio::sync::OwnedMutexGuard;
 
 use crate::app_config::AppType;
@@ -29,7 +29,7 @@ use crate::live::engine::DeviceStore;
 use crate::live::floor;
 use crate::live::project::agy::{self as agy_project, AgyProjection};
 use crate::live::project::claude::{
-    direct_patch, proxy_projection, ClaudeProjection, ProxyAuth, StackRoleModel,
+    direct_patch, env_string, proxy_projection, ClaudeProjection, ProxyAuth, StackRoleModel,
     PROXY_TOKEN_PLACEHOLDER,
 };
 use crate::provider::Provider;
@@ -188,23 +188,31 @@ fn claude_proxy_auth(provider: &Provider) -> ProxyAuth {
 /// `stack` 是发布的 Stack 模型，`stack_default` 是四档别名指向的模型（Stack 模式下默认那家
 /// 列表里的第一个，见 [`stack::claude_route_default`]；路由模式为 `None`）。`others` 是其余
 /// 发布模型的成员，它们的兼容开关按 [`with_member_switches`] 并进契约。
+///
+/// `route_mode` 为真（Stack 模式关闭）时投影按路由卡片自己的多模型配置生成（见
+/// [`claude_route_projection`]），其余情况下聚合模式的行为不变。
 fn claude_contract(
     route: &Provider,
     proxy_url: &str,
     stack: &[StackModel],
     stack_default: Option<&StackModel>,
     others: &[&Provider],
+    route_mode: bool,
 ) -> (ClaudeProjection, Contract) {
-    let mut projection = proxy_projection(
-        &ClaudeProjection::of(&route.settings_config),
-        &route.name,
-        proxy_url,
-        claude_proxy_auth(route),
-        stack_default.map(|model| StackRoleModel {
-            id: &model.id,
-            name: &model.name,
-        }),
-    );
+    let mut projection = if route_mode {
+        claude_route_projection(route, proxy_url)
+    } else {
+        proxy_projection(
+            &ClaudeProjection::of(&route.settings_config),
+            &route.name,
+            proxy_url,
+            claude_proxy_auth(route),
+            stack_default.map(|model| StackRoleModel {
+                id: &model.id,
+                name: &model.name,
+            }),
+        )
+    };
     with_stack_models(&mut projection, stack);
     if !stack.is_empty() {
         let others: Vec<_> = others
@@ -216,6 +224,162 @@ fn claude_contract(
     }
     let contract = contract::claude(&projection);
     (projection, contract)
+}
+
+/// 路由模式下从卡片多模型配置投影出来的内容。
+struct ClaudeRouteModels {
+    /// 写进 `settings.json` 的 `modelPicker`。
+    picker: Value,
+    /// 要合并进 `settings.json` 的 `modelSettings`；为 `None` 时不覆盖卡片原有的设置。
+    model_settings: Option<Map<String, Value>>,
+    /// 默认模型（列表第一个）的原始模型 ID，1M 模型带 `[1m]`。
+    default_model: String,
+    /// 默认模型的显示名。
+    default_name: String,
+}
+
+/// 路由模式（Stack 模式关闭）下的代理投影。
+///
+/// 聚合模式会把每张卡片的模型编码成 `ccs-claude-<key>--<model>` 发布，路由模式没有这层
+/// 前缀：`/model` 选择器列的就是卡片自己的模型 ID，四档别名和 `ANTHROPIC_MODEL` 都指向
+/// 卡片的默认模型（第一个），用户选中的其他模型由代理按原模型名转发（见
+/// `proxy::model_mapper`）。
+///
+/// - `meta.stackModels` 非空：按列表生成 `modelPicker` 与合并后的 `modelSettings`；
+/// - 否则卡片 `modelPicker.options` 非空：原样保留卡片自己的选择器和设置；
+/// - 都没有（纯旧四档卡片）：沿用原来的四档代理别名投影。
+///
+/// 多模型场景下卡片自己的 `CLAUDE_CODE_SUBAGENT_MODEL` 原样透传（不做目录 id 改写，
+/// 免得破坏非 Claude 模型 ID）；`CLAUDE_CODE_SUBAGENT_MODEL_FORCE` 与
+/// `CLAUDE_CODE_FORK_SUBAGENT` 由完整配置写入保留。
+fn claude_route_projection(route: &Provider, proxy_url: &str) -> ClaudeProjection {
+    let route_projection = ClaudeProjection::of(&route.settings_config);
+    let auth = claude_proxy_auth(route);
+    let Some(models) = claude_route_models(route) else {
+        return proxy_projection(&route_projection, &route.name, proxy_url, auth, None);
+    };
+
+    let mut projection = proxy_projection(&route_projection, &route.name, proxy_url, auth, None);
+    // 旧四档代理别名与子代理目录 id 清掉，换成指向卡片默认模型和卡片原样配置的值：内置
+    // Default 行、`--model` 别名和子代理别名都不落空。
+    projection.env.retain(|key, _| {
+        !key.starts_with("ANTHROPIC_DEFAULT_")
+            && !key.starts_with("ANTHROPIC_SMALL_FAST_")
+            && key != "CLAUDE_CODE_SUBAGENT_MODEL"
+    });
+    projection.env.insert(
+        "ANTHROPIC_MODEL".to_string(),
+        Value::String(models.default_model.clone()),
+    );
+    for role in ["HAIKU", "SONNET", "OPUS", "FABLE"] {
+        projection.env.insert(
+            format!("ANTHROPIC_DEFAULT_{role}_MODEL"),
+            Value::String(models.default_model.clone()),
+        );
+        if !models.default_name.is_empty() {
+            projection.env.insert(
+                format!("ANTHROPIC_DEFAULT_{role}_MODEL_NAME"),
+                Value::String(models.default_name.clone()),
+            );
+        }
+    }
+    // 卡片自己的子代理模型原样透传（不做目录 id 改写，免得破坏非 Claude 模型 ID）。
+    if let Some(subagent) = env_string(&route_projection.env, "CLAUDE_CODE_SUBAGENT_MODEL") {
+        projection.env.insert(
+            "CLAUDE_CODE_SUBAGENT_MODEL".to_string(),
+            Value::String(subagent.to_string()),
+        );
+    }
+    projection
+        .top
+        .insert(CLAUDE_MODEL_PICKER.to_string(), models.picker);
+    if let Some(model_settings) = models.model_settings {
+        projection.top.insert(
+            CLAUDE_MODEL_SETTINGS.to_string(),
+            Value::Object(model_settings),
+        );
+    }
+    projection
+}
+
+/// 路由模式卡片的多模型配置。`meta.stackModels` 优先，其次卡片自己的 `modelPicker.options`；
+/// 都没有时返回 `None`（纯旧四档卡片）。
+fn claude_route_models(route: &Provider) -> Option<ClaudeRouteModels> {
+    if route
+        .meta
+        .as_ref()
+        .and_then(|meta| meta.stack_models.as_deref())
+        .is_some_and(|models| !models.is_empty())
+    {
+        let models = stack::claude_models("route", route);
+        if !models.is_empty() {
+            let options: Vec<Value> = models
+                .iter()
+                .map(|model| {
+                    json!({
+                        "model": model.upstream,
+                        "label": model.name,
+                        "description": model.description,
+                    })
+                })
+                .collect();
+            // 卡片原 `modelSettings` 为底，各项 `auto_compact_window` 融合进去。
+            let mut model_settings = route
+                .settings_config
+                .get(CLAUDE_MODEL_SETTINGS)
+                .and_then(Value::as_object)
+                .cloned()
+                .unwrap_or_default();
+            for model in &models {
+                if let Some(settings) = &model.model_settings {
+                    model_settings.insert(model.upstream.clone(), Value::Object(settings.clone()));
+                }
+            }
+            let default = models.first().expect("models is not empty");
+            return Some(ClaudeRouteModels {
+                picker: json!({ "replaceBuiltInOptions": true, "options": options }),
+                model_settings: (!model_settings.is_empty()).then_some(model_settings),
+                default_model: default.upstream.clone(),
+                default_name: default.name.clone(),
+            });
+        }
+    }
+
+    let picker = route.settings_config.get(CLAUDE_MODEL_PICKER)?;
+    let options = picker
+        .get("options")
+        .and_then(Value::as_array)
+        .filter(|options| !options.is_empty())?;
+    let (default_model, default_name) = options.iter().find_map(|option| {
+        let model = option.get("model").and_then(Value::as_str)?.trim();
+        if model.is_empty() {
+            return None;
+        }
+        let label = option
+            .get("label")
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|label| !label.is_empty())
+            .map(str::to_string)
+            .unwrap_or_else(|| {
+                crate::proxy::model_mapper::strip_one_m_suffix_for_upstream(model)
+                    .trim()
+                    .to_string()
+            });
+        Some((model.to_string(), label))
+    })?;
+    let model_settings = route
+        .settings_config
+        .get(CLAUDE_MODEL_SETTINGS)
+        .and_then(Value::as_object)
+        .cloned()
+        .filter(|settings| !settings.is_empty());
+    Some(ClaudeRouteModels {
+        picker: picker.clone(),
+        model_settings,
+        default_model,
+        default_name,
+    })
 }
 
 fn apply_claude_stack_subagent(projection: &mut ClaudeProjection, stack: &[StackModel]) {
@@ -495,41 +659,37 @@ async fn write_proxy(
                 .filter(|member| !member.route)
                 .map(|member| &member.provider)
                 .collect();
-            let (projection, contract) = claude_contract(
+            let (projection, _) = claude_contract(
                 route,
                 &proxy_url,
                 &published,
                 stack_default.as_ref(),
                 &others,
+                !stack.enabled,
             );
+            // 聚合模式与路由模式统一走全量写入：以路由卡片的完整 `settings_config` 为底，
+            // 保留卡片自身的非冲突配置与多模型 `modelPicker` / `modelSettings`。
+            // `CLAUDE_CODE_FORK_SUBAGENT` 只在聚合模式下由全局聚合设置接管。
+            let replace_model_settings = stack.enabled && !published.is_empty();
+            let bytes = build_claude_proxy_whole_bytes(
+                route,
+                &projection,
+                replace_model_settings,
+                stack.enabled,
+            )
+            .map_err(err)?;
+            // 契约纳入最终写入的全部字节：卡片非 floor 字段的变化、切换到仅这些字段不同的
+            // 卡片，同样会触发重写；字节完全相同时仍然跳过。
+            let contract = contract::claude_whole(&projection, &bytes);
             let unchanged = !force && live_now.has_contract(&contract.key);
             target.contract = Some(contract);
-            if stack.enabled {
-                let bytes = build_claude_proxy_whole_bytes(
-                    route,
-                    &projection,
-                    !published.is_empty(),
-                )
-                .map_err(err)?;
-                claude_direct::run_whole(
-                    &state.db,
-                    op_name,
-                    (!unchanged).then_some(bytes),
-                    pending(target),
-                )
-                .map_err(err)?;
-            } else {
-                let mut patch =
-                    direct_patch(live_now.claude_exclusive_owner().as_ref(), &projection);
-                claude_official::strip_from_patch(&mut patch);
-                claude_direct::run(
-                    &state.db,
-                    op_name,
-                    (!unchanged).then_some(&patch),
-                    pending(target),
-                )
-                .map_err(err)?;
-            }
+            claude_direct::run_whole(
+                &state.db,
+                op_name,
+                (!unchanged).then_some(bytes),
+                pending(target),
+            )
+            .map_err(err)?;
             unchanged
         }
         AppType::Codex => {
@@ -1641,13 +1801,17 @@ pub async fn adopt_codex_stack_catalog(state: &AppState) -> Result<Option<&'stat
         .and_then(|stack| codex_stack_notice(state, &stack)))
 }
 
-/// Claude 在 Stack 模式下写入 `settings.json` 的完整文档：以默认卡片完整 `settings_config`
-/// 为底，保留默认卡片非冲突配置，叠加代理连接字段、聚合 `modelPicker`、`modelSettings` 与
-/// 聚合子代理 `env`。
+/// Claude 在代理模式下写入 `settings.json` 的完整文档：以路由卡片完整 `settings_config`
+/// 为底，保留卡片非冲突配置，叠加代理连接字段、`modelPicker`、`modelSettings` 与子代理
+/// `env`。
+///
+/// `strip_fork_subagent` 只在聚合模式下为真：聚合模式的 `CLAUDE_CODE_FORK_SUBAGENT` 由全局
+/// 聚合设置接管；路由模式要完整保留路由卡片自身配置的这个键。
 fn build_claude_proxy_whole_bytes(
     route: &Provider,
     projection: &ClaudeProjection,
     replace_model_settings: bool,
+    strip_fork_subagent: bool,
 ) -> Result<Vec<u8>, AppError> {
     let mut doc = match route.settings_config.clone() {
         Value::Object(map) => Value::Object(map),
@@ -1672,7 +1836,7 @@ fn build_claude_proxy_whole_bytes(
             env.retain(|key, _| {
                 !floor::claude_floor_env(key)
                     && !floor::claude_exclusive_env(key)
-                    && key != "CLAUDE_CODE_FORK_SUBAGENT"
+                    && !(strip_fork_subagent && key == "CLAUDE_CODE_FORK_SUBAGENT")
             });
             for (key, value) in &projection.env {
                 env.insert(key.clone(), value.clone());

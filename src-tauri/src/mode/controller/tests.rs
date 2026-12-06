@@ -39,6 +39,7 @@ fn stack_exclusive(route: &Provider, others: &[&Provider]) -> Map<String, Value>
         &stack,
         default.as_ref(),
         others,
+        false,
     );
     assert_eq!(contract.exclusive, projection.exclusive);
     projection.exclusive
@@ -125,7 +126,8 @@ fn route_mode_keeps_only_the_route_switches() {
         }),
     );
     // 没有发布 Stack 模型（路由模式）时契约和原来一样，不看别家。
-    let (projection, _) = claude_contract(&route, "http://127.0.0.1:15721", &[], None, &[&other]);
+    let (projection, _) =
+        claude_contract(&route, "http://127.0.0.1:15721", &[], None, &[&other], true);
     assert_env_str(&projection.exclusive, "ENABLE_TOOL_SEARCH", Some("true"));
     assert_env_str(
         &projection.exclusive,
@@ -136,7 +138,7 @@ fn route_mode_keeps_only_the_route_switches() {
 
 /// 以 `live` 为底写入 `provider` 的代理契约，和进入代理时的补丁相同。
 fn takeover(live: &Value, provider: &Provider) -> Value {
-    let (projection, _) = claude_contract(provider, "http://127.0.0.1:15721", &[], None, &[]);
+    let (projection, _) = claude_contract(provider, "http://127.0.0.1:15721", &[], None, &[], true);
     let mut doc = live.clone();
     direct_patch(None, &projection)
         .apply_to(Path::new("settings.json"), &mut doc)

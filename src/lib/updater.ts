@@ -40,6 +40,17 @@ export interface AutoUpdateStatus {
 /** 待安装版本变了的事件，载荷是 {@link ReadyUpdate}；null 表示下好的版本被撤回 */
 export const UPDATE_READY_EVENT = "app-update-ready";
 
+/** 更新包下载进度事件（手动安装与后台自动下载共用）。 */
+export const UPDATE_DOWNLOAD_PROGRESS_EVENT = "update-download-progress";
+
+/** 后端 `app_update::UpdateDownloadProgress`，字节数。 */
+export interface UpdateDownloadProgress {
+  version?: string;
+  downloaded: number;
+  /** 上游未返回 Content-Length 时为空 */
+  total?: number | null;
+}
+
 export interface CheckOptions {
   timeout?: number;
   channel?: UpdateChannel;

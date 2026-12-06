@@ -7,6 +7,7 @@ import {
 } from "@testing-library/react";
 import type { ComponentProps, PropsWithChildren } from "react";
 import { useForm } from "react-hook-form";
+import userEvent from "@testing-library/user-event";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { ClaudeFormFields } from "@/components/providers/forms/ClaudeFormFields";
 import { Form } from "@/components/ui/form";
@@ -336,5 +337,113 @@ describe("ClaudeFormFields", () => {
       "ANTHROPIC_DEFAULT_SONNET_MODEL_NAME",
       "深度求索 V4",
     );
+  });
+});
+
+describe("ClaudeFormFields 卡片子代理配置区", () => {
+  beforeEach(() => {
+    Element.prototype.scrollIntoView = vi.fn();
+  });
+
+  const stackRows = [
+    { rowId: "r1", model: "m-a", displayName: "Model A" },
+    { rowId: "r2", model: "m-b[1m]", oneM: true, displayName: "Model B" },
+  ];
+
+  it("stack 与 classic 布局共用同一片段：非官方卡都显示，官方卡不显示", () => {
+    const props = {
+      category: "third_party" as const,
+      isCopilotPreset: false,
+      usesOAuth: false,
+      stackModelRows: stackRows,
+      onStackModelRowsChange: vi.fn(),
+      cardSubagentModel: "",
+      onCardSubagentModelChange: vi.fn(),
+    };
+    const { unmount } = renderCopilotForm(props);
+    expect(screen.getByText("子代理配置")).toBeInTheDocument();
+    unmount();
+
+    const classic = renderCopilotForm({ ...props, variant: "classic" });
+    expect(screen.getByText("子代理配置")).toBeInTheDocument();
+    classic.unmount();
+
+    // 官方卡不传回调 → 不显示
+    renderCopilotForm({ ...props, onCardSubagentModelChange: undefined });
+    expect(screen.queryByText("子代理配置")).toBeNull();
+  });
+
+  it("子代理模型下拉的选项来自当前卡片模型行，含跟随主模型", async () => {
+    const user = userEvent.setup();
+    renderCopilotForm({
+      category: "third_party",
+      isCopilotPreset: false,
+      usesOAuth: false,
+      stackModelRows: stackRows,
+      onStackModelRowsChange: vi.fn(),
+      cardSubagentModel: "",
+      onCardSubagentModelChange: vi.fn(),
+    });
+
+    await user.click(screen.getByRole("combobox", { name: "子代理模型" }));
+    expect(
+      await screen.findByRole("option", { name: "跟随主模型" }),
+    ).toBeInTheDocument();
+    expect(screen.getByRole("option", { name: "Model A" })).toBeInTheDocument();
+    expect(
+      screen.getByRole("option", { name: "Model B [1m]" }),
+    ).toBeInTheDocument();
+  });
+
+  it("JSON 里手写的模型不在列表中时仍保留为当前值", async () => {
+    const user = userEvent.setup();
+    renderCopilotForm({
+      category: "third_party",
+      isCopilotPreset: false,
+      usesOAuth: false,
+      stackModelRows: stackRows,
+      onStackModelRowsChange: vi.fn(),
+      cardSubagentModel: "custom-model",
+      onCardSubagentModelChange: vi.fn(),
+    });
+
+    const select = screen.getByRole("combobox", { name: "子代理模型" });
+    expect(select).toHaveTextContent("custom-model（不在模型列表中）");
+    await user.click(select);
+    expect(
+      await screen.findByRole("option", {
+        name: "custom-model（不在模型列表中）",
+      }),
+    ).toBeInTheDocument();
+  });
+
+  it("两个开关与思考强度回调各自触发", async () => {
+    const user = userEvent.setup();
+    const onCardSubagentModelForceChange = vi.fn();
+    const onCardSubagentDisableForkChange = vi.fn();
+    const onCardSubagentReasoningEffortChange = vi.fn();
+    renderCopilotForm({
+      category: "third_party",
+      isCopilotPreset: false,
+      usesOAuth: false,
+      stackModelRows: stackRows,
+      onStackModelRowsChange: vi.fn(),
+      cardSubagentModel: "",
+      onCardSubagentModelChange: vi.fn(),
+      onCardSubagentModelForceChange,
+      onCardSubagentDisableForkChange,
+      onCardSubagentReasoningEffortChange,
+    });
+
+    fireEvent.click(
+      screen.getByRole("checkbox", { name: "强制指定子代理模型" }),
+    );
+    expect(onCardSubagentModelForceChange).toHaveBeenCalledWith(true);
+    fireEvent.click(screen.getByRole("checkbox", { name: "禁止 Fork 子代理" }));
+    expect(onCardSubagentDisableForkChange).toHaveBeenCalledWith(true);
+
+    await user.click(screen.getByRole("combobox", { name: "子代理思考强度" }));
+    await user.click(await screen.findByRole("option", { name: "关闭思考" }));
+    expect(onCardSubagentReasoningEffortChange).toHaveBeenCalledWith("off");
   });
 });

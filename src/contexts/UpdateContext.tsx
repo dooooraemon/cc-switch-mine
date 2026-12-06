@@ -7,8 +7,16 @@ import React, {
   useRef,
 } from "react";
 import { listen } from "@tauri-apps/api/event";
-import type { ReadyUpdate, UpdateInfo } from "../lib/updater";
-import { UPDATE_READY_EVENT, checkForUpdate } from "../lib/updater";
+import type {
+  ReadyUpdate,
+  UpdateDownloadProgress,
+  UpdateInfo,
+} from "../lib/updater";
+import {
+  UPDATE_DOWNLOAD_PROGRESS_EVENT,
+  UPDATE_READY_EVENT,
+  checkForUpdate,
+} from "../lib/updater";
 import { settingsApi } from "../lib/api/settings";
 import { extractErrorMessage } from "../utils/errorUtils";
 
@@ -36,6 +44,10 @@ interface UpdateContextValue {
   routingInUse: boolean;
   /** 后台正在下载新版本 */
   autoUpdateDownloading: boolean;
+  /** 更新包下载进度（手动安装与后台自动下载共用），无下载时为 null */
+  downloadProgress: UpdateDownloadProgress | null;
+  /** 清空下载进度（下载结束 / 失败 / 取消时调用） */
+  clearDownloadProgress: () => void;
   /** 重新向后端要一次自动更新状态（开关改动后调用） */
   refreshAutoUpdate: () => Promise<void>;
   /** 立刻在后台检查并下载（开关打开时调用）；已在下载就不重复发起 */
@@ -67,6 +79,12 @@ export function UpdateProvider({ children }: { children: React.ReactNode }) {
   const [autoUpdateEnabled, setAutoUpdateEnabled] = useState(false);
   const [backendDownloading, setBackendDownloading] = useState(false);
   const [downloadRequested, setDownloadRequested] = useState(false);
+  const [downloadProgress, setDownloadProgress] =
+    useState<UpdateDownloadProgress | null>(null);
+
+  const clearDownloadProgress = useCallback(() => {
+    setDownloadProgress(null);
+  }, []);
 
   const refreshAutoUpdate = useCallback(async () => {
     try {
@@ -93,6 +111,8 @@ export function UpdateProvider({ children }: { children: React.ReactNode }) {
     } finally {
       downloadInFlightRef.current = false;
       setDownloadRequested(false);
+      // 这次下载已结束（成功时 ready 事件已到、失败时不再有进度），不残留假进度
+      setDownloadProgress(null);
       // 后台循环可能正好也在下（这次调用会立即返回），以后端的下载状态为准
       await refreshAutoUpdate();
     }
@@ -101,21 +121,40 @@ export function UpdateProvider({ children }: { children: React.ReactNode }) {
   // 后台下载在后端进行：挂载时取一次（轻量模式下主窗口会重建），之后听下载完成的事件
   useEffect(() => {
     void refreshAutoUpdate();
-    let unlisten: (() => void) | undefined;
+    const unlistenFns: Array<() => void> = [];
     let disposed = false;
+    const track = (promise: Promise<() => void>) => {
+      promise
+        .then((fn) => {
+          if (disposed) fn();
+          else unlistenFns.push(fn);
+        })
+        .catch((err) => console.error("监听自动更新事件失败:", err));
+    };
+
     // 载荷为 null：下好的版本被撤回，提示收起
-    listen<ReadyUpdate | null>(UPDATE_READY_EVENT, (event) => {
-      setReadyUpdate(event.payload ?? null);
-      setBackendDownloading(false);
-    })
-      .then((fn) => {
-        if (disposed) fn();
-        else unlisten = fn;
-      })
-      .catch((err) => console.error("监听自动更新事件失败:", err));
+    track(
+      listen<ReadyUpdate | null>(UPDATE_READY_EVENT, (event) => {
+        setReadyUpdate(event.payload ?? null);
+        setBackendDownloading(false);
+        // 下载已结束（就绪或作废），收起进度条，不残留 100% 假进度
+        setDownloadProgress(null);
+      }),
+    );
+    track(
+      listen<UpdateDownloadProgress>(
+        UPDATE_DOWNLOAD_PROGRESS_EVENT,
+        (event) => {
+          const progress = event.payload;
+          if (!progress || typeof progress.downloaded !== "number") return;
+          setDownloadProgress(progress);
+        },
+      ),
+    );
+
     return () => {
       disposed = true;
-      unlisten?.();
+      unlistenFns.forEach((fn) => fn());
     };
   }, [refreshAutoUpdate]);
 
@@ -252,6 +291,8 @@ export function UpdateProvider({ children }: { children: React.ReactNode }) {
     autoUpdateSupported,
     routingInUse,
     autoUpdateDownloading: downloadRequested || backendDownloading,
+    downloadProgress,
+    clearDownloadProgress,
     refreshAutoUpdate,
     startAutoDownload,
   };

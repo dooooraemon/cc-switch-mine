@@ -987,3 +987,53 @@ describe("SwitchModePanel — pause the Codex official login", () => {
     ).not.toBeInTheDocument();
   });
 });
+
+describe("SwitchModePanel — Claude 聚合子代理思考强度", () => {
+  it("在聚合设置抽屉里选思考强度并写入 settings", async () => {
+    const user = userEvent.setup();
+    mockMode("stack", "route");
+    const saved: Record<string, unknown>[] = [];
+    server.use(
+      http.post(`${TAURI_ENDPOINT}/get_proxy_stack`, () =>
+        HttpResponse.json({
+          active: true,
+          members: [{ providerId: "route", modelIds: ["m"], route: true }],
+          subagentModels: [
+            {
+              id: "ccs-route/m",
+              providerId: "route",
+              displayName: "Route M",
+              efforts: ["low"],
+            },
+          ],
+        }),
+      ),
+      http.post(`${TAURI_ENDPOINT}/save_settings`, async ({ request }) => {
+        const { settings } = (await request.json()) as {
+          settings: Record<string, unknown>;
+        };
+        saved.push(settings);
+        return HttpResponse.json(true);
+      }),
+    );
+    renderPanel("claude", { route: provider("route") });
+
+    await user.click(
+      await screen.findByRole("button", { name: "mode.stackSettings.title" }),
+    );
+    const effort = await screen.findByRole("combobox", {
+      name: "子代理思考强度",
+    });
+    await user.click(effort);
+    await user.click(
+      await screen.findByRole("option", {
+        name: "xhigh",
+      }),
+    );
+
+    await waitFor(() => expect(saved.length).toBeGreaterThan(0));
+    expect(saved.at(-1)).toMatchObject({
+      claudeStackSubagentReasoningEffort: "xhigh",
+    });
+  });
+});

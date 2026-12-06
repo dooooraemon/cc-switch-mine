@@ -1565,6 +1565,33 @@ impl RequestForwarder {
 
         // 与 CCH 对齐：请求前不做 thinking 主动改写（仅保留兼容入口）
         let mut mapped_body = normalize_thinking_type(mapped_body);
+
+        // 子代理思考强度：聚合模式读全局设置，路由模式读当前路由卡片的元数据。只在模型
+        // 映射完成后、协议转换前改写统一的 Anthropic 请求体，四条上游协议（Anthropic
+        // 原生、OpenAI Chat / Responses、Gemini Native）都会消费改写后的 `thinking` 与
+        // `output_config.effort`。主对话不受影响（只有识别为子代理的请求才改写）。
+        if matches!(app_type, AppType::Claude) {
+            let effort = if crate::mode::stack::stack_mode_now(&AppType::Claude) {
+                crate::settings::claude_stack_subagent_reasoning_effort()
+            } else {
+                provider
+                    .meta
+                    .as_ref()
+                    .and_then(|meta| meta.claude_subagent_reasoning_effort.as_deref())
+                    .map(str::to_string)
+            };
+            if let Some(effort) = super::providers::normalize_subagent_effort(effort.as_deref()) {
+                if super::copilot_optimizer::detect_subagent(&mapped_body)
+                    && super::providers::apply_subagent_effort_override(&mut mapped_body, effort)
+                {
+                    log::debug!(
+                        "[Reasoning] 子代理思考强度覆盖: provider={}, effort={effort}",
+                        provider.id
+                    );
+                }
+            }
+        }
+
         let is_copilot_codex_responses = matches!(app_type, AppType::Codex)
             && is_copilot
             && super::providers::is_codex_responses_endpoint(endpoint);
@@ -2503,20 +2530,25 @@ impl RequestForwarder {
         );
 
         // 序列化后释放工作副本；仅在两条互斥的恢复路径上保留 `filtered_body`：
-        // - Claude→Responses 带可选采样参数时，400/422 拒参可同路由去参重试一次；
+        // - Claude→Responses 带可在被拒后去掉的字段时（可选采样参数，或由
+        //   `web_search.max_uses` 派生的 `max_tool_calls`），400/422 拒参可同路由
+        //   去参重试一次；
         // - Codex 带上游签发状态的流式请求，判流内拒绝时还要用请求体。
-        let (optional_param_retry, opaque_state_request) = if adapter.name() == "Claude"
+        let retryable_optional_field = adapter.name() == "Claude"
             && resolved_claude_api_format.as_deref() == Some("openai_responses")
-            && (filtered_body.get("temperature").is_some() || filtered_body.get("top_p").is_some())
-        {
-            (Some((filtered_body, ordered_headers.clone())), None)
-        } else if matches!(app_type, AppType::Codex)
+            && (filtered_body.get("temperature").is_some()
+                || filtered_body.get("top_p").is_some()
+                || filtered_body.get("max_tool_calls").is_some());
+        let opaque_state_kept = !retryable_optional_field
+            && matches!(app_type, AppType::Codex)
             && !codex_responses_to_chat
             && !codex_responses_to_anthropic
             && request_is_streaming
             && self.rectifier_config.enabled
-            && carries_opaque_state(&filtered_body)
-        {
+            && carries_opaque_state(&filtered_body);
+        let (optional_param_retry, opaque_state_request) = if retryable_optional_field {
+            (Some((filtered_body, ordered_headers.clone())), None)
+        } else if opaque_state_kept {
             (None, Some(filtered_body))
         } else {
             (None, None)
@@ -2549,14 +2581,14 @@ impl RequestForwarder {
             super::codex_quota_protection::observe_response(token, headers, response.headers());
         }
 
-        // Some Responses gateways reject optional sampling fields; strip the
-        // named field and retry the same route once before normal response handling.
+        // Some Responses gateways reject optional fields; strip the named field
+        // and retry the same route once before normal response handling.
         if let Some((mut retry_body, retry_headers)) = optional_param_retry {
             if matches!(response.status().as_u16(), 400 | 422) {
                 let err = upstream_error(response, auto_deadline).await?;
                 let field = match &err {
                     ProxyError::UpstreamError { status, body } => {
-                        rejected_optional_sampling_param(*status, body.as_deref())
+                        rejected_optional_request_field(*status, body.as_deref())
                     }
                     _ => None,
                 }
@@ -2571,6 +2603,9 @@ impl RequestForwarder {
                 log::warn!(
                     "[{tag}] upstream rejected optional parameter {field}; retrying once without it"
                 );
+                // `max_tool_calls` only caps built-in tool calls; with the cap
+                // gone there is nothing else to drop, so the rest of the body
+                // stays byte-identical for prompt caching.
                 let retry_bytes = serde_json::to_vec(&retry_body).map_err(|error| {
                     ProxyError::Internal(format!(
                         "Failed to serialize optional-parameter retry body: {error}"

@@ -14,6 +14,10 @@ pub struct ModelMapping {
     pub fable_model: Option<String>,
     pub subagent_model: Option<String>,
     pub default_model: Option<String>,
+    /// 卡片多模型列表里的模型（`meta.stackModels` 与 `settings_config.modelPicker.options`
+    /// 的基础模型名，去掉 1M 标记）。路由模式下用户在 `/model` 里选中的就是这些模型，必须
+    /// 原样透传，不能被 `ANTHROPIC_MODEL` 默认值覆盖。
+    pub listed_models: Vec<String>,
 }
 
 impl ModelMapping {
@@ -52,6 +56,7 @@ impl ModelMapping {
                 .and_then(|v| v.as_str())
                 .filter(|s| !s.is_empty())
                 .map(String::from),
+            listed_models: listed_models(provider),
         }
     }
 
@@ -63,10 +68,21 @@ impl ModelMapping {
             || self.fable_model.is_some()
             || self.subagent_model.is_some()
             || self.default_model.is_some()
+            || !self.listed_models.is_empty()
     }
 
     /// 根据原始模型名称获取映射后的模型
     pub fn map_model(&self, original_model: &str) -> String {
+        // 0. 卡片多模型列表里的模型原样透传：路由模式下用户选中的模型可能就是
+        //    `claude-opus-*`、`gemini-*` 这类名字，不能被下面的档位匹配或默认模型劫持。
+        if self
+            .listed_models
+            .iter()
+            .any(|listed| listed == strip_one_m_suffix_for_upstream(original_model).trim())
+        {
+            return original_model.to_string();
+        }
+
         let model_lower = original_model.to_lowercase();
 
         // 1. 按模型类型匹配
@@ -121,6 +137,35 @@ impl ModelMapping {
         // 3. 无映射，保持原样
         original_model.to_string()
     }
+}
+
+/// 卡片多模型列表里的基础模型名：`meta.stackModels` 与 `settings_config.modelPicker.options`
+/// 中的模型，去掉 1M 标记后去重（保持首次出现的顺序）。
+fn listed_models(provider: &Provider) -> Vec<String> {
+    let from_stack = provider
+        .meta
+        .as_ref()
+        .and_then(|meta| meta.stack_models.as_deref())
+        .unwrap_or_default()
+        .iter()
+        .map(|entry| entry.model.as_str());
+    let from_picker = provider
+        .settings_config
+        .get("modelPicker")
+        .and_then(|picker| picker.get("options"))
+        .and_then(Value::as_array)
+        .into_iter()
+        .flatten()
+        .filter_map(|row| row.get("model").and_then(Value::as_str));
+
+    let mut listed: Vec<String> = Vec::new();
+    for model in from_stack.chain(from_picker) {
+        let model = strip_one_m_suffix_for_upstream(model).trim();
+        if !model.is_empty() && !listed.iter().any(|existing| existing == model) {
+            listed.push(model.to_string());
+        }
+    }
+    listed
 }
 
 /// 对请求体应用模型映射
@@ -488,6 +533,59 @@ mod tests {
                 apply_model_mapping(json!({ "model": incoming }), &catalog_provider);
             assert_eq!(result["model"], expected, "{incoming}");
         }
+    }
+
+    #[test]
+    fn listed_models_pass_through_unmapped() {
+        // 路由模式的多模型卡片：列表里的模型原样发出，不被 ANTHROPIC_MODEL 覆盖，
+        // 也不被 haiku/sonnet/opus/fable 子串匹配劫持。
+        let mut provider = provider_with_settings(
+            "Company",
+            json!({
+                "env": { "ANTHROPIC_MODEL": "claude-sonnet-4-6" },
+                "modelPicker": { "replaceBuiltInOptions": true, "options": [
+                    { "model": "claude-sonnet-4-6" },
+                    { "model": "gemini-3-pro" },
+                    { "model": "deepseek-v4-pro[1m]" },
+                    { "model": "claude-opus-4-5" }
+                ]}
+            }),
+        );
+        provider.meta = Some(crate::provider::ProviderMeta {
+            stack_models: Some(vec![
+                crate::provider::ClaudeStackModel {
+                    model: "gpt-5.5".to_string(),
+                    ..Default::default()
+                },
+                crate::provider::ClaudeStackModel {
+                    model: "deepseek-v4-pro".to_string(),
+                    one_m: true,
+                    ..Default::default()
+                },
+            ]),
+            ..Default::default()
+        });
+
+        for incoming in [
+            "gemini-3-pro",
+            "gemini-3-pro[1M]",
+            "deepseek-v4-pro",
+            "deepseek-v4-pro[1M]",
+            "claude-opus-4-5",
+            "gpt-5.5",
+        ] {
+            let (result, original, mapped) =
+                apply_model_mapping(json!({ "model": incoming }), &provider);
+            assert_eq!(result["model"], incoming, "{incoming}");
+            assert_eq!(original.as_deref(), Some(incoming), "{incoming}");
+            assert!(mapped.is_none(), "{incoming}");
+        }
+
+        // 不在列表里的未知模型仍然回落到默认模型。
+        let (result, _, mapped) =
+            apply_model_mapping(json!({ "model": "some-unknown-model" }), &provider);
+        assert_eq!(result["model"], "claude-sonnet-4-6");
+        assert_eq!(mapped.as_deref(), Some("claude-sonnet-4-6"));
     }
 
     #[test]

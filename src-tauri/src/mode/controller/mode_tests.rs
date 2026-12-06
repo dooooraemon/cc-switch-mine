@@ -160,9 +160,11 @@ fn assert_back_to_user_settings() {
     assert_eq!(keys(&live["env"]), keys(&original["env"]));
 }
 
+/// 路由模式也按卡片完整配置全量写入：进入后 `settings.json` 以路由卡片为底，卡片没有的
+/// 用户字段不会保留；退出时写回直连卡片。
 #[tokio::test]
 #[serial]
-async fn entering_and_leaving_proxy_mode_only_touches_key_and_exclusive_fields() {
+async fn entering_and_leaving_proxy_mode_uses_the_route_cards_whole_config() {
     let _home = Home::new();
     seed_settings(USER_SETTINGS);
     let state = state_with(
@@ -182,8 +184,9 @@ async fn entering_and_leaving_proxy_mode_only_touches_key_and_exclusive_fields()
         "claude-sonnet-5"
     );
     assert!(live["env"].get("ANTHROPIC_MODEL").is_none());
-    assert_eq!(live["env"]["DISABLE_TELEMETRY"], "1");
-    assert_eq!(live["hooks"], json!({ "Stop": [] }));
+    // 全量写入以路由卡片为底：用户 live 里卡片没有的字段不再被保留。
+    assert!(live["env"].get("DISABLE_TELEMETRY").is_none(), "{live}");
+    assert!(live.get("hooks").is_none(), "{live}");
     let entered = mode(&AppType::Claude);
     assert_eq!(entered.mode, Some(Mode::Proxy));
     assert!(entered.attached);
@@ -195,8 +198,12 @@ async fn entering_and_leaving_proxy_mode_only_touches_key_and_exclusive_fields()
     );
 
     exit(&state, &AppType::Claude).await.expect("exit");
-    assert_back_to_user_settings();
-    // 第一次写入可能挪动关键字段的位置，之后的往返字节稳定。
+    // 退出写回直连卡片 a 的完整配置。
+    let direct = settings();
+    assert_eq!(direct["env"]["ANTHROPIC_BASE_URL"], "https://a.example");
+    assert_eq!(direct["env"]["ANTHROPIC_AUTH_TOKEN"], "sk-a");
+    assert_eq!(direct["env"]["ANTHROPIC_MODEL"], "claude-sonnet-4-6");
+    // 之后的往返字节稳定。
     let settled = settled_bytes();
     enter(&state, &AppType::Claude, false)
         .await
@@ -361,14 +368,18 @@ async fn the_route_providers_exclusive_fields_follow_the_contract() {
         "1"
     );
 
-    exit(&state, &AppType::Claude).await.expect("exit");
+    // 路由模式全量写入：切回 a 的配置里没有这个独有字段，它就跟着消失。
+    ProviderService::switch(&state, AppType::Claude, "a").expect("switch back");
     assert!(
         settings()["env"]
             .get("CLAUDE_CODE_DISABLE_ARTIFACT")
             .is_none(),
-        "the direct provider does not need it, so leaving proxy mode removes it"
+        "a does not bring it"
     );
-    assert_back_to_user_settings();
+
+    exit(&state, &AppType::Claude).await.expect("exit");
+    assert_eq!(settings()["env"]["ANTHROPIC_BASE_URL"], "https://a.example");
+    assert_eq!(settings()["env"]["ANTHROPIC_AUTH_TOKEN"], "sk-a");
 }
 
 #[tokio::test]
@@ -839,9 +850,10 @@ async fn a_crash_while_leaving_proxy_mode_is_finished_on_startup() {
 
     crate::mode::operation::recover_on_startup(&state.db);
     assert_eq!(mode(&AppType::Claude).mode, Some(Mode::Direct));
-    // 补完的是崩溃前备好的文件，带着给开着的会话看的空值墓碑：写之前记下了，启动时接着删
-    crate::services::provider::claude_direct::resume_tombstone_sweep();
-    assert_back_to_user_settings();
+    // 补完的是崩溃前备好的文件：写回直连卡片 a 的完整配置。
+    let direct = settings();
+    assert_eq!(direct["env"]["ANTHROPIC_BASE_URL"], "https://a.example");
+    assert_eq!(direct["env"]["ANTHROPIC_AUTH_TOKEN"], "sk-a");
     if state.proxy_service.is_running().await {
         state.proxy_service.stop().await.unwrap();
     }
@@ -908,11 +920,11 @@ async fn startup_moves_legacy_takeover_state_over_to_the_modes() {
     }
 }
 
-/// 代理换了端口：一个应用重写失败（配置文件解析不了），其余接上代理的应用照样按新
-/// 地址重写，失败的应用在报错里。
+/// 代理换了端口：接上代理的应用都按新地址重写。Claude 走全量写入，不解析现有文件，
+/// 即使现有 `settings.json` 不是合法 JSON 也能按卡片重写；Codex 照常按新契约重写。
 #[tokio::test]
 #[serial]
-async fn a_new_proxy_address_reaches_every_app_even_if_one_fails() {
+async fn a_new_proxy_address_reaches_every_app() {
     let _home = Home::new();
     seed_settings(USER_SETTINGS);
     seed_codex("", None);
@@ -924,10 +936,7 @@ async fn a_new_proxy_address_reaches_every_app_even_if_one_fails() {
     .await;
     let row = codex_row("c", "https://c.example/v1", "");
     state.db.save_provider(&AppType::Codex, &row).unwrap();
-    state
-        .db
-        .set_current_provider(&AppType::Codex, "c")
-        .unwrap();
+    state.db.set_current_provider(&AppType::Codex, "c").unwrap();
     crate::settings::set_current_provider(&AppType::Codex, Some("c")).unwrap();
     enter(&state, &AppType::Claude, false)
         .await
@@ -948,8 +957,11 @@ async fn a_new_proxy_address_reaches_every_app_even_if_one_fails() {
     let new_url = state.proxy_service.build_proxy_urls().await.unwrap().0;
     assert_ne!(new_url, old_url);
 
-    let error = resync_routes(&state).await.expect_err("claude fails");
-    assert!(error.starts_with("claude:"), "{error}");
+    // 全量写入不解析现有文件：即使现有 settings.json 不是合法 JSON，也能按卡片重写。
+    resync_routes(&state).await.expect("both apps rewrite");
+    let rewritten = fs::read_to_string(settings_path()).unwrap();
+    assert!(rewritten.contains(&new_url), "{rewritten}");
+    assert_ne!(rewritten, "not json");
     assert!(
         codex_text().contains(&format!("{new_url}/v1")),
         "{}",
@@ -958,11 +970,11 @@ async fn a_new_proxy_address_reaches_every_app_even_if_one_fails() {
     state.proxy_service.stop().await.unwrap();
 }
 
-/// 客户端地址存在本机 settings.json，不进会同步到别的设备的库；保存时重写接上路由的
-/// 客户端，第一次重写失败后改好客户端文件、原样再保存一次就是重试。
+/// 客户端地址存在本机 settings.json，不进会同步到别的设备的库；保存时按新地址重写接上
+/// 路由的客户端。全量写入按卡片重新生成，不依赖现有文件内容。
 #[tokio::test]
 #[serial]
-async fn saving_the_client_host_rewrites_routed_clients_and_retries_on_the_same_value() {
+async fn saving_the_client_host_rewrites_routed_clients() {
     let _home = Home::new();
     seed_settings(USER_SETTINGS);
     let state = state_with(
@@ -974,12 +986,11 @@ async fn saving_the_client_host_rewrites_routed_clients_and_retries_on_the_same_
     enter(&state, &AppType::Claude, false)
         .await
         .expect("enter claude");
-    let routed = settled_string();
 
     fs::write(settings_path(), "not json").unwrap();
     crate::commands::save_proxy_client_host(&state, " 172.25.144.1 ")
         .await
-        .expect_err("claude settings unreadable");
+        .expect("the whole write replaces an unreadable file");
     assert_eq!(
         crate::settings::get_proxy_client_host().as_deref(),
         Some("172.25.144.1")
@@ -987,10 +998,6 @@ async fn saving_the_client_host_rewrites_routed_clients_and_retries_on_the_same_
     let snapshot = state.db.export_sql_string().unwrap();
     assert!(!snapshot.contains("172.25.144.1"));
 
-    fs::write(settings_path(), &routed).unwrap();
-    crate::commands::save_proxy_client_host(&state, "172.25.144.1")
-        .await
-        .expect("retry the same save");
     let settings = settled_string();
     assert!(settings.contains("http://172.25.144.1:"), "{settings}");
     assert!(
@@ -4081,6 +4088,196 @@ async fn routing_mode_keeps_the_claude_aliases() {
         "A · claude-sonnet-4-6"
     );
     assert_eq!(picker(), None);
+}
+
+/// 一张带完整配置与多模型列表的路由卡片：非 floor 字段、`modelPicker`、`modelSettings`
+/// 都存进卡片，切到路由模式时原样写入 `settings.json`。
+fn multi_model_route_card(id: &str) -> Provider {
+    let mut provider = Provider::with_id(
+        id.to_string(),
+        "Company".to_string(),
+        json!({
+            "skipWebFetchPreflight": true,
+            "attribution": { "mode": "custom" },
+            "env": {
+                "ANTHROPIC_BASE_URL": "https://company.example",
+                "ANTHROPIC_AUTH_TOKEN": "sk-company",
+                "ANTHROPIC_MODEL": "gemini-3-pro",
+                "CLAUDE_CODE_SUBAGENT_MODEL": "deepseek-v4-pro",
+                "CLAUDE_CODE_FORK_SUBAGENT": "1"
+            },
+            "modelPicker": {
+                "replaceBuiltInOptions": true,
+                "options": [
+                    { "model": "gemini-3-pro", "label": "Gemini 3 Pro" },
+                    { "model": "deepseek-v4-pro[1m]", "label": "DeepSeek V4 Pro" }
+                ]
+            },
+            "modelSettings": {
+                "gemini-3-pro": { "autoCompactWindow": 170000 },
+                "deepseek-v4-pro[1m]": { "autoCompactWindow": 850000 }
+            }
+        }),
+        None,
+    );
+    provider.meta = Some(crate::provider::ProviderMeta {
+        claude_subagent_reasoning_effort: Some("low".to_string()),
+        ..Default::default()
+    });
+    provider
+}
+
+#[tokio::test]
+#[serial]
+async fn routing_mode_writes_the_route_cards_whole_config_and_multi_model_picker() {
+    let _home = Home::new();
+    seed_settings(USER_SETTINGS);
+    let state = state_with(
+        AppType::Claude,
+        &[
+            claude("a", "https://a.example", json!({})),
+            multi_model_route_card("company"),
+        ],
+        "a",
+    )
+    .await;
+
+    ProviderService::switch(&state, AppType::Claude, "company").expect("direct company");
+    enter(&state, &AppType::Claude, false)
+        .await
+        .expect("routing");
+    let live = settings();
+
+    // 卡片原有的非 floor 字段原样写入。
+    assert_eq!(live["skipWebFetchPreflight"], json!(true));
+    assert_eq!(live["attribution"], json!({ "mode": "custom" }));
+    // 卡片自己的多模型列表与单模型自动压缩阈值原样写入。
+    assert_eq!(
+        live[CLAUDE_MODEL_PICKER],
+        json!({
+            "replaceBuiltInOptions": true,
+            "options": [
+                { "model": "gemini-3-pro", "label": "Gemini 3 Pro" },
+                { "model": "deepseek-v4-pro[1m]", "label": "DeepSeek V4 Pro" }
+            ]
+        })
+    );
+    assert_eq!(
+        live[CLAUDE_MODEL_SETTINGS],
+        json!({
+            "gemini-3-pro": { "autoCompactWindow": 170000 },
+            "deepseek-v4-pro[1m]": { "autoCompactWindow": 850000 }
+        })
+    );
+    // 连接字段换成代理地址与占位凭据；四档别名指向卡片默认模型（第一个）。
+    let proxy_url = state.proxy_service.build_proxy_urls().await.unwrap().0;
+    let env = live["env"].clone();
+    assert_eq!(env["ANTHROPIC_BASE_URL"], proxy_url.as_str());
+    assert_eq!(env["ANTHROPIC_AUTH_TOKEN"], PROXY_TOKEN_PLACEHOLDER);
+    assert_eq!(env["ANTHROPIC_MODEL"], "gemini-3-pro");
+    for role in ["HAIKU", "SONNET", "OPUS", "FABLE"] {
+        assert_eq!(
+            env[format!("ANTHROPIC_DEFAULT_{role}_MODEL")],
+            "gemini-3-pro"
+        );
+        assert_eq!(
+            env[format!("ANTHROPIC_DEFAULT_{role}_MODEL_NAME")],
+            "Gemini 3 Pro"
+        );
+    }
+    // 路由卡片自己的子代理配置原样保留（非 Claude 模型 ID 不做改写）。
+    assert_eq!(env["CLAUDE_CODE_SUBAGENT_MODEL"], "deepseek-v4-pro");
+    assert_eq!(env["CLAUDE_CODE_FORK_SUBAGENT"], "1");
+
+    // 用户在 `/model` 里选第二个模型（1M 版本）也不会被默认模型覆盖。
+    let contract = mode(&AppType::Claude).contract.unwrap();
+    let mapping = crate::proxy::model_mapper::ModelMapping::from_provider(
+        &state
+            .db
+            .get_provider_by_id("company", &AppType::Claude)
+            .unwrap()
+            .unwrap(),
+    );
+    for model in ["gemini-3-pro", "deepseek-v4-pro", "deepseek-v4-pro[1m]"] {
+        assert_eq!(mapping.map_model(model), model, "{model}");
+    }
+    assert!(!contract.key.is_empty());
+
+    exit(&state, &AppType::Claude).await.expect("exit");
+    // 退出代理回到直连卡片：连接字段写回直连那家。
+    assert_eq!(
+        settings()["env"]["ANTHROPIC_BASE_URL"],
+        "https://company.example"
+    );
+    assert_eq!(settings()["env"]["ANTHROPIC_AUTH_TOKEN"], "sk-company");
+}
+
+#[tokio::test]
+#[serial]
+async fn routing_mode_only_non_floor_changes_trigger_a_rewrite() {
+    let _home = Home::new();
+    seed_settings(USER_SETTINGS);
+    let state = state_with(
+        AppType::Claude,
+        &[claude("a", "https://a.example", json!({}))],
+        "a",
+    )
+    .await;
+    enter(&state, &AppType::Claude, false)
+        .await
+        .expect("routing");
+    let before = settled_bytes();
+    let contract_before = mode(&AppType::Claude).contract.unwrap();
+
+    // 只改非 floor 字段：投影不变，但完整字节变了，契约必须换、文件必须重写。
+    let mut a = state
+        .db
+        .get_provider_by_id("a", &AppType::Claude)
+        .unwrap()
+        .unwrap();
+    a.settings_config["skipWebFetchPreflight"] = json!(true);
+    ProviderService::update(&state, AppType::Claude, None, a).expect("update a");
+    let after = settled_bytes();
+    assert_ne!(after, before);
+    assert_eq!(settings()["skipWebFetchPreflight"], json!(true));
+    assert_ne!(
+        mode(&AppType::Claude).contract.unwrap().key,
+        contract_before.key
+    );
+
+    // 同一份配置再同步一次：字节相同，不重写。
+    let settled = settled_bytes();
+    ProviderService::switch(&state, AppType::Claude, "a").expect("switch same route");
+    assert_eq!(settled_bytes(), settled);
+}
+
+#[tokio::test]
+#[serial]
+async fn routing_mode_switching_to_a_card_with_different_non_floor_fields_rewrites() {
+    let _home = Home::new();
+    seed_settings(USER_SETTINGS);
+    let mut plain = claude("a", "https://a.example", json!({}));
+    let mut other = claude("b", "https://b.example", json!({}));
+    // 名字相同，契约投影一致；只有非 floor 字段不同。
+    other.name = plain.name.clone();
+    plain.settings_config["skipWebFetchPreflight"] = json!(true);
+    other.settings_config["attribution"] = json!({ "mode": "custom" });
+    let state = state_with(AppType::Claude, &[plain, other], "a").await;
+
+    enter(&state, &AppType::Claude, false)
+        .await
+        .expect("routing");
+    let a_bytes = settled_bytes();
+    assert_eq!(settings()["skipWebFetchPreflight"], json!(true));
+
+    ProviderService::switch(&state, AppType::Claude, "b").expect("route to b");
+    let b_bytes = settled_bytes();
+    assert_ne!(b_bytes, a_bytes);
+    assert_eq!(settings()["attribution"], json!({ "mode": "custom" }));
+    assert!(
+        settings().get("skipWebFetchPreflight").is_none(),
+        "b does not carry a's non-floor field"
+    );
 }
 
 fn codex_native(id: &str, url: &str, extra: &str, catalog: Option<Value>) -> Provider {

@@ -22,6 +22,24 @@ import { extractErrorMessage } from "@/utils/errorUtils";
 import { Switch } from "@/components/ui/switch";
 import { SettingsRow } from "./SettingsLayout";
 
+/** 下载大小：1 KB 以下按字节，1 MB 以下显示整数 KB，其余显示一位小数的 MB。 */
+export function formatDownloadSize(bytes: number): string {
+  const safe = Number.isFinite(bytes) && bytes > 0 ? bytes : 0;
+  if (safe < 1024) return `${Math.round(safe)} B`;
+  if (safe < 1024 * 1024) return `${Math.round(safe / 1024)} KB`;
+  return `${(safe / (1024 * 1024)).toFixed(1)} MB`;
+}
+
+/** 下载百分比：total 缺失或非正时返回 null，否则钳制在 0..=100。 */
+export function downloadPercent(
+  downloaded: number,
+  total: number | null | undefined,
+): number | null {
+  if (!total || total <= 0 || !Number.isFinite(total)) return null;
+  const raw = (Math.max(0, downloaded) / total) * 100;
+  return Math.min(100, Math.max(0, raw));
+}
+
 interface AboutSectionProps {
   isPortable: boolean;
   autoUpdateEnabled?: boolean;
@@ -58,6 +76,8 @@ export function AboutSection({
     autoUpdateSupported,
     autoUpdateDownloading,
     readyUpdate,
+    downloadProgress,
+    clearDownloadProgress,
     refreshAutoUpdate,
     startAutoDownload,
   } = useUpdate();
@@ -134,7 +154,9 @@ export function AboutSection({
   }, [t, updateInfo?.availableVersion, updateInfo?.releaseUrl, version]);
 
   const handleOpenGithub = useCallback(() => {
-    void settingsApi.openExternal("https://github.com/dooooraemon/cc-switch-mine");
+    void settingsApi.openExternal(
+      "https://github.com/dooooraemon/cc-switch-mine",
+    );
   }, []);
 
   const handleCheckUpdate = useCallback(async () => {
@@ -187,10 +209,34 @@ export function AboutSection({
       }
     } finally {
       setIsDownloading(false);
+      // 安装命令已返回（失败 / 版本被撤回）：清空进度，不残留假进度条
+      clearDownloadProgress();
     }
-  }, [isPortable, resetDismiss, t, updateInfo?.availableVersion]);
+  }, [
+    isPortable,
+    resetDismiss,
+    clearDownloadProgress,
+    t,
+    updateInfo?.availableVersion,
+  ]);
 
   const displayVersion = version ?? t("common.unknown");
+
+  // 命中后台已下好的本地包时直接安装，不经过下载：不应显示 0% 的假进度条。
+  const installingCached =
+    readyUpdate?.version === updateInfo?.availableVersion;
+  const showDownloadProgress =
+    (isDownloading || autoUpdateDownloading) && !installingCached;
+  const percent = downloadProgress
+    ? downloadPercent(downloadProgress.downloaded, downloadProgress.total)
+    : null;
+  const downloadedText = downloadProgress
+    ? formatDownloadSize(downloadProgress.downloaded)
+    : "";
+  const totalText =
+    downloadProgress?.total && downloadProgress.total > 0
+      ? formatDownloadSize(downloadProgress.total)
+      : "";
 
   return (
     <div className="divide-y divide-border overflow-hidden rounded-panel border border-border bg-surface">
@@ -279,6 +325,50 @@ export function AboutSection({
           {isPortable && (
             <p className="text-fg-2">{t("settings.portableUpdateHint")}</p>
           )}
+          {/* 手动更新 / 后台下载的实时进度：确定态显示百分比与已下载/总大小，
+              total 缺失时退化为不确定态 + 已下载大小 */}
+          {showDownloadProgress && (
+            <div
+              className="space-y-1.5 pt-1"
+              role="progressbar"
+              aria-label={t("settings.downloadProgressLabel")}
+              aria-valuemin={0}
+              aria-valuemax={percent === null ? undefined : 100}
+              aria-valuenow={percent === null ? undefined : Math.round(percent)}
+            >
+              <div className="flex items-center justify-between text-caption text-fg-2">
+                <span className="flex items-center gap-1.5">
+                  <Download className="h-3.5 w-3.5 shrink-0" />
+                  {t("settings.downloadingUpdate")}
+                </span>
+                {percent !== null && (
+                  <span className="tabular-nums">{Math.round(percent)}%</span>
+                )}
+              </div>
+              <div className="h-1.5 w-full overflow-hidden rounded-full bg-muted">
+                <div
+                  className={
+                    percent === null
+                      ? "h-full w-1/3 animate-pulse rounded-full bg-primary"
+                      : "h-full rounded-full bg-primary transition-all duration-200"
+                  }
+                  style={
+                    percent === null ? undefined : { width: `${percent}%` }
+                  }
+                />
+              </div>
+              <p className="text-caption tabular-nums text-fg-2">
+                {percent === null
+                  ? downloadedText
+                    ? t("settings.downloadedBytes", { size: downloadedText })
+                    : t("settings.connectingDownloadSource")
+                  : t("settings.downloadedOfTotal", {
+                      downloaded: downloadedText,
+                      total: totalText,
+                    })}
+              </p>
+            </div>
+          )}
           {/* 开关开着时说明后台下载到哪一步了，不然看上去和没开一样 */}
           {autoUpdateEnabled && autoUpdateSupported && !isPortable && (
             <>
@@ -287,7 +377,7 @@ export function AboutSection({
                   <CheckCircle2 className="h-3.5 w-3.5 shrink-0 text-success-text" />
                   {t("autoUpdate.downloadedInline")}
                 </p>
-              ) : autoUpdateDownloading ? (
+              ) : autoUpdateDownloading && !showDownloadProgress ? (
                 <p className="flex items-center gap-1.5 text-fg-2">
                   <Loader2 className="h-3.5 w-3.5 shrink-0 animate-spin" />
                   {t("autoUpdate.downloadingInline")}

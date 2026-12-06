@@ -13,6 +13,7 @@ const QUICK_TOGGLES = [
   "disableAutoUpgrade",
   "disableArtifact",
   "disableAutoModeServer",
+  "skipWebFetchPreflight",
 ] as const;
 
 interface CommonConfigEditorProps {
@@ -78,6 +79,7 @@ export function CommonConfigEditor({
         disableAutoModeServer:
           config?.env?.[CLAUDE_AUTO_MODE_SERVER_ENV] === "0" ||
           config?.env?.[CLAUDE_AUTO_MODE_SERVER_ENV] === 0,
+        skipWebFetchPreflight: config?.skipWebFetchPreflight === true,
       };
     } catch {
       return {
@@ -86,6 +88,7 @@ export function CommonConfigEditor({
         disableAutoUpgrade: false,
         disableArtifact: false,
         disableAutoModeServer: false,
+        skipWebFetchPreflight: false,
       };
     }
   }, [localValue]);
@@ -140,6 +143,13 @@ export function CommonConfigEditor({
             } else {
               delete config.env[CLAUDE_AUTO_MODE_SERVER_ENV];
               if (Object.keys(config.env).length === 0) delete config.env;
+            }
+            break;
+          case "skipWebFetchPreflight":
+            if (checked) {
+              config.skipWebFetchPreflight = true;
+            } else {
+              delete config.skipWebFetchPreflight;
             }
             break;
         }

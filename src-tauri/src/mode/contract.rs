@@ -37,6 +37,21 @@ pub fn claude(projection: &ClaudeProjection) -> Contract {
     }
 }
 
+/// Claude Code 全量覆写模式（聚合模式与路由模式都走）的契约：在 [`claude`] 的投影摘要之外
+/// 再计入最终写入的完整字节。卡片上的非 floor 字段（`skipWebFetchPreflight`、`attribution`、
+/// 自定义 `env`、`modelPicker`、`modelSettings` 等）不进投影，但它们的变化或切换到另一张仅
+/// 这些字段不同的卡片同样要触发重写；字节完全相同时仍然跳过冗余写入。
+pub fn claude_whole(projection: &ClaudeProjection, bytes: &[u8]) -> Contract {
+    let mut contract = claude(projection);
+    contract.key = key_of(&json!({
+        "app": "claude-whole",
+        "version": CONTRACT_VERSION,
+        "key": contract.key,
+        "bytes": sha256_hex(bytes),
+    }));
+    contract
+}
+
 /// Antigravity：网关块（代理地址、占位 Key、协议）和 openai 协议下的模型表。genai 的模型表由
 /// 代理现场返回，不在契约里，所以同协议换路由契约不变、不碰文件。
 pub fn agy(projection: &AgyProjection) -> Contract {
@@ -140,5 +155,34 @@ mod tests {
             contract_for(first, "http://127.0.0.1:15721").key,
             contract_for(second, "http://127.0.0.1:15721").key
         );
+    }
+
+    #[test]
+    fn whole_bytes_change_the_claude_whole_contract_even_below_the_floor() {
+        let projection = proxy_projection(
+            &ClaudeProjection::of(&json!({ "env": {
+                "ANTHROPIC_BASE_URL": "https://a.example",
+                "ANTHROPIC_AUTH_TOKEN": "sk-a"
+            }})),
+            "Route",
+            "http://127.0.0.1:15721",
+            ProxyAuth::AuthToken,
+            None,
+        );
+        let first = br#"{"skipWebFetchPreflight":true}"#;
+        let second = br#"{"skipWebFetchPreflight":false}"#;
+
+        // 投影不变：`claude` 的摘要相同，`claude_whole` 能看出字节差异。
+        let plain = claude(&projection);
+        assert_eq!(plain.key, claude(&projection).key);
+        assert_eq!(
+            claude_whole(&projection, first).key,
+            claude_whole(&projection, first).key
+        );
+        assert_ne!(
+            claude_whole(&projection, first).key,
+            claude_whole(&projection, second).key
+        );
+        assert_eq!(claude_whole(&projection, first).exclusive, plain.exclusive);
     }
 }
