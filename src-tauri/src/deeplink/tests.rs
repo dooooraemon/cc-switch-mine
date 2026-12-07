@@ -1156,7 +1156,8 @@ fn agy_deeplink_provider_config_precedence_and_validation() {
 #[test]
 #[serial_test::serial]
 fn agy_deeplink_mcp_import_merges_apps_and_writes_native_config() {
-    let _home = TempUserHome::new();
+    // 读 agy 配置目录前先隔离 home 并重载设置（TempUserHome 只改环境变量、不重载）。
+    let _home = crate::test_support::TestHome::new();
     let db = Arc::new(Database::memory().unwrap());
     let state = AppState::new(db.clone());
     let config = BASE64_URL_SAFE_NO_PAD
@@ -1184,7 +1185,7 @@ fn agy_deeplink_mcp_import_merges_apps_and_writes_native_config() {
 #[test]
 #[serial_test::serial]
 fn agy_deeplink_prompt_import_respects_activation() {
-    let _home = TempUserHome::new();
+    let _home = crate::test_support::TestHome::new();
     let state = AppState::new(Arc::new(Database::memory().unwrap()));
     let content = BASE64_URL_SAFE_NO_PAD.encode("Agy instructions");
     let path = crate::prompt_files::prompt_file_path(&AppType::Agy).unwrap();

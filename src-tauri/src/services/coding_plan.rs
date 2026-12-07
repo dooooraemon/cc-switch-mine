@@ -608,7 +608,8 @@ async fn query_minimax(api_key: &str, is_cn: bool) -> Result<SubscriptionQuota, 
 // ── ZenMux ──────────────────────────────────────────────────
 
 async fn query_zenmux(base_url: &str, api_key: &str) -> Result<SubscriptionQuota, String> {
-    let client = crate::proxy::http_client::get();
+    // 本机地址直连，远端仍跟随全局代理（见 `query_command_code_at`）。
+    let client = crate::proxy::http_client::get_for_url(base_url);
 
     let request = client
         .get(base_url)
@@ -1247,7 +1248,8 @@ fn parse_command_code_quota(
 }
 
 async fn query_command_code_at(base_url: &str, api_key: &str) -> Result<SubscriptionQuota, String> {
-    let client = crate::proxy::http_client::get();
+    // 本机地址直连（系统代理会把本地测试服务器的失败变成 502），远端仍跟随全局代理。
+    let client = crate::proxy::http_client::get_for_url(base_url);
 
     let whoami = match fetch_command_code_json(
         &client,

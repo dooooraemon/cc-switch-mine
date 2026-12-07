@@ -14,7 +14,7 @@ use crate::support::{
 use std::collections::HashMap;
 
 fn settings_path(home: &Path) -> PathBuf {
-    home.join(".cc-switch").join("settings.json")
+    home.join(".cc-switch-mine").join("settings.json")
 }
 
 #[test]
@@ -825,8 +825,8 @@ fn switch_provider_updates_claude_live_and_state() {
     );
     assert_eq!(
         live_after["workspace"],
-        json!({ "path": "/tmp/workspace" }),
-        "non-key settings in live stay where they are"
+        json!({ "path": "/tmp/new-workspace" }),
+        "the new card's whole config (including non-key settings) replaces live"
     );
 
     let new_provider = providers.get("new-provider").expect("new provider exists");
@@ -844,7 +844,7 @@ fn switch_provider_updates_claude_live_and_state() {
     // 验证数据已持久化到数据库
     let home_dir = std::env::var("HOME").expect("HOME should be set by ensure_test_home");
     let db_path = std::path::Path::new(&home_dir)
-        .join(".cc-switch")
+        .join(".cc-switch-mine")
         .join("cc-switch.db");
     assert!(
         db_path.exists(),

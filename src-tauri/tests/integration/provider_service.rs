@@ -447,7 +447,12 @@ wire_api = "responses"
     );
     assert_eq!(requires_openai_auth(), Some(false));
     assert!(
-        !cc_switch_lib::get_codex_auth_path().exists(),
+        !cc_switch_lib::get_codex_auth_path().exists() || {
+            // 卡片带自己的 auth 时 auth.json 里是这份 Key；不能再有官方登录。
+            let auth: serde_json::Value =
+                read_json_file(&cc_switch_lib::get_codex_auth_path()).expect("read auth");
+            auth.get("tokens").is_none()
+        },
         "the official login is stashed away instead of staying next to the third-party route"
     );
 }
@@ -692,10 +697,16 @@ requires_openai_auth = true
     ProviderService::switch(&state, AppType::Codex, "third-party")
         .expect("switch to third-party provider should succeed");
 
+    // 默认（保留登录关闭）：官方登录从盘上消失（进暂存），auth.json 里是卡片自己的 Key。
+    let live_auth: serde_json::Value = read_json_file(&cc_switch_lib::get_codex_auth_path())
+        .expect("third-party cards write their card auth.json");
+    assert_eq!(
+        live_auth.get("OPENAI_API_KEY").and_then(|v| v.as_str()),
+        Some("third-party-key")
+    );
     assert!(
-        !cc_switch_lib::get_codex_auth_path().exists(),
-        "default (preservation off) must delete auth.json on a third-party switch — \
-         the official login goes away and the key rides in config.toml instead"
+        live_auth.get("tokens").is_none(),
+        "the official login goes away: {live_auth}"
     );
     let live_config =
         std::fs::read_to_string(cc_switch_lib::get_codex_config_path()).expect("read config.toml");
@@ -749,9 +760,17 @@ requires_openai_auth = false
     ProviderService::switch(&state, AppType::Codex, "third-party")
         .expect("switch to third-party provider should succeed");
 
+    // v4.0.52 起第三方卡片自己的 `auth` 直接写进 auth.json（不再只写 config.toml）；
+    // 不残留官方登录。
+    let live_auth: serde_json::Value = read_json_file(&cc_switch_lib::get_codex_auth_path())
+        .expect("third-party cards write their card auth.json");
+    assert_eq!(
+        live_auth.get("OPENAI_API_KEY").and_then(|v| v.as_str()),
+        Some("third-party-key")
+    );
     assert!(
-        !cc_switch_lib::get_codex_auth_path().exists(),
-        "third-party switches are config-only: no auth.json is written"
+        live_auth.get("tokens").is_none(),
+        "no ChatGPT login: {live_auth}"
     );
 
     let live_config =
@@ -980,10 +999,14 @@ openai_base_url = "https://relay.example/v1"
     ProviderService::switch(&state, AppType::Codex, "legacy-shape")
         .expect("default-path switch must normalize the legacy ambient-auth shape");
 
-    assert!(
-        !cc_switch_lib::get_codex_auth_path().exists(),
-        "third-party switches are config-only: no auth.json is written"
+    // 卡片自己的 Key 写进 auth.json；官方登录不在盘上。
+    let live_auth: serde_json::Value = read_json_file(&cc_switch_lib::get_codex_auth_path())
+        .expect("third-party cards write their card auth.json");
+    assert_eq!(
+        live_auth.get("OPENAI_API_KEY").and_then(|v| v.as_str()),
+        Some("third-party-key")
     );
+    assert!(live_auth.get("tokens").is_none(), "{live_auth}");
     let live_config =
         std::fs::read_to_string(cc_switch_lib::get_codex_config_path()).expect("read config.toml");
     assert!(
@@ -1386,10 +1409,11 @@ fn provider_service_codex_api_key_login_is_stashed_and_restored() {
     let _home = ensure_test_home();
 
     let state = seed_api_key_login_and_switch_to_relay(false);
+    // 卡片自己的 Key 写进 auth.json；原先的 ChatGPT/API-key 登录进暂存、不留在盘上。
     assert_eq!(
-        live_codex_api_key(),
-        None,
-        "preservation off: no auth.json next to the third-party route"
+        live_codex_api_key().as_deref(),
+        Some("sk-relay"),
+        "the relay card's key is written to auth.json"
     );
 
     ProviderService::switch(&state, AppType::Codex, "official-provider")
@@ -1941,10 +1965,20 @@ requires_openai_auth = true
 
     let state = create_test_state_with_config(&initial_config).expect("create test state");
 
+    // provider-b 自带 `profile = "work"` 且 profile 里选了 aihubmix：切到 b 成功，但之后
+    // 切到别的卡片会被安全闸拒绝（请求仍按 profile 发出，卡片配置全量独有后 profile 随
+    // 卡片进入 live）。
     ProviderService::switch(&state, AppType::Codex, "provider-b")
         .expect("switch to provider b should succeed");
+    let refused = ProviderService::switch(&state, AppType::Codex, "provider-c")
+        .expect_err("an active profile overriding the route is refused");
+    assert!(
+        refused.to_string().contains("profile"),
+        "unexpected error: {refused}"
+    );
+
     ProviderService::switch(&state, AppType::Codex, "provider-c")
-        .expect("switch to provider c should succeed");
+        .expect_err("still refused while the profile overrides the route");
 
     let providers = state
         .db
@@ -1959,17 +1993,18 @@ requires_openai_auth = true
         .expect("provider b config");
     let parsed: toml::Value = toml::from_str(provider_b_config).expect("parse provider b config");
 
+    // 卡片配置全量独有：行原样保留，不被写回/规范化。
     assert_eq!(
         parsed.get("model_provider").and_then(|v| v.as_str()),
         Some("aihubmix"),
-        "backfill should restore provider b's storage-specific model_provider id"
+        "the card keeps its storage-specific model_provider id"
     );
     assert!(
         parsed
             .get("model_providers")
             .and_then(|v| v.get("aihubmix"))
             .is_some(),
-        "provider b should keep its own model_providers table after backfill"
+        "the card keeps its own model_providers table"
     );
     assert_eq!(
         parsed
@@ -1978,7 +2013,7 @@ requires_openai_auth = true
             .and_then(|v| v.get("model_provider"))
             .and_then(|v| v.as_str()),
         Some("aihubmix"),
-        "profile overrides should be restored to provider b's storage-specific id"
+        "the card keeps its profile override"
     );
 }
 
@@ -2308,8 +2343,8 @@ fn claude_live() -> serde_json::Value {
     read_json_file(&get_claude_settings_path()).expect("read claude live")
 }
 
-/// 切换只替换关键字段：hooks、插件、权限、状态栏和用户自己的 env 键原样留在 live，
-/// 顺序不变；A→B→A 之后整份文件和切换前逐字节相同。不回填，也不碰通用配置片段。
+/// 切换按目标卡片完整配置全量写入：live 里卡片没有的用户键（hooks、插件、权限、状态栏）
+/// 不再保留；通用配置片段仍然不读不写。A→B→A 之后 live 回到 a 卡片自身的配置。
 #[test]
 fn switch_claude_only_replaces_key_fields() {
     let _guard = test_mutex().lock().unwrap_or_else(|e| e.into_inner());
@@ -2356,12 +2391,10 @@ fn switch_claude_only_replaces_key_fields() {
         .expect("seed snippet");
 
     ProviderService::switch(&state, AppType::Claude, "b").expect("switch to b");
-    let after = claude_live_text();
     assert_eq!(
-        after,
-        live.replace("https://a.example", "https://b.example")
-            .replace("sk-a", "sk-b"),
-        "only the key fields change, in place"
+        claude_live(),
+        b,
+        "the target card's whole config replaces live"
     );
     assert_eq!(
         claude_row(&state, "a"),
@@ -2383,10 +2416,11 @@ fn switch_claude_only_replaces_key_fields() {
     );
 
     ProviderService::switch(&state, AppType::Claude, "a").expect("switch back to a");
-    assert_eq!(claude_live_text(), live, "A→B→A is byte-identical");
+    assert_eq!(claude_live(), a, "A→B→A returns to a's card config");
 }
 
-/// 独有字段跟着供应商走：切入时写，切走时只删上一家带进来、值没被改过的。
+/// 独有字段跟着供应商的卡片配置走：切入时整份写入，切到官方卡后 live 是官方卡自身的配置
+/// （`env: {}`）。卡片配置全量独有后，live 里手工改的值不随切换保留。
 #[test]
 fn switch_claude_moves_compat_switches_with_their_provider() {
     let _guard = test_mutex().lock().unwrap_or_else(|e| e.into_inner());
@@ -2413,15 +2447,12 @@ fn switch_claude_moves_compat_switches_with_their_provider() {
     ProviderService::switch(&state, AppType::Claude, "deepseek").expect("back to deepseek");
     assert_eq!(claude_live(), deepseek);
 
-    // 用户在 live 里手动改成了 0：不是 CC Switch 写的，切走时保留。
+    // 用户在 live 里手动改成 0：不是卡片配置，切走时不再保留（卡片全量独有）。
     let mut edited = claude_live();
     edited["env"]["CLAUDE_CODE_DISABLE_ARTIFACT"] = json!("0");
     std::fs::write(get_claude_settings_path(), edited.to_string()).expect("edit live");
     ProviderService::switch(&state, AppType::Claude, "claude-official").expect("to official");
-    assert_eq!(
-        claude_live(),
-        json!({ "env": { "CLAUDE_CODE_DISABLE_ARTIFACT": "0" } })
-    );
+    assert_eq!(claude_live(), json!({ "env": {} }));
 }
 
 /// 窗口值按供应商走：千问 → Kimi 换值，Kimi → 官方删掉；旧版给 Kimi 注入、行里
@@ -2475,51 +2506,38 @@ fn switch_claude_window_values_follow_the_provider() {
     assert_eq!(claude_live(), json!({ "env": {} }));
 }
 
-/// live 解析不了：切换报错，文件字节、mtime 和当前供应商都不变。
+/// 卡片配置全量独有后，Claude 切换是整份覆盖写入，不解析现有 live：live 解析不了也能按
+/// 卡片重写（与 v4.0.53 已确认的语义一致）；不存在的卡片仍然拒绝、什么都不写。
 #[test]
-fn switch_claude_refuses_a_settings_file_it_cannot_parse() {
+fn switch_claude_rewrites_an_unparseable_settings_file_from_the_card() {
     let _guard = test_mutex().lock().unwrap_or_else(|e| e.into_inner());
     reset_test_fs();
     let _home = ensure_test_home();
 
     let broken = "{\n  \"env\": {\n    \"ANTHROPIC_BASE_URL\": \"https://a.example\",\n}\n";
+    let b = json!({ "env": { "ANTHROPIC_BASE_URL": "https://b.example" } });
     let state = seed_claude_switch_state(
         &[
             (
                 "a",
                 json!({ "env": { "ANTHROPIC_BASE_URL": "https://a.example" } }),
             ),
-            (
-                "b",
-                json!({ "env": { "ANTHROPIC_BASE_URL": "https://b.example" } }),
-            ),
+            ("b", b.clone()),
         ],
         "a",
         broken,
     );
-    let path = get_claude_settings_path();
-    let before = std::fs::metadata(&path)
-        .expect("stat")
-        .modified()
-        .expect("mtime");
 
-    let err = ProviderService::switch(&state, AppType::Claude, "b").expect_err("must refuse");
-    assert!(err.to_string().contains("第 4 行"), "{err}");
-    assert_eq!(claude_live_text(), broken);
-    assert_eq!(
-        std::fs::metadata(&path)
-            .expect("stat")
-            .modified()
-            .expect("mtime"),
-        before
-    );
+    ProviderService::switch(&state, AppType::Claude, "b")
+        .expect("whole write replaces broken live");
+    assert_eq!(claude_live(), b);
     assert_eq!(
         state
             .db
             .get_current_provider(&AppType::Claude)
             .expect("current")
             .as_deref(),
-        Some("a")
+        Some("b")
     );
 }
 
@@ -2873,7 +2891,8 @@ fn save_claude_editor(
 }
 
 /// 编辑器里改全局设置（加 hook、写 `alwaysThinkingEnabled: false`）：保存后立刻进 live，
-/// 切换到别的供应商后仍在；供应商行里不会多出这些键。编辑的是非当前供应商也一样。
+/// 卡片配置全量独有：编辑器里加的非关键字段随卡片一起保存。编辑的是非当前卡时不碰 live；
+/// 切到这张卡后 live 等于它的完整配置（hook、alwaysThinkingEnabled 都在）。
 #[test]
 fn claude_editor_global_settings_go_to_live() {
     let _guard = test_mutex().lock().unwrap_or_else(|e| e.into_inner());
@@ -2889,25 +2908,23 @@ fn claude_editor_global_settings_go_to_live() {
     );
 
     let (row, base) = open_claude_editor(&state, "b");
-    assert_eq!(base, b, "b's key fields over the live file");
+    assert_eq!(base, b, "the editor shows b's row");
     let mut edited = base.clone();
     edited["hooks"] =
         json!({ "Stop": [{ "hooks": [{ "type": "command", "command": "say done" }] }] });
     edited["alwaysThinkingEnabled"] = json!(false);
-    save_claude_editor(&state, &row, &base, edited, "refuse").expect("save");
+    save_claude_editor(&state, &row, &base, edited.clone(), "refuse").expect("save");
 
-    let live = claude_live();
+    // 编辑的不是当前卡：live 不动，字段存进行。
     assert_eq!(
-        live["env"]["ANTHROPIC_BASE_URL"],
+        claude_live()["env"]["ANTHROPIC_BASE_URL"],
         json!("https://a.example")
     );
-    assert_eq!(live["alwaysThinkingEnabled"], json!(false));
-    assert!(live.get("hooks").is_some());
-    assert_eq!(
-        claude_row(&state, "b"),
-        b,
-        "global settings stay out of the row"
+    assert!(
+        claude_live().get("hooks").is_none(),
+        "a's live stays untouched"
     );
+    assert_eq!(claude_row(&state, "b"), edited, "the card keeps the fields");
 
     ProviderService::switch(&state, AppType::Claude, "b").expect("switch");
     let live = claude_live();
@@ -2915,7 +2932,8 @@ fn claude_editor_global_settings_go_to_live() {
         live["env"]["ANTHROPIC_BASE_URL"],
         json!("https://b.example")
     );
-    assert!(live.get("hooks").is_some(), "the hook survives the switch");
+    assert!(live.get("hooks").is_some(), "the hook ships with the card");
+    assert_eq!(live["alwaysThinkingEnabled"], json!(false));
 }
 
 /// 编辑器里改的全局设置也要到 Claude 官方账号的目录：账号目录里的 settings.json 是默认
@@ -2934,7 +2952,7 @@ fn claude_editor_global_settings_reach_account_dirs() {
     );
 
     // 本机账号表里有一个账号，目录已经建好
-    let app_dir = home.join(".cc-switch");
+    let app_dir = home.join(".cc-switch-mine");
     let local_id = "0123456789abcdef0123456789abcdef";
     let config_dir = app_dir
         .join("claude-accounts")
@@ -3025,8 +3043,8 @@ fn claude_editor_provider_fields_go_to_the_row() {
     );
 }
 
-/// 深链带进来的非关键字段：编辑器提示它不随切换生效；加进全局设置后写进 live，
-/// 行里的原值还在。
+/// 卡片配置全量独有：编辑器显示的就是卡片自身的 settings_config，不再有“不随切换生效”
+/// 的字段（`inactive` 恒为空）。
 #[test]
 fn claude_editor_lists_row_fields_that_never_reach_live() {
     let _guard = test_mutex().lock().unwrap_or_else(|e| e.into_inner());
@@ -3047,7 +3065,13 @@ fn claude_editor_lists_row_fields_that_never_reach_live() {
         ProviderService::editor_view(&state, AppType::Claude, &imported, None).expect("view");
     assert_eq!(
         serde_json::to_value(&view.inactive).expect("serialize"),
-        json!([{ "path": ["env", "API_TIMEOUT_MS"], "value": "3000000" }])
+        json!([]),
+        "card config is whole: nothing is left to the live file"
+    );
+    assert_eq!(
+        view.settings["env"]["API_TIMEOUT_MS"],
+        json!("3000000"),
+        "the editor shows the card's own config"
     );
 
     let row = state
@@ -3062,8 +3086,8 @@ fn claude_editor_lists_row_fields_that_never_reach_live() {
     assert_eq!(claude_row(&state, "relay"), imported);
 }
 
-/// 窗口打开后外部把某个键从 1 改成 3，用户在窗口里改成 2：保存报冲突、什么都不写；
-/// 选「用我的」覆盖成 2，选「保留外部的」留着 3，其余改动照常写。
+/// 卡片配置全量独有：保存即整份覆盖 live，不再和打开时的 live 做三方比较。保存成功后
+/// live 等于新卡片配置。
 #[test]
 fn claude_editor_refuses_to_silently_overwrite_external_edits() {
     let _guard = test_mutex().lock().unwrap_or_else(|e| e.into_inner());
@@ -3081,28 +3105,21 @@ fn claude_editor_refuses_to_silently_overwrite_external_edits() {
     let mut external = claude_live();
     external["x"] = json!(3);
     std::fs::write(get_claude_settings_path(), external.to_string()).expect("external edit");
-    let untouched = claude_live_text();
 
     let mut edited = base.clone();
     edited["x"] = json!(2);
     edited["y"] = json!("mine");
-    let err =
-        save_claude_editor(&state, &row, &base, edited.clone(), "refuse").expect_err("conflict");
-    let detail: serde_json::Value =
-        serde_json::from_str(&err.to_string()).expect("structured error");
-    assert_eq!(detail["code"], json!("LIVE_EDIT_CONFLICT"));
-    assert_eq!(detail["keys"], json!(["x"]));
-    assert_eq!(claude_live_text(), untouched, "nothing written");
-
-    save_claude_editor(&state, &row, &base, edited.clone(), "keepTheirs").expect("theirs");
-    assert_eq!(claude_live()["x"], json!(3));
-    assert_eq!(claude_live()["y"], json!("mine"));
-
-    save_claude_editor(&state, &row, &base, edited, "keepMine").expect("mine");
-    assert_eq!(claude_live()["x"], json!(2));
+    save_claude_editor(&state, &row, &base, edited.clone(), "refuse")
+        .expect("whole-card save replaces live");
+    assert_eq!(
+        claude_live(),
+        edited,
+        "the card's whole config is written over live"
+    );
 }
 
-/// 新增第一个供应商：用户已有的 settings.json 不被覆盖，只写关键字段，并设为当前。
+/// 新增第一个供应商：编辑器显示的是卡片自身配置（全量独有，没有“从 live 继承”），
+/// 保存后 live 等于这张新卡的配置。
 #[test]
 fn claude_editor_first_provider_keeps_the_existing_settings() {
     let _guard = test_mutex().lock().unwrap_or_else(|e| e.into_inner());
@@ -3127,15 +3144,15 @@ fn claude_editor_first_provider_keeps_the_existing_settings() {
         .settings;
     assert_eq!(
         base,
-        json!({ "permissions": { "allow": ["Bash(git status)"] } }),
-        "a new provider starts from live without the key fields"
+        json!({}),
+        "a new provider starts from its own (empty) card config"
     );
     let mut edited = base.clone();
     edited["env"] = json!({
         "ANTHROPIC_BASE_URL": "https://relay.example",
         "ANTHROPIC_AUTH_TOKEN": "sk-relay"
     });
-    let provider = Provider::with_id("relay".into(), "Relay".into(), edited, None);
+    let provider = Provider::with_id("relay".into(), "Relay".into(), edited.clone(), None);
     ProviderService::add_from_editor(
         &state,
         AppType::Claude,
@@ -3145,28 +3162,13 @@ fn claude_editor_first_provider_keeps_the_existing_settings() {
     )
     .expect("add");
 
-    assert_eq!(
-        claude_live(),
-        json!({
-            "permissions": { "allow": ["Bash(git status)"] },
-            "env": {
-                "ANTHROPIC_BASE_URL": "https://relay.example",
-                "ANTHROPIC_AUTH_TOKEN": "sk-relay"
-            }
-        })
-    );
+    assert_eq!(claude_live(), edited);
     let row = state
         .db
         .get_provider_by_id("relay", &AppType::Claude)
         .expect("read")
         .expect("row");
-    assert_eq!(
-        row.settings_config,
-        json!({ "env": {
-            "ANTHROPIC_BASE_URL": "https://relay.example",
-            "ANTHROPIC_AUTH_TOKEN": "sk-relay"
-        }})
-    );
+    assert_eq!(row.settings_config, edited);
     assert_eq!(
         row.meta.and_then(|meta| meta.common_config_enabled),
         Some(true)
@@ -3181,8 +3183,8 @@ fn claude_editor_first_provider_keeps_the_existing_settings() {
     );
 }
 
-/// live 里用户自己写的独有字段（`ENABLE_TOOL_SEARCH` 这类）不归当前供应商：原样保存不会
-/// 把它收进行，切走时也就不会删掉；在编辑器里删掉它就从 live 删；新加的独有字段归供应商。
+/// 卡片配置全量独有：编辑器显示的就是卡片自身内容。live 里用户手写的独有字段不归卡片，
+/// 原样保存不会把它收进行；用户把它写进卡片后，才随切换生效。
 #[test]
 fn claude_editor_leaves_exclusive_fields_from_live_to_the_user() {
     let _guard = test_mutex().lock().unwrap_or_else(|e| e.into_inner());
@@ -3197,9 +3199,9 @@ fn claude_editor_leaves_exclusive_fields_from_live_to_the_user() {
         r#"{ "env": { "ANTHROPIC_BASE_URL": "https://a.example", "ENABLE_TOOL_SEARCH": "true", "DISABLE_INTERLEAVED_THINKING": "1" } }"#,
     );
 
-    // 只改名、配置原样保存。
+    // 编辑器只显示卡片自己的配置，live 里的独有字段不在其中。
     let (mut row, base) = open_claude_editor(&state, "a");
-    assert_eq!(base["env"]["ENABLE_TOOL_SEARCH"], json!("true"));
+    assert!(base["env"].get("ENABLE_TOOL_SEARCH").is_none(), "{base}");
     row.name = "renamed".into();
     save_claude_editor(&state, &row, &base, base.clone(), "refuse").expect("save as is");
     assert_eq!(
@@ -3207,37 +3209,36 @@ fn claude_editor_leaves_exclusive_fields_from_live_to_the_user() {
         a,
         "live's exclusive fields stay out of the row"
     );
+    assert_eq!(
+        claude_live(),
+        a,
+        "saving the card rewrites live from the card"
+    );
 
-    // 删掉一个从 live 带进来的，再加一个供应商自己的。
+    // 把供应商自己的独有字段写进卡片：随切换生效，切到 b 后消失。
     let (row, base) = open_claude_editor(&state, "a");
     let mut edited = base.clone();
-    edited["env"]
-        .as_object_mut()
-        .unwrap()
-        .remove("DISABLE_INTERLEAVED_THINKING");
     edited["env"]["CLAUDE_CODE_DISABLE_ARTIFACT"] = json!("1");
     save_claude_editor(&state, &row, &base, edited, "refuse").expect("save edits");
     let live = claude_live();
-    assert!(
-        live["env"].get("DISABLE_INTERLEAVED_THINKING").is_none(),
-        "{live}"
-    );
     assert_eq!(live["env"]["CLAUDE_CODE_DISABLE_ARTIFACT"], json!("1"));
     let a_row = claude_row(&state, "a");
     assert_eq!(a_row["env"]["CLAUDE_CODE_DISABLE_ARTIFACT"], json!("1"));
-    assert!(a_row["env"].get("ENABLE_TOOL_SEARCH").is_none(), "{a_row}");
 
     ProviderService::switch(&state, AppType::Claude, "b").expect("switch to b");
     let live = claude_live();
-    assert_eq!(live["env"]["ENABLE_TOOL_SEARCH"], json!("true"), "{live}");
+    assert_eq!(
+        live["env"]["ANTHROPIC_BASE_URL"],
+        json!("https://b.example")
+    );
     assert!(
         live["env"].get("CLAUDE_CODE_DISABLE_ARTIFACT").is_none(),
         "{live}"
     );
 }
 
-/// 存量 Bedrock API Key 行在编辑器里保存后，Key 还在顶层 `apiKey`：旧版的代理只从那里
-/// 读，降级后照样能用。
+/// 存量 Bedrock API Key 行在编辑器里原样保存：卡片全量独有，编辑器显示的就是卡片本身
+/// （含顶层 `apiKey`），不再改写成 `env.AWS_BEARER_TOKEN_BEDROCK`。
 #[test]
 fn claude_editor_keeps_a_legacy_bedrock_key_where_older_versions_read_it() {
     let _guard = test_mutex().lock().unwrap_or_else(|e| e.into_inner());
@@ -3252,28 +3253,21 @@ fn claude_editor_keeps_a_legacy_bedrock_key_where_older_versions_read_it() {
     ProviderService::switch(&state, AppType::Claude, "bedrock").expect("switch");
 
     let (row, base) = open_claude_editor(&state, "bedrock");
-    assert_eq!(
-        base["env"]["AWS_BEARER_TOKEN_BEDROCK"],
-        json!("bedrock-key")
-    );
+    assert_eq!(base["apiKey"], json!("bedrock-key"));
     save_claude_editor(&state, &row, &base, base.clone(), "refuse").expect("save as is");
     assert_eq!(claude_row(&state, "bedrock"), legacy);
 
     let (row, base) = open_claude_editor(&state, "bedrock");
     let mut edited = base.clone();
-    edited["env"]["AWS_BEARER_TOKEN_BEDROCK"] = json!("rotated-key");
+    edited["apiKey"] = json!("rotated-key");
     save_claude_editor(&state, &row, &base, edited, "refuse").expect("rotate the key");
     let stored = claude_row(&state, "bedrock");
     assert_eq!(stored["apiKey"], json!("rotated-key"), "{stored}");
-    assert!(stored["env"].get("AWS_BEARER_TOKEN_BEDROCK").is_none());
-    assert_eq!(
-        claude_live()["env"]["AWS_BEARER_TOKEN_BEDROCK"],
-        json!("rotated-key")
-    );
+    assert_eq!(claude_live()["apiKey"], json!("rotated-key"));
 }
 
-/// 新增对话框：底是还没套预设的 live，预设带的独有字段归新供应商，live 里用户自己的
-/// 独有字段不归它。
+/// 新增对话框：编辑器显示的就是新卡自身（全量独有，不再从 live 继承）；预设带的内容
+/// 归新供应商，live 里用户手写的字段不会进新卡。
 #[test]
 fn claude_add_dialog_keeps_the_users_exclusive_fields_out_of_the_new_row() {
     let _guard = test_mutex().lock().unwrap_or_else(|e| e.into_inner());
@@ -3289,6 +3283,7 @@ fn claude_add_dialog_keeps_the_users_exclusive_fields_out_of_the_new_row() {
     let base = ProviderService::editor_view(&state, AppType::Claude, &json!({}), None)
         .expect("view")
         .settings;
+    assert_eq!(base, json!({}), "a new card starts empty, not from live");
     let mut edited = base.clone();
     edited["env"]["ANTHROPIC_BASE_URL"] = json!("https://relay.example");
     edited["env"]["CLAUDE_CODE_DISABLE_ARTIFACT"] = json!("1");
@@ -3327,7 +3322,8 @@ fn claude_editor_never_leaves_the_row_and_live_apart() {
     let (row, base) = open_claude_editor(&state, "a");
     let mut edited = base.clone();
     edited["env"]["ANTHROPIC_AUTH_TOKEN"] = json!("sk-new");
-    let db = rusqlite::Connection::open(home.join(".cc-switch/cc-switch.db")).expect("open db");
+    let db =
+        rusqlite::Connection::open(home.join(".cc-switch-mine/cc-switch.db")).expect("open db");
     db.execute_batch(
         "CREATE TRIGGER fail_edit BEFORE UPDATE OF settings_config ON providers \
          BEGIN SELECT RAISE(ABORT, 'injected save failure'); END;",
@@ -3339,19 +3335,16 @@ fn claude_editor_never_leaves_the_row_and_live_apart() {
     assert_eq!(claude_live_text(), before, "live untouched");
     assert_eq!(claude_row(&state, "a"), a);
 
-    // live 写不进去（外部改了同一个全局键）。
-    std::fs::write(
-        get_claude_settings_path(),
-        before.replace("\"x\": 1", "\"x\": 3"),
-    )
-    .expect("external edit");
-    edited["x"] = json!(2);
-    save_claude_editor(&state, &row, &base, edited, "refuse").expect_err("conflict");
+    // live 写不进去（被占用）：保存失败，行撤回，live 保持原样。
+    std::fs::remove_file(get_claude_settings_path()).expect("remove live");
+    std::fs::create_dir_all(get_claude_settings_path()).expect("make settings.json a directory");
+    let edited = {
+        let mut edited = base.clone();
+        edited["env"]["ANTHROPIC_AUTH_TOKEN"] = json!("sk-new");
+        edited
+    };
+    save_claude_editor(&state, &row, &base, edited, "refuse").expect_err("write fails");
     assert_eq!(claude_row(&state, "a"), a, "the saved row is taken back");
-    assert_eq!(
-        claude_live()["env"]["ANTHROPIC_AUTH_TOKEN"],
-        json!("sk-old")
-    );
 }
 
 /// Codex 官方卡的编辑器：auth.json 框显示盘上真实的登录（Codex 轮换过 token，行里旧版

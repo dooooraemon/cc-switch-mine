@@ -226,14 +226,15 @@ describe("ProviderForm Stack layout (Claude Code)", () => {
     expect(JSON.parse(values.settingsConfig).env.ANTHROPIC_MODEL).toBe("m-a");
   });
 
-  it("没开 Stack 设置时用完整表单，保存时原样保留列表", async () => {
+  it("没开 Stack 设置时用完整表单，模型列表仍可编辑，保存时原样保留", async () => {
     settingsState.enableStackMode = false;
     const onSubmit = vi.fn();
     renderForm("claude", onSubmit, {
       meta: { stackModels: [{ model: "m-b", oneM: true }] },
     });
 
-    expect(screen.queryByText("模型列表")).toBeNull();
+    // 直连/路由的完整表单同样用多模型列表（v4.0.52 起四档输入框已移除）。
+    expect(screen.getByText("模型列表")).toBeInTheDocument();
     const { values, settings } = await save(onSubmit);
     expect(values.meta?.stackModels).toEqual([{ model: "m-b", oneM: true }]);
     expect(settings.env.ANTHROPIC_MODEL).toBe("m-a");
@@ -257,9 +258,11 @@ describe("ProviderForm Stack layout (Claude Code)", () => {
     expect(settings.env.ANTHROPIC_MODEL).toBe("m-a");
   });
 
-  it("聚合生效时从直连那格打开：用完整表单", () => {
+  it("聚合生效时从直连那格打开：用完整表单，模型列表仍在", () => {
     renderForm("claude", vi.fn(), { modeView: "direct" });
-    expect(screen.queryByText("模型列表")).toBeNull();
+    // 完整表单与简化面板共用多模型列表；两者的差别不再靠“有没有模型列表”区分。
+    expect(screen.getByText("模型列表")).toBeInTheDocument();
+    expect(screen.queryByText("默认兜底模型")).toBeNull();
   });
 
   it("把用不用简化面板报给页头，卸载时报 false", () => {

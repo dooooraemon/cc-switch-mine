@@ -142,22 +142,34 @@ const USER_SETTINGS: &str = r#"{
 }
 "#;
 
-/// 回到直连后：值和用户的原文件相同；非关键字段的顺序不变（关键字段可能挪到末尾）。
+/// 直连模式下 live 原样不动：用户 live 未经切换写入的情形。
+fn assert_live_untouched() {
+    assert_eq!(
+        settled_string(),
+        USER_SETTINGS,
+        "direct mode only records the pointer; the live file stays untouched"
+    );
+}
+
+/// 回到直连卡片 `a` 的完整配置：卡片配置全量独有后，退出代理写回的是直连卡片自身的
+/// `settings.json`，live 里原来的用户字段（`hooks`、`permissions`、`DISABLE_TELEMETRY`）
+/// 不再保留。
 fn assert_back_to_user_settings() {
-    let original: Value = serde_json::from_str(USER_SETTINGS).unwrap();
     let live = settings();
-    assert_eq!(live, original);
-    let keys = |value: &Value| -> Vec<String> {
-        value
-            .as_object()
-            .unwrap()
-            .keys()
-            .filter(|key| !crate::live::floor::claude_floor_env(key))
-            .cloned()
-            .collect()
-    };
-    assert_eq!(keys(&live), keys(&original));
-    assert_eq!(keys(&live["env"]), keys(&original["env"]));
+    assert_eq!(
+        live,
+        json!({
+            "env": {
+                "ANTHROPIC_BASE_URL": "https://a.example",
+                "ANTHROPIC_AUTH_TOKEN": "sk-a",
+                "ANTHROPIC_MODEL": "claude-sonnet-4-6"
+            }
+        })
+    );
+    // 用户 live 里的非关键字段不再随切换保留：退出后只有直连卡片自己的键。
+    assert!(live.get("hooks").is_none(), "{live}");
+    assert!(live.get("permissions").is_none(), "{live}");
+    assert!(live["env"].get("DISABLE_TELEMETRY").is_none(), "{live}");
 }
 
 /// 路由模式也按卡片完整配置全量写入：进入后 `settings.json` 以路由卡片为底，卡片没有的
@@ -897,7 +909,10 @@ async fn startup_moves_legacy_takeover_state_over_to_the_modes() {
                 .is_none(),
             "the old version would replay a leftover backup row after a downgrade"
         );
-        let drained = home.dir.path().join(".cc-switch/backups/proxy-live-backup");
+        let drained = home
+            .dir
+            .path()
+            .join(".cc-switch-mine/backups/proxy-live-backup");
         assert_eq!(
             fs::read_dir(&drained).unwrap().count(),
             1,
@@ -905,14 +920,17 @@ async fn startup_moves_legacy_takeover_state_over_to_the_modes() {
         );
         let migrated = mode(&AppType::Claude);
         let live = settings();
-        assert_eq!(live["hooks"], json!({}));
         if enabled {
             assert!(migrated.is_proxy() && migrated.attached);
+            // 路由模式也是卡片全量写入：live 以路由卡片 a 为底，用户 live 的 `hooks` 不保留。
+            assert!(live.get("hooks").is_none(), "{live}");
             let proxy_url = state.proxy_service.build_proxy_urls().await.unwrap().0;
             assert_eq!(live["env"]["ANTHROPIC_BASE_URL"], proxy_url.as_str());
             exit(&state, &AppType::Claude).await.unwrap();
         } else {
+            // 直连模式迁移不写客户端文件：用户原来的 live 原样保留。
             assert_eq!(migrated.mode, Some(Mode::Direct));
+            assert_eq!(live["hooks"], json!({}));
             assert_eq!(live["env"]["ANTHROPIC_BASE_URL"], "https://a.example");
             assert_eq!(live["env"]["ANTHROPIC_AUTH_TOKEN"], "sk-a");
             assert!(!state.proxy_service.is_running().await);
@@ -1671,7 +1689,16 @@ async fn codex_switch_crash_rolls_every_file_forward() {
         assert!(crashed.is_err(), "{point}");
 
         crate::mode::operation::recover_on_startup(&state.db);
-        assert!(!codex_auth_path().exists(), "{point}: auth.json deleted");
+        // 卡片 b 的 `auth`（`sk-b`）前滚写进 auth.json；ChatGPT 登录已进暂存，盘上没有。
+        assert_eq!(
+            codex_login_file(),
+            card_auth("sk-b"),
+            "{point}: auth.json rolled forward to the card's auth"
+        );
+        assert!(
+            codex_login_file().is_some_and(|auth| auth.get("tokens").is_none()),
+            "{point}: the ChatGPT login is not left on disk"
+        );
         assert_eq!(codex_doc()["model"].as_str(), Some("gpt-b"), "{point}");
         assert!(
             crate::codex_config::get_codex_model_catalog_path().exists(),
@@ -1701,7 +1728,19 @@ async fn codex_preservation_off_gives_the_login_back_on_the_way_to_official() {
     };
 
     ProviderService::switch(&state, AppType::Codex, "a").expect("to a");
-    assert_eq!(login(), None, "no login next to a third-party route");
+    // v4.0.52 起第三方卡片的 `auth` 直接写进 `auth.json`：第三方路由旁边不再是空文件，
+    // 而是卡片自己的 Key；回退登录保护要求里面不残留 ChatGPT 登录材料。
+    assert_eq!(
+        login(),
+        card_auth("sk-a"),
+        "third-party card writes its own auth, not the stashed ChatGPT login"
+    );
+    assert!(
+        login().is_some_and(|auth| {
+            auth.get("OPENAI_API_KEY").is_some() && auth.get("tokens").is_none()
+        }),
+        "no ChatGPT tokens next to a third-party route"
+    );
     ProviderService::switch(&state, AppType::Codex, "b").expect("to b");
     ProviderService::switch(&state, AppType::Codex, &official.id).expect("to official");
     assert_eq!(
@@ -1731,6 +1770,11 @@ fn codex_login_file() -> Option<Value> {
     fs::read(codex_auth_path())
         .ok()
         .map(|bytes| serde_json::from_slice(&bytes).unwrap())
+}
+
+/// 第三方卡片自己写进 `auth.json` 的凭据（v4.0.52 起卡片 `auth` 非空时直写）。
+fn card_auth(key: &str) -> Option<Value> {
+    Some(json!({ "OPENAI_API_KEY": key }))
 }
 
 /// 直连指针在第三方卡上：退出 CC Switch 的分离不暂存登录，重启接上后登录还在。Codex
@@ -1763,9 +1807,10 @@ async fn codex_detaching_and_attaching_keep_the_login_next_to_a_third_party_rout
     assert!(mode(&AppType::Codex).attached);
     assert_eq!(codex_login_file(), Some(chatgpt_login("acct")));
 
-    // 真正退出路由仍按保留登录开关走。
+    // 真正退出路由仍按保留登录开关走。直连卡片 a 自带 `auth`（`sk-a`），退出写回的是
+    // 卡片的这份 auth.json：不残留 ChatGPT 登录，代理期间暂存的登录还回磁盘上的位置。
     exit(&state, &AppType::Codex).await.expect("exit");
-    assert_eq!(codex_login_file(), None);
+    assert_eq!(card_auth("sk-a"), codex_login_file());
 }
 
 /// 登录已经被暂存走了（旧版的分离、或进路由前直连切到了第三方）：进入、接上代理时还回去。
@@ -1780,10 +1825,15 @@ async fn codex_entering_the_proxy_gives_back_a_stashed_login() {
     let state = state_with(AppType::Codex, &[a, b, official.clone()], &official.id).await;
 
     ProviderService::switch(&state, AppType::Codex, "a").expect("to a");
+    // 卡片自己的 Key 写进 auth.json；ChatGPT 登录进暂存，不留在盘上。
     assert_eq!(
         codex_login_file(),
-        None,
-        "stashed next to a third-party route"
+        card_auth("sk-a"),
+        "card auth.json next to a third-party route"
+    );
+    assert!(
+        codex_login_file().is_some_and(|auth| auth.get("tokens").is_none()),
+        "the ChatGPT login is stashed, not left on disk"
     );
 
     enter(&state, &AppType::Codex, false).await.expect("enter");
@@ -1931,7 +1981,8 @@ fn codex_login_on_disk() -> Value {
     crate::config::read_json_file(&codex_auth_path()).unwrap()
 }
 
-/// 官方 → a：删掉 auth.json 之后失败。登录只在暂存的临时文件里，指针没动。
+/// 官方 → a：auth.json 进入待发布状态后失败。卡片 a 的 `auth` 已就位，ChatGPT 登录进了
+/// 暂存；指针没动。
 async fn codex_switch_interrupted_after_auth_json() -> (AppState, Provider) {
     set_preservation(false);
     seed_codex(CODEX_USER_LIVE, Some(&chatgpt_login("acct")));
@@ -1943,7 +1994,12 @@ async fn codex_switch_interrupted_after_auth_json() -> (AppState, Provider) {
     let failed = ProviderService::switch(&state, AppType::Codex, "a");
     failpoint::crash_at(None);
     assert!(failed.is_err());
-    assert!(!codex_auth_path().exists());
+    // v4.0.52 起第三方卡片的 `auth` 直写 auth.json：中断后盘上不再必然没有文件，
+    // 断言“没有 ChatGPT 登录材料”。
+    assert!(
+        codex_login_file().is_none_or(|auth| auth.get("tokens").is_none()),
+        "no ChatGPT login left on disk after the interrupted switch"
+    );
     assert_eq!(
         direct(&state, &AppType::Codex).as_deref(),
         Some(official.id.as_str())
@@ -2813,7 +2869,6 @@ async fn codex_add_dialog_keeps_the_users_exclusive_fields_out_of_the_new_row() 
     );
 }
 
-
 // ---- Stack 模型（`mode::stack`） ----
 
 fn stack_rows() -> [Provider; 3] {
@@ -2950,6 +3005,9 @@ async fn stack_models_join_the_claude_contract_and_leave_with_it() {
     assert_back_to_user_settings();
 }
 
+/// 用户自己写进卡片的非关键开关（`CLAUDE_CODE_ENABLE_GATEWAY_MODEL_DISCOVERY`）跟着卡片
+/// 走：直连切换、进出代理都按卡片完整配置写入。卡片配置全量独有后，live 里手工加的
+/// 字段不再随切换保留，要保留就写进卡片。
 #[tokio::test]
 #[serial]
 async fn a_users_own_model_discovery_switch_survives_switches_and_proxy_mode() {
@@ -2957,10 +3015,15 @@ async fn a_users_own_model_discovery_switch_survives_switches_and_proxy_mode() {
     let mut user: Value = serde_json::from_str(USER_SETTINGS).unwrap();
     user["env"][DISCOVERY_ENV] = json!("1");
     seed_settings(&serde_json::to_string_pretty(&user).unwrap());
-    let state = state_with(AppType::Claude, &stack_rows(), "a").await;
+    // 把开关写进直连卡片 a（卡片配置全量独有：live 里手写的字段不保留）。
+    let mut rows = stack_rows();
+    rows[0].settings_config["env"][DISCOVERY_ENV] = json!("1");
+    let state = state_with(AppType::Claude, &rows, "a").await;
     let discovery = || settings()["env"].get(DISCOVERY_ENV).cloned();
 
     ProviderService::switch(&state, AppType::Claude, "kimi").expect("direct kimi");
+    assert_eq!(discovery(), None, "kimi's card does not carry the switch");
+    ProviderService::switch(&state, AppType::Claude, "a").expect("direct a");
     assert_eq!(discovery(), Some(json!("1")));
     enter(&state, &AppType::Claude, false).await.expect("enter");
     exit(&state, &AppType::Claude).await.expect("exit");
@@ -3152,7 +3215,7 @@ async fn setting_the_route_in_direct_mode_only_records_it() {
     assert_eq!(view().direct_provider_id.as_deref(), Some("a"));
     assert_eq!(in_use(&state, &AppType::Claude).as_deref(), Some("a"));
     assert!(stack_state().is_empty());
-    assert_back_to_user_settings();
+    assert_live_untouched();
 
     // 不存在的、不能走代理的官方订阅：拒绝，记下的那家不变。
     set_route(&state, &AppType::Claude, "missing")
@@ -4703,7 +4766,9 @@ async fn codex_stack_subagent_setting_follows_the_merged_catalog() {
     assert_eq!(
         ids,
         vec![
-            "ccs-a/gpt-a",
+            // v4.0.52 起路由那家的模型用原始 slug（聚合目录里也是它），不再编码成
+            // `ccs-a/gpt-a`。
+            "gpt-a",
             "ccs-deepseek/deepseek-v4-pro",
             "ccs-zhipu/gpt-zhipu"
         ]
@@ -4717,6 +4782,7 @@ async fn codex_stack_subagent_setting_follows_the_merged_catalog() {
         .expect("route model");
     assert_eq!(agents(&codex_doc()), (None, None, Some(4)));
     set_stack_subagent(None, None);
+    resync_codex_stack_catalog(&state).await.expect("clear");
     let choice = &choices[0];
     assert_eq!(choice.provider_id, "deepseek");
     assert_eq!(choice.display_name, "DeepSeek V4 Pro（DEEPSEEK）");
@@ -4749,6 +4815,10 @@ async fn codex_stack_subagent_setting_follows_the_merged_catalog() {
     set_codex_member(&state, "deepseek", false).await;
     assert_eq!(agents(&codex_doc()), (None, None, Some(4)));
     set_codex_member(&state, "deepseek", true).await;
+    // 成员加回来之后目录带回了子代理模型：要等下一次重写才写进 live。
+    resync_codex_stack_catalog(&state)
+        .await
+        .expect("member back");
     assert_eq!(
         agents(&codex_doc()),
         (Some(id.clone()), Some(effort.clone()), Some(4))
@@ -6089,9 +6159,12 @@ async fn codex_switching_back_to_official_uses_the_login_it_will_restore() {
     seed_codex("", Some(&chatgpt("ws", "alice")));
     let fake = fake_models(vec![official_list(&[])], CodexKeychainLogin::Missing, None);
     let state = state_with(AppType::Codex, &codex_official_stack_rows(), "a").await;
-    // 直连切到第三方：登录存进暂存，auth.json 删掉。
+    // 直连切到第三方：卡片 a 的 Key 写进 auth.json；ChatGPT 登录进暂存，盘上不再有它。
     ProviderService::switch(&state, AppType::Codex, "a").expect("direct a");
-    assert!(!codex_auth_path().exists());
+    assert_eq!(
+        crate::config::read_json_file::<Value>(&codex_auth_path()).unwrap(),
+        json!({ "OPENAI_API_KEY": "sk-a" })
+    );
     set_codex_member(&state, "deepseek", true).await;
     enter(&state, &AppType::Codex, true).await.expect("enter");
     assert!(fake.calls.lock().unwrap().is_empty(), "third-party route");

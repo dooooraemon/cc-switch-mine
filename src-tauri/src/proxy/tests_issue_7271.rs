@@ -179,7 +179,10 @@ mod tests {
         let (mock_base_url, captured) = start_inline_think_upstream().await;
         let (_proxy, proxy_url) = start_proxy_with_inline_think_provider(mock_base_url).await;
 
-        let response = reqwest::Client::new()
+        let response = reqwest::Client::builder()
+            .no_proxy()
+            .build()
+            .expect("direct test client")
             .post(format!("{proxy_url}/v1/messages"))
             .header("x-api-key", "test-inline-think-key")
             .header("anthropic-version", "2023-06-01")
@@ -228,7 +231,10 @@ mod tests {
         let (mock_base_url, captured) = start_inline_think_upstream().await;
         let (_proxy, proxy_url) = start_proxy_with_inline_think_provider(mock_base_url).await;
 
-        let response = reqwest::Client::new()
+        let response = reqwest::Client::builder()
+            .no_proxy()
+            .build()
+            .expect("direct test client")
             .post(format!("{proxy_url}/v1/messages"))
             .header("x-api-key", "test-inline-think-key")
             .header("anthropic-version", "2023-06-01")

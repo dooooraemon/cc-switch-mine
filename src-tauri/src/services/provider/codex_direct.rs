@@ -34,7 +34,7 @@ use crate::config::sorted_json_bytes;
 use crate::database::Database;
 use crate::error::AppError;
 use crate::live::engine::{digest, read_current, DeviceStore, LiveFile};
-use crate::live::patch::toml::{parse as parse_toml, value_text, TomlDocPatch, TomlSteps};
+use crate::live::patch::toml::{value_text, TomlDocPatch, TomlSteps};
 use crate::live::patch::{Guarded, LivePatch, WholeFile};
 use crate::live::project::codex::{
     official_mirror_table, proxy_route_table, requires_openai_auth, row_catalog_pointer,
@@ -592,8 +592,11 @@ pub(crate) struct Planned {
     /// Codex 0.167 起不会因为 provider 不一致把另一组会话变成只读。代理负责把请求带着的
     /// ChatGPT 身份剥掉、换上第三方的 Key。
     openai_route: Option<String>,
-    /// 直连写入卡片时的完整 `config.toml` 文本；为 `Some` 时全量覆盖写入 live。
+    /// 直连写入卡片时的完整 `config.toml` 文本：以 live 为底，用它覆盖卡片的同名顶层键
+    /// 与表内同名键（`[mcp_servers]`、`[projects]` 等用户内容保留）。
     direct_config: Option<String>,
+    /// 聚合模式（Stack 非空）：路由卡片里的子代理设置不发布，合并后要删掉这两个嵌套键。
+    card_subagent_suppressed: bool,
     /// 直连写入第三方卡片时的 `settings_config.auth`；在不保留原生官方登录时写入 `auth.json`。
     direct_third_party_auth: Option<Value>,
     /// 代理契约（直连时也算，没有用处）。
@@ -860,6 +863,7 @@ pub(crate) fn plan(
             .and_then(NativeRows::identity)
             .map(str::to_string),
         direct_config,
+        card_subagent_suppressed: matches!(target, Target::Proxy { stack, .. } if !stack.is_empty()),
         direct_third_party_auth,
         contract,
     })
@@ -1123,6 +1127,92 @@ fn table_text(table: &Table) -> String {
     let mut doc = toml_edit::DocumentMut::new();
     doc.insert("t", Item::Table(table));
     doc.to_string()
+}
+
+/// 卡片 `config.toml` 里归卡片自己的部分：合并进 live 时跳过关键字段、独有字段、
+/// `model_providers` 与 MCP（前三者由 [`CodexConfigPatch`] 负责，MCP 归 DB 投影）。
+/// `skip_subagent` 为真时（聚合模式）连卡片里的 `[agents]` 子代理设置一起跳过，子代理
+/// 只跟随聚合目录。
+struct CardConfig {
+    doc: toml_edit::DocumentMut,
+    skip_subagent: bool,
+}
+
+impl CardConfig {
+    fn parse(path: &std::path::Path, text: &str, skip_subagent: bool) -> Result<Self, AppError> {
+        let doc = text.parse::<toml_edit::DocumentMut>().map_err(|err| {
+            crate::live::patch::LiveWriteError::Parse {
+                path: path.to_path_buf(),
+                line: 1,
+                column: 1,
+                message: err.to_string(),
+            }
+        })?;
+        Ok(Self { doc, skip_subagent })
+    }
+}
+
+impl TomlDocPatch for CardConfig {
+    fn apply_to(
+        &self,
+        path: &std::path::Path,
+        doc: &mut toml_edit::DocumentMut,
+    ) -> Result<(), crate::live::patch::LiveWriteError> {
+        let _ = path;
+        for (key, item) in self.doc.as_table().iter() {
+            if crate::live::floor::CODEX_FLOOR_TOP.contains(&key)
+                || crate::live::floor::CODEX_EXCLUSIVE_TOP.contains(&key)
+                || key == "model_providers"
+                || key == "mcp_servers"
+                || key == "mcp"
+            {
+                continue;
+            }
+            match item {
+                Item::Table(table) if self.skip_subagent && key == "agents" => {
+                    let mut table = table.clone();
+                    for segments in crate::live::floor::CODEX_FLOOR_NESTED {
+                        if segments.first().copied() == Some("agents") {
+                            table.remove(segments[1]);
+                        }
+                    }
+                    if table.is_empty() {
+                        continue;
+                    }
+                    match doc.as_table_mut().get_mut(key) {
+                        Some(Item::Table(target)) => merge_table(target, &table),
+                        _ => {
+                            doc.as_table_mut().insert(key, Item::Table(table));
+                        }
+                    }
+                }
+                Item::Table(table) => match doc.as_table_mut().get_mut(key) {
+                    Some(Item::Table(target)) => merge_table(target, table),
+                    _ => {
+                        doc.as_table_mut().insert(key, Item::Table(table.clone()));
+                    }
+                },
+                _ => {
+                    doc.as_table_mut().insert(key, item.clone());
+                }
+            }
+        }
+        Ok(())
+    }
+}
+
+/// 表内同名键覆盖，live 里卡片没有的键保留；表套表时递归。
+fn merge_table(target: &mut toml_edit::Table, source: &toml_edit::Table) {
+    for (key, item) in source.iter() {
+        match (target.get_mut(key), item) {
+            (Some(Item::Table(target_sub)), Item::Table(source_sub)) => {
+                merge_table(target_sub, source_sub);
+            }
+            _ => {
+                target.insert(key, item.clone());
+            }
+        }
+    }
 }
 
 /// 代理契约：路由供应商在客户端那一侧的全部要求。摘要相同，换路由时客户端文件就不读
@@ -1391,15 +1481,13 @@ pub(crate) fn run_with_edits(
         }
         _ => auth_plan.auth.clone(),
     };
-    let auth_patch = effective_auth
-        .filter(|_| auth_readable)
-        .map(|auth| {
-            let then = match auth {
-                Some(auth) => sorted_json_bytes(&auth).map(WholeFile::Write),
-                None => Ok(WholeFile::Delete),
-            };
-            then.map(|then| guarded(auth_pre.as_deref(), then))
-        });
+    let auth_patch = effective_auth.filter(|_| auth_readable).map(|auth| {
+        let then = match auth {
+            Some(auth) => sorted_json_bytes(&auth).map(WholeFile::Write),
+            None => Ok(WholeFile::Delete),
+        };
+        then.map(|then| guarded(auth_pre.as_deref(), then))
+    });
     let auth_patch = auth_patch.transpose()?;
 
     let marker_path = get_codex_managed_oauth_live_auth_marker_path();
@@ -1428,27 +1516,22 @@ pub(crate) fn run_with_edits(
         .transpose()?;
     let catalog_patch = planned.catalog.map(WholeFile::Write);
     let config_path = get_codex_config_path();
-    let whole_config_patch = if let Some(row_toml) = &planned.direct_config {
-        let mut doc = parse_toml(&config_path, Some(row_toml.as_bytes()))?;
-        if let Some(edits) = edits {
-            edits.apply_to(&config_path, &mut doc)?;
-        }
-        config.apply_to(&config_path, &mut doc)?;
-        Some(WholeFile::Write(doc.to_string().into_bytes()))
-    } else {
-        None
-    };
-    // 先应用编辑器里的全局改动（有的话），再换关键字段。
+    // 先应用编辑器里的全局改动（有的话），再换关键字段，最后把卡片自己的配置覆盖进同名
+    // 键：live 里卡片没写的内容（注释、`[mcp_servers]`、`[projects]`、`[features]` 等）保留。
     let mut config_steps: Vec<&dyn TomlDocPatch> = Vec::new();
     if let Some(edits) = edits {
         config_steps.push(edits);
     }
     config_steps.push(&config);
+    let card = planned
+        .direct_config
+        .as_deref()
+        .map(|text| CardConfig::parse(&config_path, text, planned.card_subagent_suppressed))
+        .transpose()?;
+    if let Some(card) = &card {
+        config_steps.push(card);
+    }
     let config_patch = TomlSteps(config_steps);
-    let config_live_patch: &dyn LivePatch = match &whole_config_patch {
-        Some(whole) => whole,
-        None => &config_patch,
-    };
 
     let mut changes: Vec<FileChange<'_>> = Vec::new();
     // auth.json 放第一个：Codex CLI 恰好在这时刷新了登录，就在发布任何文件之前停下。
@@ -1460,7 +1543,7 @@ pub(crate) fn run_with_edits(
     }
     changes.push(FileChange {
         file: LiveFile::private(config_path),
-        patch: config_live_patch,
+        patch: &config_patch,
     });
     if let Some(patch) = &catalog_patch {
         changes.push(FileChange {

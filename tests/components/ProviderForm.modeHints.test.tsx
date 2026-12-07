@@ -51,8 +51,6 @@ vi.mock("@/components/providers/forms/hooks", async (importOriginal) => {
 const IN_USE =
   "这张卡正在直连使用：改成这种格式后保存，请求会失败。请先切到路由或聚合。";
 const SWITCH = "直连模式下用不了这种格式，切到路由或聚合后才能用这张卡。";
-const FALLBACK_DIRECT =
-  /^写进 ANTHROPIC_MODEL，是 Claude Code 启动时用的主模型/;
 const FALLBACK_ROUTE = /^没落到 Sonnet、Opus、Fable、Haiku 任一档的请求/;
 const HAIKU_MISSING = /^Haiku 一档没填/;
 const FALLBACK_MISSING = /^没填：没落到任何一档的请求/;
@@ -135,7 +133,6 @@ describe("完整表单按实际模式提示（Claude Code）", () => {
     renderClaude({ apiFormat: "openai_chat" });
 
     expect(screen.getByText(IN_USE)).toBeInTheDocument();
-    expect(screen.getByText(FALLBACK_DIRECT)).toBeInTheDocument();
     expect(screen.queryByText(FALLBACK_ROUTE)).toBeNull();
   });
 
@@ -146,37 +143,30 @@ describe("完整表单按实际模式提示（Claude Code）", () => {
     expect(screen.queryByText(IN_USE)).toBeNull();
   });
 
-  it("路由模式下不提示格式后果，兜底模型按路由说明", () => {
+  it("路由模式下不提示格式后果，模型列表照常可编辑", () => {
     modeState.mode = "route";
     renderClaude({ apiFormat: "openai_chat" });
 
     expect(screen.queryByText(IN_USE)).toBeNull();
     expect(screen.queryByText(SWITCH)).toBeNull();
-    expect(screen.getByText(FALLBACK_ROUTE)).toBeInTheDocument();
+    expect(screen.getByText("模型列表")).toBeInTheDocument();
   });
 
-  it("直连下第三方端点清空 Haiku 档：提示后台任务会用原始模型名", () => {
-    // Haiku 档缺省时表单从 ANTHROPIC_MODEL 回填，只有显式清空才会空着。
+  it("直连下第三方端点：旧 Haiku 档提醒已随四档输入框移除", () => {
+    // 模型配置现在是多模型列表，不再有 Haiku 固定档，也就不再显示这条提醒。
     renderClaude(undefined, "https://relay.example", {
       ANTHROPIC_DEFAULT_HAIKU_MODEL: "",
     });
     expandClaudeAdvanced();
-    expect(screen.getByText(HAIKU_MISSING)).toBeInTheDocument();
-  });
-
-  it("直连下填了 Haiku 档就不提示", () => {
-    renderClaude(undefined, "https://relay.example", {
-      ANTHROPIC_DEFAULT_HAIKU_MODEL: "m-h",
-    });
-    expandClaudeAdvanced();
     expect(screen.queryByText(HAIKU_MISSING)).toBeNull();
+    expect(screen.getByText("模型列表")).toBeInTheDocument();
   });
 
-  it("路由下兜底模型空着才提示，Haiku 档不看", () => {
+  it("路由下同样不再显示兜底模型 / Haiku 档提醒", () => {
     modeState.mode = "route";
     renderClaude(undefined, "https://relay.example", { ANTHROPIC_MODEL: "" });
     expandClaudeAdvanced();
-    expect(screen.getByText(FALLBACK_MISSING)).toBeInTheDocument();
+    expect(screen.queryByText(FALLBACK_MISSING)).toBeNull();
     expect(screen.queryByText(HAIKU_MISSING)).toBeNull();
   });
 

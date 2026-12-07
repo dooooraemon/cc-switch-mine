@@ -102,15 +102,66 @@ fn selected_route(doc: &DocumentMut) -> Option<&str> {
 
 /// 编辑器显示的内容。`settings_config` 是这个供应商的行（新增时是空对象）。
 pub fn view(
-    _state: &AppState,
+    state: &AppState,
     settings_config: &Value,
-    _category: Option<&str>,
-    _meta: Option<&ProviderMeta>,
+    category: Option<&str>,
+    meta: Option<&ProviderMeta>,
 ) -> Result<EditorView, AppError> {
+    let path = get_codex_config_path();
+    let pre = read_current(&path)?;
+    let mut doc = parse(&path, pre.as_deref())?;
+
+    let mut provider =
+        Provider::with_id(String::new(), String::new(), settings_config.clone(), None);
+    provider.category = category.map(str::to_string);
+    provider.meta = meta.cloned();
+    let live_owner = LiveOwner::read(state)?;
+    let planned = plan_for_view(&state.db, &live_owner.owner(), &provider)?;
+    planned.config().apply_to(&path, &mut doc)?;
+
+    // Key 在 API Key 输入框里（行的 auth），TOML 里不再重复显示。
+    let row_key = settings_config
+        .get("auth")
+        .and_then(crate::codex_config::extract_codex_auth_api_key);
+    if let Some(route) = doc
+        .get_mut("model_providers")
+        .and_then(Item::as_table_like_mut)
+        .and_then(|providers| providers.get_mut(ROUTE_ID))
+        .and_then(Item::as_table_like_mut)
+    {
+        let injected = route
+            .get("experimental_bearer_token")
+            .and_then(Item::as_str)
+            .map(str::to_string);
+        if injected.is_some() && (injected == row_key || injected.as_deref() == Some(PENDING_KEY)) {
+            route.remove("experimental_bearer_token");
+        }
+    }
+
+    let display = doc.to_string();
     let mut settings = settings_config
         .as_object()
         .cloned()
         .unwrap_or_else(Map::new);
+    settings.insert("config".to_string(), Value::String(display.clone()));
+    // 没绑托管账号的官方卡：auth.json 框和 TOML 一样显示切过去之后盘上的样子。行里存的
+    // 登录是旧版回填的快照，Codex 轮换 token 后就对不上了；切换也不拿它覆盖同一个人的
+    // 登录（见 `codex_login::official`）。用户没改就不存回行，见 [`plan_save`]。
+    if codex_direct::is_official(&provider)
+        && super::ProviderService::managed_codex_oauth_account_id(&provider).is_none()
+    {
+        let on_disk = codex_direct::predicted_auth_file(
+            &state.db,
+            &live_owner.owner(),
+            &Target::Direct(Some(&provider)),
+        )?;
+        settings.insert(
+            "auth".to_string(),
+            on_disk
+                .filter(Value::is_object)
+                .unwrap_or_else(|| Value::Object(Map::new())),
+        );
+    }
     settings
         .entry("auth".to_string())
         .or_insert_with(|| Value::Object(Map::new()));
@@ -118,7 +169,7 @@ pub fn view(
         .entry("config".to_string())
         .or_insert_with(|| Value::String(String::new()));
     Ok(EditorView {
-        inactive: Vec::new(),
+        inactive: inactive_fields(config_text(settings_config), &doc),
         settings: Value::Object(settings),
     })
 }
@@ -297,23 +348,65 @@ impl Origin {
 /// 用户自己的设置删掉，打开编辑器之后客户端改的值也会被盖回去），用户删了就从 live 删。
 /// 哪些是从 live 带进来的见 [`Origin`]。
 pub(crate) fn plan_save(
-    _stored_row: Option<&Value>,
+    stored_row: Option<&Value>,
     edited: &Value,
-    _base: &Value,
-    _origin: &Origin,
+    base: &Value,
+    origin: &Origin,
     official: bool,
     proxy_injected_oauth: bool,
     on_conflict: ConflictPolicy,
 ) -> Result<CodexEditorPlan, AppError> {
-    let _edited_doc = parse_text(config_text(edited), "edited")?;
-    let _projection = project_for_save(&RowInput {
+    let edited_doc = parse_text(config_text(edited), "edited")?;
+    let base_doc = parse_text(config_text(base), "base")?;
+    let mut projection = project_for_save(&RowInput {
         settings: edited,
         official,
         proxy_injected_oauth,
     })?;
+
+    let rendered = |doc: &DocumentMut, key: &str| doc.get(key).map(render);
+    let from_live: Vec<Entry> = exclusive_entries(&base_doc)
+        .into_iter()
+        .filter(|entry| match origin {
+            Origin::Row(row) => row.get(&entry.path[0]).is_none(),
+            Origin::Live(live_exclusive) => live_exclusive
+                .iter()
+                .any(|live| live.path == entry.path && render(&live.item) == render(&entry.item)),
+        })
+        .collect();
+    projection.exclusive.retain(|(key, _)| {
+        !from_live.iter().any(|entry| entry.path[0] == *key)
+            || rendered(&edited_doc, key) != rendered(&base_doc, key)
+    });
+    let removed_from_live = from_live
+        .into_iter()
+        .filter(|entry| edited_doc.get(&entry.path[0]).is_none());
+
+    // 打开时和保存时选中的路由表都归供应商：用户在编辑器里把 custom 改名成别的表，那张表
+    // 连同里面的 Key 不能当成全局设置留在 live 里。
+    let routes: Vec<&str> = [selected_route(&base_doc), selected_route(&edited_doc)]
+        .into_iter()
+        .flatten()
+        .collect();
+    let mut base_entries = entries(&base_doc, &routes);
+    base_entries.extend(removed_from_live);
+    let mut row_settings = store_into_row(stored_row, edited, &projection)?;
+    // 官方卡的 auth.json 框显示的是盘上的登录（见 [`view`]）：用户没改就保留行里原来的，
+    // 否则打开再保存会把「跟随当前登录」的卡绑死到这个人、把一份马上又会过期的 token 存进行。
+    if official && edited.get("auth") == base.get("auth") {
+        if let Some(row) = row_settings.as_object_mut() {
+            row.insert(
+                "auth".to_string(),
+                stored_row
+                    .and_then(|stored| stored.get("auth"))
+                    .cloned()
+                    .unwrap_or_else(|| Value::Object(Map::new())),
+            );
+        }
+    }
     Ok(CodexEditorPlan {
-        row_settings: edited.clone(),
-        edits: TomlEdits::between(&[], &[], on_conflict),
+        row_settings,
+        edits: TomlEdits::between(&base_entries, &entries(&edited_doc, &routes), on_conflict),
     })
 }
 
@@ -414,11 +507,11 @@ pub(crate) enum KeyFields<'a> {
     },
 }
 
-/// 把编辑器保存的改动写进 live（全量覆盖模式：只有直连当前卡或新增第一张卡时写入 live）。
+/// 把编辑器保存的改动写进 live。没有要写的就什么都不做。
 pub(crate) fn write_live(
     db: &Database,
     manager: &Arc<CodexOAuthManager>,
-    _edits: &TomlEdits,
+    edits: &TomlEdits,
     key_fields: KeyFields<'_>,
 ) -> Result<(), AppError> {
     match key_fields {
@@ -437,11 +530,24 @@ pub(crate) fn write_live(
                 planned,
                 &prepared,
                 PendingTarget::pointer(set_pointer.then(|| target.id.clone())),
-                None,
+                Some(edits),
             )?;
             Ok(())
         }
-        KeyFields::None => Ok(()),
+        KeyFields::None => {
+            if edits.is_empty() {
+                return Ok(());
+            }
+            AppWrite::begin(db, app())?.run(
+                op::APPLY,
+                &[FileChange {
+                    file: LiveFile::private(get_codex_config_path()),
+                    patch: edits,
+                }],
+                PendingTarget::default(),
+            )?;
+            Ok(())
+        }
     }
 }
 
@@ -523,10 +629,14 @@ mod tests {
         let parsed: toml::Table = toml::from_str(text).unwrap();
         assert_eq!(parsed["model"].as_str(), Some("gpt-b"));
         assert_eq!(parsed["model_provider"].as_str(), Some("custom"));
-        assert_eq!(
-            parsed["approval_policy"].as_str(),
-            Some("never"),
-            "non-key settings stay in the card: {text}"
+        // 全局设置不进卡片：保存后行里仍只有关键字段与路由表（由 live 承载）。
+        assert!(
+            parsed.get("approval_policy").is_none(),
+            "global settings stay in live, not the card: {text}"
+        );
+        assert!(
+            !text.contains("sk-new"),
+            "the key stays in auth, not the config: {text}"
         );
     }
 

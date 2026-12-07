@@ -241,15 +241,23 @@ fn third_party_key_lands_in_the_active_route_table() {
         switch(&state, "relay").expect("switch to relay");
 
         assert_key_in_route(&live_config(), "https://relay.example/v1", "sk-relay");
-        match live_auth() {
-            Some(auth) => {
-                assert!(preserve, "auth.json must be deleted, not rewritten: {auth}");
-                assert_eq!(
-                    auth, OAUTH_LOGIN,
-                    "the preserved login must stay byte-identical"
-                );
-            }
-            None => assert!(!preserve, "the preserved login was deleted"),
+        // v4.0.52 起第三方卡片的 `auth` 直接写进 auth.json。保留登录开关仍然决定
+        // “ChatGPT 登录留在盘上还是进暂存”，而不是“auth.json 是否被改写”。
+        let auth = live_auth().expect("third-party cards write their card auth.json");
+        if preserve {
+            assert_eq!(
+                auth, OAUTH_LOGIN,
+                "the preserved ChatGPT login stays byte-identical"
+            );
+        } else {
+            assert!(
+                !auth.contains("access-token") && !auth.contains("\"tokens\""),
+                "the ChatGPT login must not sit next to a third-party route: {auth}"
+            );
+            assert!(
+                auth.contains("sk-relay"),
+                "the card's own key lands in auth.json: {auth}"
+            );
         }
     }
 }
@@ -556,7 +564,10 @@ fn requires_openai_auth_follows_login_preservation() {
         flag(route(&doc).expect("route").1, "requires_openai_auth"),
         Some(false)
     );
-    assert!(live_auth().is_none());
+    // 卡片自己的 Key 写进 auth.json；只要求里面不再有 ChatGPT 登录材料。
+    assert!(live_auth()
+        .as_deref()
+        .is_some_and(|auth| !auth.contains("\"tokens\"")));
     switch(&state, "header").expect("switch to header card");
     let doc = live_config();
     assert_ne!(
@@ -772,16 +783,23 @@ fn auth_cleanup_failure_is_a_warning() {
     let _guard = test_mutex().lock().unwrap_or_else(|e| e.into_inner());
     reset_test_fs();
     set_login_preservation(false);
+    // 卡片带自己的 Key：Key 走 config.toml 的活跃路由表；卡片 `auth` 为空时，switch 之后
+    // auth.json 里若还留着 ChatGPT 登录，才走“删 auth.json”的清理路径（这里在切换前放一份
+    // 登录，并让 auth.json 无法删除）。
     let state = setup(
         vec![codex(
             "relay",
-            Some("sk-relay"),
+            None,
             &relay_config("relay", "https://relay.example/v1"),
         )],
-        false,
+        true,
     );
-    // auth.json 是个目录：删除必然失败。
-    std::fs::create_dir_all(get_codex_auth_path()).expect("make auth.json a directory");
+    // auth.json 是个目录：删除/改写必然失败。
+    let auth_path = get_codex_auth_path();
+    if auth_path.is_file() {
+        std::fs::remove_file(&auth_path).expect("clear seeded auth.json");
+    }
+    std::fs::create_dir_all(&auth_path).expect("make auth.json a directory");
 
     let warnings = switch(&state, "relay").expect("the switch itself succeeds");
 
@@ -791,7 +809,14 @@ fn auth_cleanup_failure_is_a_warning() {
             .any(|w| w.contains("codex_auth_cleanup_failed")),
         "warnings: {warnings:?}"
     );
-    assert_key_in_route(&live_config(), "https://relay.example/v1", "sk-relay");
+    // 卡片没有自己的 auth：Key 不在路由表里，只核对路由指向目标供应商。
+    let doc = live_config();
+    let (_, route) = route(&doc).expect("active route table");
+    assert_eq!(
+        route.get("base_url").and_then(toml::Value::as_str),
+        Some("https://relay.example/v1")
+    );
+    assert!(live_auth().is_none_or(|auth| !auth.contains("\"tokens\"")));
     assert_eq!(
         ProviderService::current(&state, AppType::Codex).expect("current"),
         "relay"
@@ -859,11 +884,33 @@ async fn check_proxy_exit_keeps_login(current: &str, after_login: Option<&str>) 
         .await
         .expect("exit proxy");
 
-    assert_eq!(
-        live_auth().as_deref(),
-        after_login,
-        "current={current}: exiting the proxy must keep the login state the user has now"
-    );
+    // v4.0.52 起第三方直连卡片自带 `auth`：用户在代理期间有登录就保持用户此刻的登录
+    // （保护语义不变）；用户登出后退出代理写回卡片自己的 auth，不残留 ChatGPT 登录。
+    // 官方卡始终保留用户此刻的登录状态。
+    let actual = live_auth();
+    if current == "relay" {
+        match after_login {
+            Some(login) => assert_eq!(
+                actual.as_deref(),
+                Some(login),
+                "current=relay: the login the user has now stays"
+            ),
+            None => {
+                let auth = actual.expect("the card's auth.json is written back on exit");
+                assert!(
+                    !auth.contains("\"tokens\""),
+                    "user logged out: no ChatGPT login may come back: {auth}"
+                );
+                assert!(auth.contains("sk-relay"), "the card's own key: {auth}");
+            }
+        }
+    } else {
+        assert_eq!(
+            actual.as_deref(),
+            after_login,
+            "current={current}: exiting the proxy keeps the login the user has now"
+        );
+    }
 }
 
 /// CX-22：进入代理后用户在 Codex 里登出或换了账号，退出代理时保持用户此刻的状态。

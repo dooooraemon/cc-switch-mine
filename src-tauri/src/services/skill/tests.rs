@@ -1986,6 +1986,10 @@ fn pi_uninstall_rechecks_a_destination_created_after_preflight() {
 
 /// CC_SWITCH_TEST_HOME 隔离守卫（serial 测试间互斥由 #[serial] 保证，
 /// 守卫只负责在测试结束后恢复原值）。
+///
+/// 设置来自 `settings.json`（可缓存在进程里）：agy / Copilot 的 Skill 目录走
+/// `settings::get_override_dir`，只改环境变量不重载设置的话，会把用例写到真实用户目录
+/// （`~/.gemini/config/skills` 等）。这里同时把设置重载到临时 home 的默认值。
 struct TestHomeGuard {
     home: PathBuf,
     _env: EnvVars,
@@ -1996,6 +2000,7 @@ impl TestHomeGuard {
             .set("DSH_HOME", home.join(".dsh"))
             .set("CC_SWITCH_TEST_HOME", home)
             .set("KIMI_CODE_HOME", home.join(".kimi-code"));
+        crate::settings::reload_settings().expect("reload settings for isolated skill home");
         Self {
             home: home.to_path_buf(),
             _env: env,
@@ -2003,9 +2008,16 @@ impl TestHomeGuard {
     }
 }
 
+impl Drop for TestHomeGuard {
+    fn drop(&mut self) {
+        // 环境变量恢复后，把设置也重载回原 home，避免下个用例读到临时目录里的设置。
+        let _ = crate::settings::reload_settings();
+    }
+}
+
 /// 设置/恢复存储位置都会写 `settings.json`，所以必须借用一个已生效的
 /// `TestHomeGuard`：借用保证它在 HOME 隔离之后创建、在 HOME 恢复之前 drop，
-/// 不会写到真实 `~/.cc-switch/settings.json`（Windows 上该文件被占用时原子替换
+/// 不会写到真实 `~/.cc-switch-mine/settings.json`（Windows 上该文件被占用时原子替换
 /// 会报 os error 32 / 1176）。
 struct StorageLocationGuard<'a> {
     home: &'a TestHomeGuard,
@@ -2028,7 +2040,7 @@ impl Drop for StorageLocationGuard<'_> {
 }
 
 fn assert_settings_write_isolated(home: &TestHomeGuard) {
-    let config_dir = crate::config::get_home_dir().join(".cc-switch");
+    let config_dir = crate::config::get_home_dir().join(".cc-switch-mine");
     assert!(
         config_dir.starts_with(&home.home),
         "settings.json would be written outside the test home: {}",
@@ -2271,7 +2283,7 @@ fn restore_from_backup_rejects_traversal_directory_in_metadata() {
     let _guard = TestHomeGuard::set(temp.path());
 
     // 手工放置一个备份：meta.json 里的 directory 指向 SSOT 之外。
-    // SSOT 位于 {home}/.cc-switch/skills，"../../pwned-restore" 若生效会写到 {home}/pwned-restore。
+    // SSOT 位于 {home}/.cc-switch-mine/skills，"../../pwned-restore" 若生效会写到 {home}/pwned-restore。
     let backup_id = "20260727_120000_evil";
     let backup_dir = SkillService::get_backup_dir()
         .expect("backup dir")
@@ -2343,7 +2355,7 @@ fn uninstall_rejects_traversal_directory_from_db_row() {
     let _guard = TestHomeGuard::set(temp.path());
 
     // 模拟同步导入灌进来的脏数据：directory 含路径穿越（save_skill 不校验，
-    // 与 import_sql_string_for_sync 的效果一致）。SSOT = {home}/.cc-switch/skills，
+    // 与 import_sql_string_for_sync 的效果一致）。SSOT = {home}/.cc-switch-mine/skills，
     // "../../victim-uninstall" 解析为 {home}/victim-uninstall。
     let victim = temp.path().join("victim-uninstall");
     fs::create_dir_all(&victim).expect("create victim dir");
@@ -2770,7 +2782,7 @@ async fn update_skill_persists_relocated_source_before_metadata_rename() {
             ("weread-skills", "skills", "."),
         ] {
             let home = tempdir().expect("home");
-            let config_dir = home.path().join(".cc-switch");
+            let config_dir = home.path().join(".cc-switch-mine");
             fs::create_dir_all(&config_dir).expect("isolated config directory");
             // Keep Windows' legacy-HOME fallback out of this destructive test.
             fs::File::create(config_dir.join("cc-switch.db")).expect("isolated database sentinel");

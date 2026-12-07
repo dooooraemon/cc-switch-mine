@@ -396,6 +396,7 @@ mod tests {
     }
 
     #[test]
+    #[serial_test::serial]
     fn patch_removes_only_cc_switch_owned_dirs() {
         let data_dir = crate::config::get_app_config_dir();
         let ours = layout::config_dir(&data_dir, "0123456789abcdef0123456789abcdef");

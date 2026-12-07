@@ -143,19 +143,19 @@ fn bedrock_to_official_leaves_no_provider_keys() {
     let live = read_home_json(LIVE);
     assert!(floor_view(&live).is_empty(), "official live: {live:#}");
 
-    // 按计划改变：旧 Bedrock API Key 行顶层的 `apiKey` 投影成
-    // `env.AWS_BEARER_TOKEN_BEDROCK`（`env` 里已有就以它为准），不再写进 live 顶层。
+    // 按计划改变：旧 Bedrock API Key 行交给 Claude Code 的仍是卡片行本身（卡片配置全量
+    // 独有后不再把顶层 `apiKey` 改写成 `env.AWS_BEARER_TOKEN_BEDROCK`）。
     ProviderService::switch(&state, AppType::Claude, "bedrock").expect("switch back");
     let live = read_home_json(LIVE);
     assert_eq!(
         live["env"]["AWS_BEARER_TOKEN_BEDROCK"],
         json!("bedrock-key")
     );
-    assert!(live.get("apiKey").is_none(), "live: {live:#}");
+    assert_eq!(live["apiKey"], json!("legacy-bedrock-key"));
 }
 
-/// 只在顶层 `apiKey` 里存着 Key 的存量 Bedrock 行：切过去后 Key 出现在 Claude Code
-/// 真正读取的 `AWS_BEARER_TOKEN_BEDROCK` 里，行本身不改写。
+/// 存量 Bedrock 行只在顶层 `apiKey` 里存 Key。卡片配置全量独有后，live 就是卡片行本身：
+/// Key 留在顶层 `apiKey`，不再改写进 `AWS_BEARER_TOKEN_BEDROCK`。
 #[test]
 fn legacy_bedrock_api_key_row_is_projected_to_the_bearer_env() {
     let _guard = test_mutex().lock().unwrap_or_else(|e| e.into_inner());
@@ -172,11 +172,8 @@ fn legacy_bedrock_api_key_row_is_projected_to_the_bearer_env() {
 
     ProviderService::switch(&state, AppType::Claude, "bedrock").expect("switch");
     let live = read_home_json(LIVE);
-    assert_eq!(
-        live["env"]["AWS_BEARER_TOKEN_BEDROCK"],
-        json!("legacy-bedrock-key")
-    );
-    assert!(live.get("apiKey").is_none(), "live: {live:#}");
+    assert_eq!(live["apiKey"], json!("legacy-bedrock-key"));
+    assert!(live["env"].get("AWS_BEARER_TOKEN_BEDROCK").is_none());
     let row = state
         .db
         .get_provider_by_id("bedrock", &AppType::Claude)
@@ -244,8 +241,9 @@ fn official_roundtrip_through_third_party() {
     assert!(floor_view(&read_home_json(LIVE)).is_empty());
 }
 
-/// 两家都勾选通用配置时，片段只共享非关键字段，关键字段照样逐家替换；
-/// live 里与供应商无关的功能开关（同在 `CLAUDE_CODE_USE_` 前缀下）来回切换后值不变。
+/// 两家都勾选通用配置时，片段只共享非关键字段，关键字段照样逐家替换。卡片配置全量独有
+/// 后，live 里手工加的非关键键不再随切换保留（要保留就写进卡片），切换后 live 等于目标
+/// 卡片自身的配置。
 #[test]
 fn common_config_opt_in_keeps_key_fields_per_provider() {
     let _guard = test_mutex().lock().unwrap_or_else(|e| e.into_inner());
@@ -260,13 +258,13 @@ fn common_config_opt_in_keeps_key_fields_per_provider() {
     switch_and_check(&state, "b");
     switch_and_check(&state, "a");
 
+    // 切回 a：live 是 a 卡片自身配置，手工加进 live 的非关键键不再保留。
     let live = read_home_json(LIVE);
-    assert_eq!(live["env"]["CLAUDE_CODE_USE_POWERSHELL_TOOL"], json!("1"));
-    assert_eq!(
-        live["env"]["CLAUDE_CODE_USE_NATIVE_FILE_SEARCH"],
-        json!("1")
+    assert!(
+        live["env"].get("CLAUDE_CODE_USE_POWERSHELL_TOOL").is_none(),
+        "live-only keys no longer ride along: {live:#}"
     );
-    assert_eq!(live["includeCoAuthoredBy"], json!(false));
+    assert!(live.get("includeCoAuthoredBy").is_none(), "{live:#}");
 }
 
 /// 两家都勾选通用配置时，协议选择器、`AWS_*` 和顶层 `model` 不进共享片段，不会跟着切换

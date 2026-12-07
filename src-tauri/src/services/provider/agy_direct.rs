@@ -316,6 +316,8 @@ pub(crate) fn write_edits(db: &Database, edits: &AgyEdits) -> Result<(), AppErro
     Ok(())
 }
 
+/// 用 patch 改 `config.json`，和 target 在同一个操作里提交；patch 为空时只落定状态。
+
 fn write(
     db: &Database,
     _prev: Option<&Provider>,
@@ -324,27 +326,68 @@ fn write(
     _edits: Option<&AgyEdits>,
 ) -> Result<OperationReport, AppError> {
     let target_proj = projection(target)?;
-    let mut doc = target
-        .settings_config
-        .get(agy_editor::LIVE_CONFIG_KEY)
-        .filter(|value| value.is_object())
-        .cloned()
-        .unwrap_or_else(|| json!({}));
-    let has_custom_live = doc.as_object().is_some_and(|map| !map.is_empty());
+    let card_live = target.settings_config.get(agy_editor::LIVE_CONFIG_KEY);
+    let has_custom_live = card_live.is_some_and(Value::is_object);
     // 官方登录且卡片没有自定义配置，并且盘上还不存在 config.json 时，不为了「什么都不写」建空文件。
     let untouched = target_proj.is_login()
         && target_proj.exclusive.is_empty()
         && !has_custom_live
         && !config_file().path.exists();
-    direct_patch(None, &target_proj).apply_to(&config_file().path, &mut doc)?;
-    let whole_patch = if untouched {
-        None
-    } else {
-        let mut bytes = serde_json::to_vec_pretty(&doc)
-            .map_err(|e| AppError::Message(format!("序列化 Antigravity config.json 失败: {e}")))?;
-        bytes.push(b'\n');
-        Some(WholeFile::Write(bytes))
+    // 先在 live 里合并卡片自己的内容（以 live 为底），再由 `direct_patch` 换网关块；两步都
+    // 作用在同一个文档上，通过一个 `LivePatch` 一次性写回。
+    struct MergeAgy<'a> {
+        patch: crate::live::patch::json::JsonPatch,
+        card_live: Option<&'a Value>,
+    }
+    impl LivePatch for MergeAgy<'_> {
+        fn apply(
+            &self,
+            path: &std::path::Path,
+            pre: Option<&[u8]>,
+        ) -> Result<Vec<u8>, crate::live::patch::LiveWriteError> {
+            let mut doc: Value = match pre {
+                Some(bytes) => serde_json::from_slice(bytes).map_err(|e| {
+                    crate::live::patch::LiveWriteError::Parse {
+                        path: path.to_path_buf(),
+                        line: 1,
+                        column: 1,
+                        message: e.to_string(),
+                    }
+                })?,
+                None => json!({}),
+            };
+            if !doc.is_object() {
+                doc = json!({});
+            }
+            if let (Some(target), Some(source)) = (
+                doc.as_object_mut(),
+                self.card_live.and_then(Value::as_object),
+            ) {
+                for (key, value) in source {
+                    if crate::live::floor::agy_floor_top(key) {
+                        continue;
+                    }
+                    target.insert(key.clone(), value.clone());
+                }
+            }
+            self.patch.apply_to(path, &mut doc)?;
+            let mut bytes = serde_json::to_vec_pretty(&doc).map_err(|e| {
+                crate::live::patch::LiveWriteError::Parse {
+                    path: path.to_path_buf(),
+                    line: 1,
+                    column: 1,
+                    message: e.to_string(),
+                }
+            })?;
+            bytes.push(b'\n');
+            Ok(bytes)
+        }
+    }
+    let full = MergeAgy {
+        patch: direct_patch(None, &target_proj),
+        card_live,
     };
+    let patch = (!untouched).then_some(&full as &dyn LivePatch);
     run(
         db,
         if pointer.is_some() {
@@ -352,7 +395,7 @@ fn write(
         } else {
             op::APPLY
         },
-        whole_patch.as_ref().map(|patch| patch as &dyn LivePatch),
+        patch,
         PendingTarget::pointer(pointer.map(str::to_string)),
     )
 }

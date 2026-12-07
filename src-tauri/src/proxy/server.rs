@@ -495,6 +495,15 @@ mod tests {
         body: Value,
     }
 
+    /// 测试客户端直连本机代理：同进程的其它测试会临时设置 `HTTP_PROXY`（模拟系统代理），
+    /// `reqwest::Client::new()` 会读到它、把本机请求送进不可达的代理而偶发失败。
+    fn local_client() -> reqwest::Client {
+        reqwest::Client::builder()
+            .no_proxy()
+            .build()
+            .expect("direct test client")
+    }
+
     /// Windows 上监听 socket 不能被子进程继承：从 CC Switch 拉起的终端、CLI 一旦继承它，
     /// 退出后端口仍被占着，下次启动报 os error 10048（#8552）。mio 1.2.1 起才带
     /// WSA_FLAG_NO_HANDLE_INHERIT，这里防止 Cargo.lock 退回旧版本。
@@ -571,7 +580,7 @@ mod tests {
             None,
         );
         let proxy_info = proxy.start().await.expect("start test proxy");
-        let client = reqwest::Client::new();
+        let client = local_client();
         for path in [
             "/responses",
             "/v1/responses",
@@ -842,7 +851,7 @@ mod tests {
             None,
         );
         let proxy_info = proxy.start().await.expect("start test proxy");
-        let client = reqwest::Client::new();
+        let client = local_client();
 
         let cases = [
             (
@@ -1005,7 +1014,7 @@ data: {\"type\":\"response.completed\",\"response\":{\"id\":\"resp_1\",\"status\
             None,
         );
         let proxy_info = proxy.start().await.expect("start test proxy");
-        let client = reqwest::Client::new();
+        let client = local_client();
         let compaction_body = json!({
             "model": "gpt-5",
             "stream": true,
@@ -1133,7 +1142,7 @@ data: {\"type\":\"response.completed\",\"response\":{\"id\":\"resp_1\",\"status\
             None,
         );
         let proxy_info = proxy.start().await.expect("start test proxy");
-        let client = reqwest::Client::new();
+        let client = local_client();
         let aliases = [
             "/images/generations",
             "/v1/images/generations",
@@ -1342,7 +1351,7 @@ data: {\"type\":\"response.completed\",\"response\":{\"id\":\"resp_1\",\"status\
             None,
         );
         let proxy_info = proxy.start().await.expect("start test proxy");
-        let client = reqwest::Client::new();
+        let client = local_client();
         let aliases = [
             "/images/edits",
             "/v1/images/edits",
@@ -1579,7 +1588,7 @@ data: {\"type\":\"response.completed\",\"response\":{\"id\":\"resp_1\",\"status\
             None,
         );
         let proxy_info = proxy.start().await.expect("start test proxy");
-        let client = reqwest::Client::new();
+        let client = local_client();
         let aliases = [
             "/alpha/search",
             "/v1/alpha/search",

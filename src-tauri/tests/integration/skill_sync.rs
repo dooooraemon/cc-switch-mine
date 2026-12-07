@@ -16,13 +16,23 @@ fn write_skill(dir: &std::path::Path, name: &str) {
 }
 
 #[cfg(unix)]
-fn symlink_dir(src: &std::path::Path, dest: &std::path::Path) {
+fn try_symlink_dir(src: &std::path::Path, dest: &std::path::Path) -> bool {
     std::os::unix::fs::symlink(src, dest).expect("create symlink");
+    true
 }
 
 #[cfg(windows)]
-fn symlink_dir(src: &std::path::Path, dest: &std::path::Path) {
-    std::os::windows::fs::symlink_dir(src, dest).expect("create symlink");
+fn try_symlink_dir(src: &std::path::Path, dest: &std::path::Path) -> bool {
+    // Windows 建目录符号链接要开发者模式或管理员权限（os error 1314）。夹具构造不出来时
+    // 返回 false，让用例按“平台能力缺失”跳过；其它建链错误照常失败。
+    match std::os::windows::fs::symlink_dir(src, dest) {
+        Ok(()) => true,
+        Err(err) if err.raw_os_error() == Some(1314) => {
+            eprintln!("cannot create symlinks without privilege ({err}); skipping");
+            false
+        }
+        Err(err) => panic!("create symlink: {err}"),
+    }
 }
 
 #[test]
@@ -69,7 +79,7 @@ fn import_from_apps_does_not_rewrite_selected_app_directory() {
     reset_test_fs();
     let home = ensure_test_home();
 
-    let ssot_skill_dir = home.join(".cc-switch").join("skills").join("codex-skill");
+    let ssot_skill_dir = home.join(".cc-switch-mine").join("skills").join("codex-skill");
     write_skill(&ssot_skill_dir, "Stale SSOT Skill");
     fs::write(ssot_skill_dir.join("prompt.md"), "stale ssot").expect("write stale ssot prompt");
 
@@ -116,7 +126,7 @@ fn sync_to_app_removes_disabled_and_orphaned_ssot_symlinks() {
     reset_test_fs();
     let home = ensure_test_home();
 
-    let ssot_dir = home.join(".cc-switch").join("skills");
+    let ssot_dir = home.join(".cc-switch-mine").join("skills");
     let disabled_skill = ssot_dir.join("disabled-skill");
     let orphan_skill = ssot_dir.join("orphan-skill");
     write_skill(&disabled_skill, "Disabled");
@@ -124,8 +134,11 @@ fn sync_to_app_removes_disabled_and_orphaned_ssot_symlinks() {
 
     let codex_skills_dir = home.join(".codex").join("skills");
     fs::create_dir_all(&codex_skills_dir).expect("create codex skills dir");
-    symlink_dir(&disabled_skill, &codex_skills_dir.join("disabled-skill"));
-    symlink_dir(&orphan_skill, &codex_skills_dir.join("orphan-skill"));
+    if !try_symlink_dir(&disabled_skill, &codex_skills_dir.join("disabled-skill"))
+        || !try_symlink_dir(&orphan_skill, &codex_skills_dir.join("orphan-skill"))
+    {
+        return;
+    }
 
     let state = create_test_state().expect("create test state");
     state
@@ -165,7 +178,7 @@ fn uninstall_skill_creates_backup_before_removing_ssot() {
     reset_test_fs();
     let home = ensure_test_home();
 
-    let ssot_skill_dir = home.join(".cc-switch").join("skills").join("backup-skill");
+    let ssot_skill_dir = home.join(".cc-switch-mine").join("skills").join("backup-skill");
     write_skill(&ssot_skill_dir, "Backup Skill");
     fs::write(ssot_skill_dir.join("prompt.md"), "backup me").expect("write prompt.md");
 
@@ -234,7 +247,7 @@ fn restore_skill_backup_restores_files_to_ssot_and_current_app() {
     reset_test_fs();
     let home = ensure_test_home();
 
-    let ssot_skill_dir = home.join(".cc-switch").join("skills").join("restore-skill");
+    let ssot_skill_dir = home.join(".cc-switch-mine").join("skills").join("restore-skill");
     write_skill(&ssot_skill_dir, "Restore Skill");
     fs::write(ssot_skill_dir.join("prompt.md"), "restore me").expect("write prompt.md");
 
@@ -283,7 +296,7 @@ fn restore_skill_backup_restores_files_to_ssot_and_current_app() {
         "restore should only enable the selected app"
     );
     assert!(
-        home.join(".cc-switch")
+        home.join(".cc-switch-mine")
             .join("skills")
             .join("restore-skill")
             .join("prompt.md")
@@ -315,7 +328,7 @@ fn delete_skill_backup_removes_backup_directory() {
     let home = ensure_test_home();
 
     let ssot_skill_dir = home
-        .join(".cc-switch")
+        .join(".cc-switch-mine")
         .join("skills")
         .join("delete-backup-skill");
     write_skill(&ssot_skill_dir, "Delete Backup Skill");

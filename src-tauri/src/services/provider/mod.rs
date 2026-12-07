@@ -541,7 +541,15 @@ mod tests {
                 )
                 .expect("keyless managed Copilot preview");
                 assert!(view.inactive.is_empty());
-                assert_eq!(view.settings["config"], settings["config"]);
+                // 编辑器视图仍是“切到这张卡之后 config.toml 的样子”：关键字段与路由表按卡片
+                // 投影，卡片自带的非关键设置保留在 live 的其余位置。
+                let preview: toml::Value =
+                    toml::from_str(view.settings["config"].as_str().unwrap()).unwrap();
+                assert_eq!(preview["model"].as_str(), Some("claude-sonnet-5"));
+                assert_eq!(
+                    preview["model_context_window"].as_integer(),
+                    Some(400000)
+                );
                 assert_eq!(view.settings["auth"], json!({}));
 
                 let mut preview_provider = Provider::with_id(
@@ -5519,6 +5527,12 @@ impl ProviderService {
             result
                 .warnings
                 .push("codex_auth_cleanup_failed".to_string());
+        }
+        // MCP 归 DB（`mcp_servers` 表）所有：切换会重写 `config.toml` 里与卡片同名的表，
+        // 这里按库里的启用状态重投影一次，把 MCP 补回 live。失败只记警告（切换已提交，
+        // 下次切换或 MCP 启停会重新投影）。
+        if let Err(err) = McpService::sync_enabled_for_app(state, &AppType::Codex) {
+            log::warn!("切换供应商后重投影 codex MCP 失败（将在下次同步时自愈）: {err}");
         }
         Ok(result)
     }

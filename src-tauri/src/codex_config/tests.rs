@@ -4168,9 +4168,13 @@ fn resolve_catalog_rejects_symlink_escaping_config_dir() {
     #[cfg(windows)]
     let linked = std::os::windows::fs::symlink_dir(&outside_dir, base_dir.join("link"));
     if let Err(err) = linked {
-        // Windows 在 \\wsl.localhost 上建不了符号链接（Incorrect function），夹具无从构造
-        assert!(crate::config::is_wsl_path(temp.path()), "symlink: {err}");
-        eprintln!("cannot create symlinks on WSL share ({err}); skipping");
+        // Windows 在 \\wsl.localhost 上建不了符号链接（Incorrect function）；普通 NTFS 目录
+        // 上也要求开发者模式或管理员权限（privilege not held）。夹具无从构造时跳过；
+        // 非 Windows 上建不出链接是真问题，照常失败。
+        if cfg!(unix) {
+            panic!("symlink: {err}");
+        }
+        eprintln!("cannot create symlinks in this environment ({err}); skipping");
         return;
     }
 

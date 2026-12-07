@@ -2991,6 +2991,9 @@ mod tests {
     #[test]
     #[serial_test::serial]
     fn provider_specific_terminal_launches() {
+        // 读的是设置里的 agy 根目录：隔离 home 并重载设置，避免别的串行测试留下的
+        // `agyConfigDir`（比如真实用户目录）泄漏进来。
+        let home = crate::test_support::TestHome::new();
         // Codex: separate `-c` overrides + API key kept out of command line
         let mut codex = codex_launch(
             "Kimi",

@@ -195,7 +195,10 @@ describe("ClaudeFormFields", () => {
   });
 
   it("点击获取模型列表后才请求当前 Copilot 账号的模型", async () => {
-    renderCopilotForm();
+    renderCopilotForm({
+      stackModelRows: [{ rowId: "r1", model: "m-a" }],
+      onStackModelRowsChange: vi.fn(),
+    });
 
     fireEvent.click(
       screen.getByRole("button", {
@@ -218,7 +221,10 @@ describe("ClaudeFormFields", () => {
   });
 
   it("点击获取模型列表后才请求当前 Codex OAuth 账号的模型", async () => {
-    renderCodexOauthForm();
+    renderCodexOauthForm({
+      stackModelRows: [{ rowId: "r1", model: "m-a" }],
+      onStackModelRowsChange: vi.fn(),
+    });
 
     fireEvent.click(
       screen.getByRole("button", {
@@ -243,6 +249,8 @@ describe("ClaudeFormFields", () => {
       apiKey: "AIza-test",
       baseUrl: "https://generativelanguage.googleapis.com",
       apiFormat: "gemini_native",
+      stackModelRows: [{ rowId: "r1", model: "m-a" }],
+      onStackModelRowsChange: vi.fn(),
     });
 
     // 非 Anthropic 格式的高级选项默认展开，直接点获取模型
@@ -262,67 +270,139 @@ describe("ClaudeFormFields", () => {
     });
   });
 
-  it("一键设置会同时写入 Subagent 模型", () => {
-    const onModelChange = vi.fn();
+  it("模型行勾选 1M 即模型名的 [1m] 后缀，取消勾选去掉后缀", () => {
+    const onStackModelRowsChange = vi.fn();
     renderCopilotForm({
-      claudeModel: "shared-model[1M]",
-      defaultSonnetModel: "",
-      defaultSonnetModelName: "",
-      onModelChange,
+      isCopilotPreset: false,
+      usesOAuth: false,
+      baseUrl: "https://relay.example",
+      apiKey: "sk-test",
+      stackModelRows: [{ rowId: "r1", model: "glm-5.3-flash[1m]" }],
+      onStackModelRowsChange,
     });
 
-    fireEvent.click(
-      screen.getByRole("button", {
-        name: "一键设置",
-      }),
-    );
+    const modelInput = screen.getByRole("textbox", { name: "实际请求模型" });
+    expect(modelInput).toHaveDisplayValue("glm-5.3-flash[1m]");
+    const row = modelInput.closest(".grid")!;
+    const checkbox = within(row as HTMLElement).getByRole("checkbox");
+    expect(checkbox).toBeChecked();
 
-    expect(onModelChange).toHaveBeenCalledWith(
-      "CLAUDE_CODE_SUBAGENT_MODEL",
-      "shared-model[1M]",
-    );
+    fireEvent.click(checkbox);
+    expect(onStackModelRowsChange).toHaveBeenCalled();
+    const rows = onStackModelRowsChange.mock.calls[0][0] as Array<{
+      model: string;
+      oneM?: boolean;
+    }>;
+    expect(rows[0].model).toBe("glm-5.3-flash");
+    expect(rows[0].oneM).toBeFalsy();
   });
 
-  it("Haiku 行也能勾 1M：勾选状态即模型名的 [1M] 后缀", () => {
-    const onModelChange = vi.fn();
+  it("Haiku 四档输入框已被多模型列表取代：不再渲染 Haiku 行", () => {
     renderCopilotForm({
       isCopilotPreset: false,
       usesOAuth: false,
       defaultHaikuModel: "glm-5.3-flash[1M]",
       defaultHaikuModelName: "",
-      onModelChange,
     });
 
-    const haikuRow = screen.getByText("Haiku").parentElement!;
-    expect(within(haikuRow).getByDisplayValue("glm-5.3-flash")).toBeTruthy();
-    const checkbox = within(haikuRow).getByRole("checkbox");
-    expect(checkbox).toBeChecked();
-
-    fireEvent.click(checkbox);
-    expect(onModelChange).toHaveBeenCalledWith(
-      "ANTHROPIC_DEFAULT_HAIKU_MODEL",
-      "glm-5.3-flash",
-    );
+    // v4.0.52 起模型配置统一为多模型列表，旧的 Haiku 固定档输入框（及一键设置）已移除。
+    expect(screen.queryByText("Haiku")).toBeNull();
+    expect(screen.queryByRole("button", { name: "一键设置" })).toBeNull();
   });
 
-  // #6308: the model display name is free-form text that CJK users type through
-  // an IME. #6333 fixed the equivalent Hermes / OpenClaw rows; this editor kept
-  // a raw controlled input, so a parent render mid-composition could replace the
-  // marked text the platform IME still owns.
+  // 模型显示名现在是模型列表行里的 IME 安全输入框（ImeSafeInput）：CJK 用户经输入法组字
+  // 期间，父组件重渲染不能替换平台输入法还占着的标记文本。
   it("keeps model display name composition local until the IME commits", () => {
-    const onModelChange = vi.fn();
-    const { props, rerender } = renderCopilotForm({ onModelChange });
+    const onStackModelRowsChange = vi.fn();
+    const { rerender } = renderCopilotForm({
+      isCopilotPreset: false,
+      usesOAuth: false,
+      baseUrl: "https://relay.example",
+      apiKey: "sk-test",
+      stackModelRows: [
+        { rowId: "r1", model: "claude-sonnet", displayName: "Claude Sonnet" },
+      ],
+      onStackModelRowsChange,
+    });
     const displayNameInput = screen.getByDisplayValue("Claude Sonnet");
 
     fireEvent.compositionStart(displayNameInput);
     fireEvent.change(displayNameInput, { target: { value: "深度求索 V4" } });
 
     expect(displayNameInput).toHaveValue("深度求索 V4");
-    expect(onModelChange).not.toHaveBeenCalled();
+    expect(onStackModelRowsChange).not.toHaveBeenCalled();
 
     rerender(
       <FormShell>
-        <ClaudeFormFields {...props} />
+        <ClaudeFormFields
+          {...{
+            shouldShowApiKey: false,
+            apiKey: "",
+            onApiKeyChange: vi.fn(),
+            category: "custom",
+            shouldShowApiKeyLink: false,
+            websiteUrl: "",
+            isCopilotPreset: false,
+            usesOAuth: false,
+            isCopilotAuthenticated: false,
+            selectedGitHubAccountId: null,
+            onGitHubAccountSelect: vi.fn(),
+            isCodexOauthPreset: false,
+            isCodexOauthAuthenticated: false,
+            selectedCodexAccountId: null,
+            onCodexAccountSelect: vi.fn(),
+            codexFastMode: false,
+            onCodexFastModeChange: vi.fn(),
+            templateValueEntries: [],
+            templateValues: {},
+            templatePresetName: "",
+            onTemplateValueChange: vi.fn(),
+            shouldShowSpeedTest: false,
+            baseUrl: "https://relay.example",
+            onBaseUrlChange: vi.fn(),
+            isEndpointModalOpen: false,
+            onEndpointModalToggle: vi.fn(),
+            onCustomEndpointsChange: vi.fn(),
+            autoSelect: false,
+            onAutoSelectChange: vi.fn(),
+            showEndpointTools: true,
+            shouldShowModelSelector: true,
+            claudeModel: "",
+            defaultHaikuModel: "",
+            defaultHaikuModelName: "",
+            defaultSonnetModel: "",
+            defaultSonnetModelName: "",
+            defaultOpusModel: "",
+            defaultOpusModelName: "",
+            defaultFableModel: "",
+            defaultFableModelName: "",
+            subagentModel: "",
+            onModelChange: vi.fn(),
+            speedTestEndpoints: [],
+            apiFormat: "anthropic",
+            onApiFormatChange: vi.fn(),
+            reasoningEffort: "auto",
+            onReasoningEffortChange: vi.fn(),
+            apiKeyField: "ANTHROPIC_AUTH_TOKEN",
+            onApiKeyFieldChange: vi.fn(),
+            isFullUrl: false,
+            onFullUrlChange: vi.fn(),
+            customUserAgent: "",
+            onCustomUserAgentChange: vi.fn(),
+            localProxyHeadersOverride: "",
+            onLocalProxyHeadersOverrideChange: vi.fn(),
+            localProxyBodyOverride: "",
+            onLocalProxyBodyOverrideChange: vi.fn(),
+            stackModelRows: [
+              {
+                rowId: "r1",
+                model: "claude-sonnet",
+                displayName: "Claude Sonnet",
+              },
+            ],
+            onStackModelRowsChange,
+          }}
+        />
       </FormShell>,
     );
     expect(displayNameInput).toHaveValue("深度求索 V4");
@@ -332,11 +412,11 @@ describe("ClaudeFormFields", () => {
       target: { value: "深度求索 V4" },
     });
 
-    expect(onModelChange).toHaveBeenCalledTimes(1);
-    expect(onModelChange).toHaveBeenCalledWith(
-      "ANTHROPIC_DEFAULT_SONNET_MODEL_NAME",
-      "深度求索 V4",
-    );
+    expect(onStackModelRowsChange).toHaveBeenCalledTimes(1);
+    const rows = onStackModelRowsChange.mock.calls[0][0] as Array<{
+      displayName?: string;
+    }>;
+    expect(rows[0].displayName).toBe("深度求索 V4");
   });
 });
 
