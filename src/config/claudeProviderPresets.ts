@@ -1,7 +1,7 @@
 /**
  * 预设供应商配置模板
  */
-import { ProviderCategory } from "../types";
+import type { ClaudeStackModel, ProviderCategory } from "../types";
 import type { PresetFamilyFields } from "./presetFamilies";
 
 export interface TemplateValueConfig {
@@ -72,7 +72,103 @@ export interface ProviderPreset extends PresetFamilyFields {
   // 获取模型列表使用的完整 URL（覆写自动候选逻辑）
   // 缺省时后端基于 baseURL 自动尝试 /v1/models、/models 以及剥离已知兼容子路径后的变体。
   modelsUrl?: string;
+
+  // 预设自带的 Claude Code 多模型列表：选中预设时写入 `meta.stackModels`，并同步生成
+  // `settingsConfig.modelPicker` / `modelSettings` / `env.ANTHROPIC_MODEL`。缺省时保持
+  // 现状（列表跟着模型映射走）。
+  stackModels?: ClaudeStackModel[];
+  // 预设的请求地址是否已是完整端点（true 时保存进 `meta.isFullUrl`，不再拼接路径）。
+  isFullUrl?: boolean;
+  // 卡片子代理请求思考强度，选中预设时写入 `meta.claudeSubagentReasoningEffort`。
+  claudeSubagentReasoningEffort?: string;
 }
+
+// Flexem 的 Claude 通道模型清单：Claude Code 预设携带一份，Codex / Claude Desktop 预设
+// 各自维护对应应用的清单。后续公司调整模型时按应用分别更新。
+// 函数返回新数组和新对象，每条预设各拿一份，互不共享。
+const flexemClaudeModels = (): ClaudeStackModel[] => [
+  {
+    model: "claude-opus-5-5",
+    displayName: "claude-opus-5-5",
+    oneM: true,
+    autoCompactWindow: 850000,
+  },
+  {
+    model: "claude-fable-5-2",
+    displayName: "claude-fable-5-2",
+    oneM: true,
+    autoCompactWindow: 850000,
+  },
+  {
+    model: "claude-sonnet-5-5",
+    displayName: "claude-sonnet-5-5",
+    oneM: true,
+    autoCompactWindow: 850000,
+  },
+];
+
+const flexemMultiModels = (): ClaudeStackModel[] => [
+  {
+    model: "gpt-6.2-astra",
+    displayName: "gpt-6.2-astra",
+    oneM: true,
+    autoCompactWindow: 850000,
+  },
+  {
+    model: "gpt-6.2-sol",
+    displayName: "gpt-6.2-sol",
+    oneM: true,
+    autoCompactWindow: 850000,
+  },
+  {
+    model: "gpt-6-luna",
+    displayName: "gpt-6-luna",
+    oneM: true,
+    autoCompactWindow: 850000,
+  },
+  {
+    model: "gemini-4-hydrogen",
+    displayName: "gemini-4-hydrogen",
+    oneM: true,
+    autoCompactWindow: 850000,
+  },
+  {
+    model: "gemini-4-neon",
+    displayName: "gemini-4-neon",
+    oneM: true,
+    autoCompactWindow: 850000,
+  },
+  {
+    model: "gemini-4-carbon",
+    displayName: "gemini-4-carbon",
+    oneM: true,
+    autoCompactWindow: 850000,
+  },
+  {
+    model: "gemini-4-argon",
+    displayName: "gemini-4-argon",
+    oneM: true,
+    autoCompactWindow: 850000,
+  },
+  {
+    model: "gemini-3.8-flash",
+    displayName: "gemini-3.8-flash",
+    oneM: true,
+    autoCompactWindow: 850000,
+  },
+  {
+    model: "deepseek-flash",
+    displayName: "deepseek-flash",
+    oneM: true,
+    autoCompactWindow: 850000,
+  },
+  {
+    model: "deepseek-v4-pro",
+    displayName: "deepseek-v4-pro",
+    oneM: true,
+    autoCompactWindow: 850000,
+  },
+];
 
 export const providerPresets: ProviderPreset[] = [
   {
@@ -141,5 +237,49 @@ export const providerPresets: ProviderPreset[] = [
     requiresOAuth: true,
     icon: "openai",
     iconColor: "#000000",
+  },
+  {
+    // Flexem 公司账号 - Claude 通道：地址是完整端点，模型清单由本预设携带并在选中时
+    // 同步进 modelPicker / modelSettings；Key 留空由同事自填。
+    name: "Flexem-Claude",
+    websiteUrl: "https://www.flexem.cn",
+    settingsConfig: {
+      env: {
+        ANTHROPIC_BASE_URL: "https://ag.fbox360.com/v1/code/completion",
+        ANTHROPIC_AUTH_TOKEN: "",
+        CLAUDE_CODE_AUTO_MODE_SERVER: "0",
+        ANTHROPIC_MODEL: "claude-opus-5-5[1m]",
+        CLAUDE_CODE_AUTO_COMPACT_WINDOW: "1000000",
+        ANTHROPIC_DEFAULT_HAIKU_MODEL: "claude-opus-5-5[1m]",
+        ANTHROPIC_DEFAULT_SONNET_MODEL: "claude-opus-5-5[1m]",
+        ANTHROPIC_DEFAULT_OPUS_MODEL: "claude-opus-5-5[1m]",
+      },
+    },
+    category: "third_party",
+    theme: { icon: "generic" },
+    stackModels: flexemClaudeModels(),
+  },
+  {
+    // Flexem 公司账号 - GPT/Gemini/DS 通道：走 openai_responses 格式转换且地址是完整
+    // 端点（isFullUrl）；子代理默认 deepseek-flash[1m] 并强制生效，思考强度 max。
+    name: "Flexem-GPT/Gemini/DS",
+    websiteUrl: "https://www.flexem.cn",
+    settingsConfig: {
+      env: {
+        ANTHROPIC_BASE_URL: "https://ag.fbox360.com/v1/codex/responses",
+        ANTHROPIC_AUTH_TOKEN: "",
+        CLAUDE_CODE_AUTO_MODE_SERVER: "0",
+        ANTHROPIC_MODEL: "gpt-6.2-astra[1m]",
+        CLAUDE_CODE_AUTO_COMPACT_WINDOW: "1000000",
+        CLAUDE_CODE_SUBAGENT_MODEL: "deepseek-flash[1m]",
+        CLAUDE_CODE_SUBAGENT_MODEL_FORCE: "1",
+      },
+    },
+    category: "third_party",
+    apiFormat: "openai_responses",
+    theme: { icon: "generic" },
+    stackModels: flexemMultiModels(),
+    isFullUrl: true,
+    claudeSubagentReasoningEffort: "max",
   },
 ];

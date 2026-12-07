@@ -9,4 +9,10 @@ export const PRESET_SEARCH_ALIASES: Record<string, string> = {
   "Google Official": "google antigravity agy gemini",
   Codex: "chatgpt openai gpt",
   "GitHub Copilot": "copilot",
+  // 别名按词匹配，拼音 / 网关域名都写成独立词；同事记得住哪个搜哪个。
+  "Flexem-Claude": "flexem fanyi 繁易 公司 fbox360 claude",
+  "Flexem-GPT/Gemini/DS":
+    "flexem fanyi 繁易 公司 fbox360 gpt gemini deepseek ds",
+  "Flexem-GPT/Gemini/DS(codex)":
+    "flexem fanyi 繁易 公司 fbox360 gpt gemini deepseek ds codex",
 };

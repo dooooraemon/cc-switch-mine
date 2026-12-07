@@ -2016,6 +2016,14 @@ function ProviderFormFull({
     if (value === "custom") {
       setActivePreset(null);
       form.reset(defaultValues);
+      // 自定义卡没有预设来源：协议、认证字段、完整 URL、思考强度与子代理强度全部回到
+      // 默认，避免残留上一个预设的设置（尤其 openai_responses 预设会把自定义卡误标成
+      // 需要路由的卡）。
+      setLocalApiFormat("anthropic");
+      setLocalApiKeyField("ANTHROPIC_AUTH_TOKEN");
+      setClaudeReasoningEffort("auto");
+      setLocalIsFullUrl(false);
+      setClaudeCardSubagentReasoningEffort("");
 
       if (appId === "codex") {
         const template = getCodexCustomTemplate();
@@ -2127,12 +2135,32 @@ function ProviderFormFull({
     setClaudeReasoningEffort("auto");
 
     setLocalApiKeyField(preset.apiKeyField ?? "ANTHROPIC_AUTH_TOKEN");
-    setLocalIsFullUrl(false);
+    setLocalIsFullUrl(preset.isFullUrl ?? false);
+    setClaudeCardSubagentReasoningEffort(
+      preset.claudeSubagentReasoningEffort ?? "",
+    );
+
+    // 预设自带模型清单时，把 modelPicker / modelSettings / ANTHROPIC_MODEL 写进当前
+    // 显示中的配置（预设顶层只允许 env，这几项只能由表单生成）。空列表不算自带清单，
+    // 仍按模型映射走。
+    let settingsConfigJson = JSON.stringify(config, null, 2);
+    if (preset.stackModels?.length) {
+      const rows = initialClaudeStackRows(preset.stackModels) ?? [];
+      setClaudeStackRows(rows);
+      settingsConfigJson = syncClaudeConfigFromStackRows(
+        settingsConfigJson,
+        [],
+        rows,
+      );
+    } else {
+      // Stack 模型是这家自己的：换预设后回到跟着新预设的模型映射。
+      setClaudeStackRows(null);
+    }
 
     form.reset({
       name: preset.nameKey ? t(preset.nameKey) : preset.name,
       websiteUrl: preset.websiteUrl ?? "",
-      settingsConfig: JSON.stringify(config, null, 2),
+      settingsConfig: settingsConfigJson,
       icon: preset.icon ?? "",
       iconColor: preset.iconColor ?? "",
     });

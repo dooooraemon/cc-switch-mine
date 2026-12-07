@@ -450,8 +450,8 @@ export function ClaudeDesktopProviderForm({
     setApiKeyField(preset.apiKeyField ?? "ANTHROPIC_AUTH_TOKEN");
     setApiFormat(preset.apiFormat ?? "anthropic");
     setReasoningEffort("auto");
-    // 预设不携带完整 URL 标记：切预设时复位，避免上一个供应商的开关状态残留。
-    setIsFullUrl(false);
+    // 预设置空时复位，避免上一个供应商的开关状态残留。
+    setIsFullUrl(preset.isFullUrl ?? false);
 
     const presetMode =
       preset.requiresOAuth === true || isOAuthProviderType(preset.providerType)

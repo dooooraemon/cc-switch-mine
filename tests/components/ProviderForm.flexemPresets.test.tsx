@@ -1,0 +1,178 @@
+import { describe, expect, it, vi } from "vitest";
+import { fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { QueryClientProvider } from "@tanstack/react-query";
+import {
+  ProviderForm,
+  type ProviderFormValues,
+} from "@/components/providers/forms/ProviderForm";
+import { createTestQueryClient } from "../utils/testQueryClient";
+
+// 选中 Flexem 预设后的端到端接线：Claude Code 的两条预设提交时应带上
+// meta.stackModels / isFullUrl / claudeSubagentReasoningEffort，且 settingsConfig 里
+// 生成 modelPicker / modelSettings；换到另一条预设时这些设置必须按新预设复位。
+
+vi.mock("@/components/JsonEditor", () => ({
+  default: ({
+    value,
+    onChange,
+  }: {
+    value: string;
+    onChange: (value: string) => void;
+  }) => (
+    <textarea
+      data-testid="json-editor"
+      value={value}
+      onChange={(event) => onChange(event.target.value)}
+    />
+  ),
+}));
+
+vi.mock("@/components/providers/forms/hooks", async (importOriginal) => {
+  const actual =
+    await importOriginal<typeof import("@/components/providers/forms/hooks")>();
+  return {
+    ...actual,
+    useCopilotAuth: () => ({
+      isAuthenticated: false,
+      isStatusSuccess: true,
+      isStatusError: false,
+      accounts: [],
+    }),
+    useCodexOauth: () => ({
+      isAuthenticated: false,
+      isStatusSuccess: true,
+      isStatusError: false,
+      defaultAccountId: null,
+      accounts: [],
+    }),
+  };
+});
+
+vi.mock("@/lib/query", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("@/lib/query")>();
+  return {
+    ...actual,
+    useSettingsQuery: () => ({ data: { commonConfigConfirmed: true } }),
+  };
+});
+
+const SUBMIT_LABEL = "save-flexem";
+const TEST_API_KEY = "sk-flexem-test";
+
+function clickRow(rowName: string) {
+  const matches = screen
+    .getAllByRole("button")
+    .filter(
+      (button) =>
+        button.querySelector("span.truncate")?.textContent === rowName,
+    );
+  expect(matches, `预设按钮「${rowName}」应唯一`).toHaveLength(1);
+  fireEvent.click(matches[0]);
+}
+
+async function submitPreset(presetName: string): Promise<ProviderFormValues> {
+  const onSubmit = vi.fn();
+  const { container } = render(
+    <QueryClientProvider client={createTestQueryClient()}>
+      <ProviderForm
+        appId="claude"
+        submitLabel={SUBMIT_LABEL}
+        onSubmit={onSubmit}
+        onCancel={vi.fn()}
+      />
+    </QueryClientProvider>,
+  );
+  clickRow(presetName);
+  const apiKey = container.querySelector<HTMLInputElement>("#apiKey");
+  expect(apiKey, "API Key 输入框应存在").not.toBeNull();
+  fireEvent.change(apiKey!, { target: { value: TEST_API_KEY } });
+  fireEvent.click(screen.getByRole("button", { name: SUBMIT_LABEL }));
+  await waitFor(() => expect(onSubmit).toHaveBeenCalledTimes(1));
+  return onSubmit.mock.calls[0][0] as ProviderFormValues;
+}
+
+describe("Flexem 预设接线", () => {
+  it("Flexem-GPT/Gemini/DS 带出多模型列表、完整 URL 与子代理思考强度", async () => {
+    const values = await submitPreset("Flexem-GPT/Gemini/DS");
+
+    expect(values.meta?.stackModels).toHaveLength(10);
+    expect(values.meta?.stackModels?.[0]).toMatchObject({
+      model: "gpt-6.2-astra",
+      oneM: true,
+      autoCompactWindow: 850000,
+    });
+    expect(values.meta?.isFullUrl).toBe(true);
+    expect(values.meta?.claudeSubagentReasoningEffort).toBe("max");
+    expect(values.meta?.apiFormat).toBe("openai_responses");
+    const config = JSON.parse(values.settingsConfig) as {
+      env: Record<string, string>;
+      modelPicker?: { options: Array<{ model: string }> };
+      modelSettings?: Record<string, { autoCompactWindow?: number }>;
+    };
+    expect(config.env.ANTHROPIC_MODEL).toBe("gpt-6.2-astra[1m]");
+    expect(config.modelPicker?.options).toHaveLength(10);
+    expect(config.modelPicker?.options[0].model).toBe("gpt-6.2-astra[1m]");
+    expect(config.modelSettings?.["gpt-6.2-astra[1m]"]).toEqual({
+      autoCompactWindow: 850000,
+    });
+  });
+
+  it("Flexem-Claude 不带完整 URL、无子代理思考强度，只带 3 个模型", async () => {
+    const values = await submitPreset("Flexem-Claude");
+
+    expect(values.meta?.stackModels).toHaveLength(3);
+    expect(values.meta?.isFullUrl).toBeUndefined();
+    expect(values.meta?.claudeSubagentReasoningEffort).toBeUndefined();
+    const config = JSON.parse(values.settingsConfig) as {
+      modelPicker?: { options: Array<{ model: string }> };
+    };
+    expect(config.modelPicker?.options.map((option) => option.model)).toEqual([
+      "claude-opus-5-5[1m]",
+      "claude-fable-5-2[1m]",
+      "claude-sonnet-5-5[1m]",
+    ]);
+  });
+
+  it("从 Flexem 切回自定义后，协议、完整 URL 与模型列表全部复位", async () => {
+    const onSubmit = vi.fn();
+    const { container } = render(
+      <QueryClientProvider client={createTestQueryClient()}>
+        <ProviderForm
+          appId="claude"
+          submitLabel={SUBMIT_LABEL}
+          onSubmit={onSubmit}
+          onCancel={vi.fn()}
+        />
+      </QueryClientProvider>,
+    );
+    clickRow("Flexem-GPT/Gemini/DS");
+    clickRow("providerPreset.custom");
+
+    // 自定义卡没有预设名称：先补名称、地址与 Key，提交时才不会被软校验挡下。
+    const nameInput =
+      container.querySelector<HTMLInputElement>('input[name="name"]')!;
+    fireEvent.change(nameInput, { target: { value: "自定义卡" } });
+    fireEvent.change(container.querySelector<HTMLInputElement>("#baseUrl")!, {
+      target: { value: "https://custom.example.com" },
+    });
+    fireEvent.change(container.querySelector<HTMLInputElement>("#apiKey")!, {
+      target: { value: TEST_API_KEY },
+    });
+    fireEvent.click(screen.getByRole("button", { name: SUBMIT_LABEL }));
+    await waitFor(() => expect(onSubmit).toHaveBeenCalledTimes(1));
+
+    const values = onSubmit.mock.calls[0][0] as ProviderFormValues;
+    // openai_responses / isFullUrl / 子代理强度都是上一个预设带来的，必须清掉；
+    // 否则自定义卡会被误标成需要本地路由的 Responses 卡。自定义卡照常记 anthropic（原生）。
+    expect(values.meta?.apiFormat).toBe("anthropic");
+    expect(values.meta?.isFullUrl).toBeUndefined();
+    expect(values.meta?.claudeSubagentReasoningEffort).toBeUndefined();
+    expect(values.meta?.stackModels).toBeUndefined();
+    const config = JSON.parse(values.settingsConfig) as {
+      env?: Record<string, string>;
+      modelPicker?: unknown;
+    };
+    expect(config.env?.ANTHROPIC_BASE_URL).toBe("https://custom.example.com");
+    expect(config.modelPicker).toBeUndefined();
+  });
+});

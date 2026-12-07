@@ -66,6 +66,9 @@ export interface ClaudeDesktopProviderPreset extends PresetFamilyFields {
   theme?: PresetTheme;
   icon?: string;
   iconColor?: string;
+
+  // 预设的请求地址是否已是完整端点（仅本地路由模式有意义），选中后写入 `meta.isFullUrl`。
+  isFullUrl?: boolean;
 }
 
 /**
@@ -98,6 +101,37 @@ const brandedRoutes = (
       return true;
     });
 };
+
+/**
+ * Flexem 代理通道的路由映射：Fable 与 Sonnet 映射到同一个上游模型，`brandedRoutes`
+ * 会按上游去重只剩三档，所以这里逐档声明四档。
+ */
+const flexemProxyRoutes = (): ClaudeDesktopRoutePreset[] => [
+  {
+    routeId: CLAUDE_DESKTOP_ROLE_ROUTE_IDS.opus,
+    upstreamModel: "gpt-6.2-astra",
+    labelOverride: "gpt-6.2-astra",
+    supports1m: true,
+  },
+  {
+    routeId: CLAUDE_DESKTOP_ROLE_ROUTE_IDS.fable,
+    upstreamModel: "gpt-6.2-sol",
+    labelOverride: "gpt-6.2-sol",
+    supports1m: true,
+  },
+  {
+    routeId: CLAUDE_DESKTOP_ROLE_ROUTE_IDS.sonnet,
+    upstreamModel: "gpt-6.2-sol",
+    labelOverride: "gpt-6.2-sol",
+    supports1m: true,
+  },
+  {
+    routeId: CLAUDE_DESKTOP_ROLE_ROUTE_IDS.haiku,
+    upstreamModel: "gpt-6-luna",
+    labelOverride: "gpt-6-luna",
+    supports1m: true,
+  },
+];
 
 export const claudeDesktopProviderPresets: ClaudeDesktopProviderPreset[] = [
   {
@@ -144,5 +178,46 @@ export const claudeDesktopProviderPresets: ClaudeDesktopProviderPreset[] = [
     modelRoutes: brandedRoutes("gpt-5.6-sol", "gpt-5.6-sol", "gpt-5.6-luna"),
     icon: "openai",
     iconColor: "#000000",
+  },
+  {
+    // Flexem 公司账号 - Claude 通道：直连，三档同名映射（直连不允许 routeId 与上游
+    // 模型不同），模型名与 Claude Code 参考卡一致。
+    name: "Flexem-Claude",
+    websiteUrl: "https://www.flexem.cn",
+    category: "third_party",
+    baseUrl: "https://ag.fbox360.com/v1/code/completion",
+    mode: "direct",
+    apiFormat: "anthropic",
+    theme: { icon: "generic" },
+    modelRoutes: [
+      {
+        routeId: "claude-opus-5-5",
+        upstreamModel: "claude-opus-5-5",
+        supports1m: true,
+      },
+      {
+        routeId: "claude-fable-5-2",
+        upstreamModel: "claude-fable-5-2",
+        supports1m: true,
+      },
+      {
+        routeId: "claude-sonnet-5-5",
+        upstreamModel: "claude-sonnet-5-5",
+        supports1m: true,
+      },
+    ],
+  },
+  {
+    // Flexem 公司账号 - GPT/Gemini/DS 通道：本地路由，四档映射到 GPT 上游；地址是
+    // 完整端点（isFullUrl）。
+    name: "Flexem-GPT/Gemini/DS",
+    websiteUrl: "https://www.flexem.cn",
+    category: "third_party",
+    baseUrl: "https://ag.fbox360.com/v1/codex/responses",
+    mode: "proxy",
+    apiFormat: "openai_responses",
+    isFullUrl: true,
+    theme: { icon: "generic" },
+    modelRoutes: flexemProxyRoutes(),
   },
 ];
