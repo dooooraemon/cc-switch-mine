@@ -10,8 +10,50 @@ import { QueryClientProvider } from "@tanstack/react-query";
 import type { ComponentProps } from "react";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { ClaudeDesktopProviderForm } from "@/components/providers/forms/ClaudeDesktopProviderForm";
-import type { ProviderMeta } from "@/types";
+import type { ClaudeDesktopModelRoute, ProviderMeta } from "@/types";
 import { createTestQueryClient } from "../utils/testQueryClient";
+
+// 与本机 `公司账号-Claude/Gemini/DS` 卡片一致：4 条 Claude 路由 + 6 条别名路由。
+const MIXED_ROUTES: Record<string, ClaudeDesktopModelRoute> = {
+  "claude-opus-5-5": { model: "claude-opus-5-5", supports1m: true },
+  "claude-opus-5-r2": {
+    model: "gemini-4-hydrogen",
+    labelOverride: "gemini-4-hydrogen",
+    supports1m: true,
+  },
+  "claude-opus-5-r3": {
+    model: "gemini-4-neon",
+    labelOverride: "gemini-4-neon",
+    supports1m: true,
+  },
+  "claude-opus-5-r4": {
+    model: "gemini-4-carbon",
+    labelOverride: "gemini-4-carbon",
+    supports1m: true,
+  },
+  "claude-opus-5-r5": {
+    model: "gemini-4-argon",
+    labelOverride: "gemini-4-argon",
+    supports1m: true,
+  },
+  "claude-opus-5-r6": {
+    model: "gemini-3.8-flash",
+    labelOverride: "gemini-3.8-flash",
+    supports1m: true,
+  },
+  "claude-opus-5-r7": {
+    model: "deepseek-v4-pro",
+    labelOverride: "deepseek-v4-pro",
+    supports1m: true,
+  },
+  "claude-fable-5-2": { model: "claude-fable-5-2", supports1m: true },
+  "claude-sonnet-5-5": { model: "claude-sonnet-5-5", supports1m: true },
+  "claude-haiku-5-5": {
+    model: "deepseek-flash",
+    labelOverride: "deepseek-flash",
+    supports1m: true,
+  },
+};
 
 const authState = vi.hoisted(() => ({
   codexReauthRequired: false,
@@ -375,7 +417,7 @@ describe("ClaudeDesktopProviderForm", () => {
       screen.getByRole("combobox", { name: "接入方式" }),
     ).toHaveTextContent("直连");
     expect(screen.getByText("模型列表")).toBeInTheDocument();
-    expect(screen.queryByText("模型角色")).not.toBeInTheDocument();
+    expect(screen.queryByText("菜单显示名")).not.toBeInTheDocument();
   });
 
   it("直连与模型映射分别保留自己的模型列表", async () => {
@@ -440,16 +482,14 @@ describe("ClaudeDesktopProviderForm", () => {
       },
     });
 
-    // 固定四档（Sonnet / Opus / Fable / Haiku）下有四个菜单显示名输入，取 Sonnet（首个）。
-    const input = screen.getAllByPlaceholderText(
-      "DeepSeek V4 Pro",
-    )[0] as HTMLInputElement;
+    // 补齐四类角色后有四个菜单显示名输入，取 Sonnet（首个）。
+    const input = screen.getAllByLabelText("菜单显示名")[0] as HTMLInputElement;
     input.focus();
 
     fireEvent.change(input, { target: { value: "DeepSeek V4 Pro" } });
 
-    const currentInput = screen.getAllByPlaceholderText(
-      "DeepSeek V4 Pro",
+    const currentInput = screen.getAllByLabelText(
+      "菜单显示名",
     )[0] as HTMLInputElement;
     expect(currentInput).toHaveValue("DeepSeek V4 Pro");
     expect(document.activeElement).toBe(currentInput);
@@ -514,9 +554,7 @@ describe("ClaudeDesktopProviderForm", () => {
       onSubmit,
     );
 
-    const input = screen.getAllByPlaceholderText(
-      "DeepSeek V4 Pro",
-    )[0] as HTMLInputElement;
+    const input = screen.getAllByLabelText("菜单显示名")[0] as HTMLInputElement;
     input.focus();
 
     fireEvent.compositionStart(input);
@@ -531,7 +569,7 @@ describe("ClaudeDesktopProviderForm", () => {
       target: { value: "深度求索 V4 Pro" },
     });
 
-    expect(screen.getAllByPlaceholderText("DeepSeek V4 Pro")[0]).toHaveValue(
+    expect(screen.getAllByLabelText("菜单显示名")[0]).toHaveValue(
       "深度求索 V4 Pro",
     );
 
@@ -563,17 +601,13 @@ describe("ClaudeDesktopProviderForm", () => {
       },
     });
 
-    // 固定四档：每档各一个「菜单显示名」输入框，无论初始只配了几档。
-    // Haiku 档的占位示例是 "DeepSeek V4 Flash"、其余三档是 "DeepSeek V4 Pro"
-    // （见组件的 role-consistent 占位逻辑），故用正则同时匹配两种占位、数满四档。
-    expect(
-      screen.getAllByPlaceholderText(/DeepSeek V4 (Pro|Flash)/),
-    ).toHaveLength(4);
+    // 补齐四类角色：每行各一个「菜单显示名」输入框，无论初始只配了几档。
+    expect(screen.getAllByLabelText("菜单显示名")).toHaveLength(4);
   });
 
   it("代理模式初始无路由且默认路由未就绪时不渲染空四档", () => {
     // mock 的 getClaudeDesktopDefaultRoutes 返回 []，模拟默认路由尚未就绪。
-    // 修复前：normalizeProxyRows([]) 会渲染空行并把 routes.length 撑起来，
+    // 修复前：初始化会把空列表补成空四档并把 routes.length 撑起来，
     // 永久挡住 seed effect 的默认路由回填。修复后应保持空、等待 seed。
     renderForm({
       name: "Proxy Provider",
@@ -589,10 +623,10 @@ describe("ClaudeDesktopProviderForm", () => {
       },
     });
 
-    expect(screen.queryAllByPlaceholderText("DeepSeek V4 Pro")).toHaveLength(0);
+    expect(screen.queryAllByLabelText("菜单显示名")).toHaveLength(0);
   });
 
-  it("保存模型映射时补齐固定四档并把留空档回填为 Sonnet 模型", async () => {
+  it("保存模型映射时补齐四类角色并把留空档回填为首个已填模型", async () => {
     const onSubmit = vi.fn();
     renderForm(
       {
@@ -619,8 +653,8 @@ describe("ClaudeDesktopProviderForm", () => {
 
     await waitFor(() => expect(onSubmit).toHaveBeenCalled());
     const submitted = onSubmit.mock.calls[0][0];
-    // claude-old 迁移到 Sonnet；留空的 Opus / Fable / Haiku 回填为 Sonnet 的
-    // 上游模型，保证落库四档齐全，子 agent 调用的各档始终可解析。
+    // claude-old 迁移到 Sonnet；留空的 Opus / Fable / Haiku 回填为首个已填行
+    // （Sonnet）的上游模型，保证落库四类角色齐全，子 agent 调用的各档始终可解析。
     expect(submitted.meta.claudeDesktopModelRoutes).toMatchObject({
       "claude-sonnet-5": {
         model: "upstream-old",
@@ -714,8 +748,9 @@ describe("ClaudeDesktopProviderForm", () => {
 
     await waitFor(() => expect(onSubmit).toHaveBeenCalled());
     const routes = onSubmit.mock.calls[0][0].meta.claudeDesktopModelRoutes;
-    // 留空的 Opus / Haiku 回填同一上游模型，1M 声明应与 Sonnet 一致。
-    expect(routes["claude-sonnet-5"]).toMatchObject({
+    // 已有 route ID 原样保留；留空的 Opus / Fable / Haiku 回填同一上游模型，
+    // 1M 声明应与 primary（Sonnet 行）一致。
+    expect(routes["claude-sonnet-4-6"]).toMatchObject({
       model: "deepseek-v4-pro",
       supports1m: true,
     });
@@ -850,7 +885,7 @@ describe("ClaudeDesktopProviderForm", () => {
       onSubmit,
     );
 
-    expect(screen.getByText("模型角色")).toBeVisible();
+    expect(screen.getByText("菜单显示名")).toBeVisible();
     const modelInputs = screen.getAllByPlaceholderText(/deepseek-v4/);
     fireEvent.change(modelInputs[0], {
       target: { value: "copilot-fusion-auto" },
@@ -934,7 +969,7 @@ describe("ClaudeDesktopProviderForm", () => {
 
     // 旧版策略选择器已不存在，路由表直接可见，虚拟行照常显示。
     expect(screen.queryByRole("combobox", { name: "模型选择策略" })).toBeNull();
-    expect(screen.getByText("模型角色")).toBeVisible();
+    expect(screen.getByText("菜单显示名")).toBeVisible();
     expect(screen.getAllByDisplayValue("copilot-fusion-auto").length).toBe(2);
 
     fireEvent.click(screen.getByRole("button", { name: "保存" }));
@@ -1081,5 +1116,253 @@ describe("ClaudeDesktopProviderForm", () => {
 
     await waitFor(() => expect(onSubmit).toHaveBeenCalled());
     expect(onSubmit.mock.calls[0][0].meta.isFullUrl).toBeUndefined();
+  });
+
+  describe("多模型路由列表", () => {
+    const renderMixedCard = (onSubmit = vi.fn()) =>
+      renderForm(
+        {
+          name: "Flexem Mixed Provider",
+          settingsConfig: {
+            env: {
+              ANTHROPIC_BASE_URL: "https://ag.fbox360.com/v1/code/completion",
+              ANTHROPIC_AUTH_TOKEN: "sk-test",
+            },
+          },
+          meta: {
+            claudeDesktopMode: "proxy",
+            apiFormat: "anthropic",
+            claudeDesktopModelRoutes: MIXED_ROUTES,
+          },
+        },
+        onSubmit,
+      );
+
+    it("加载 10 模型卡时完整渲染并按角色排序全部路由", () => {
+      renderMixedCard();
+
+      const labelInputs = screen.getAllByLabelText("菜单显示名");
+      expect(labelInputs).toHaveLength(10);
+      expect(
+        labelInputs.map((input) => (input as HTMLInputElement).value),
+      ).toEqual([
+        "",
+        "",
+        "gemini-4-hydrogen",
+        "gemini-4-neon",
+        "gemini-4-carbon",
+        "gemini-4-argon",
+        "gemini-3.8-flash",
+        "deepseek-v4-pro",
+        "",
+        "deepseek-flash",
+      ]);
+      // 排序为 Sonnet → Opus（同角色按 route ID）→ Fable → Haiku；
+      // 显示名占位用该行 route ID。
+      expect(
+        labelInputs.map((input) => input.getAttribute("placeholder")),
+      ).toEqual([
+        "claude-sonnet-5-5",
+        "claude-opus-5-5",
+        "claude-opus-5-r2",
+        "claude-opus-5-r3",
+        "claude-opus-5-r4",
+        "claude-opus-5-r5",
+        "claude-opus-5-r6",
+        "claude-opus-5-r7",
+        "claude-fable-5-2",
+        "claude-haiku-5-5",
+      ]);
+    });
+
+    it("直接保存 10 模型卡时全部路由原样保留", async () => {
+      const { onSubmit } = renderMixedCard();
+
+      fireEvent.click(screen.getByRole("button", { name: "保存" }));
+      await waitFor(() => expect(onSubmit).toHaveBeenCalledTimes(1));
+
+      const values = onSubmit.mock.calls[0][0];
+      expect(values.meta.claudeDesktopMode).toBe("proxy");
+      expect(values.meta.apiFormat).toBe("anthropic");
+      expect(values.meta.claudeDesktopModelRoutes).toEqual(MIXED_ROUTES);
+    });
+
+    it("修改 10 模型卡中的一行时只更新该路由", async () => {
+      const { onSubmit } = renderMixedCard();
+
+      // 首行为排序后的 Sonnet 路由：先改显示名，再改实际请求模型。
+      const labelInputs = screen.getAllByLabelText("菜单显示名");
+      fireEvent.change(labelInputs[0], { target: { value: "My Sonnet" } });
+      const modelInputs = screen.getAllByPlaceholderText("deepseek-v4-pro");
+      fireEvent.change(modelInputs[0], {
+        target: { value: "claude-sonnet-5-6" },
+      });
+
+      fireEvent.click(screen.getByRole("button", { name: "保存" }));
+      await waitFor(() => expect(onSubmit).toHaveBeenCalledTimes(1));
+
+      const routes = onSubmit.mock.calls[0][0].meta.claudeDesktopModelRoutes;
+      expect(Object.keys(routes)).toHaveLength(10);
+      expect(routes["claude-sonnet-5-5"]).toEqual({
+        model: "claude-sonnet-5-6",
+        labelOverride: "My Sonnet",
+        supports1m: true,
+      });
+      for (const [route, value] of Object.entries(MIXED_ROUTES)) {
+        if (route === "claude-sonnet-5-5") continue;
+        expect(routes[route]).toEqual(value);
+      }
+    });
+
+    it("添加模型行后保存写入新路由", async () => {
+      const { onSubmit } = renderMixedCard();
+
+      fireEvent.click(screen.getByRole("button", { name: "添加模型" }));
+      expect(screen.getAllByLabelText("菜单显示名")).toHaveLength(11);
+
+      // 新行追加在末尾，route 自动取未占用的 canonical Sonnet ID。
+      const modelInputs = screen.getAllByPlaceholderText("deepseek-v4-pro");
+      fireEvent.change(modelInputs[modelInputs.length - 1], {
+        target: { value: "new-upstream-model" },
+      });
+
+      fireEvent.click(screen.getByRole("button", { name: "保存" }));
+      await waitFor(() => expect(onSubmit).toHaveBeenCalledTimes(1));
+
+      const routes = onSubmit.mock.calls[0][0].meta.claudeDesktopModelRoutes;
+      expect(routes["claude-sonnet-5"]).toEqual({
+        model: "new-upstream-model",
+        labelOverride: "new-upstream-model",
+        supports1m: undefined,
+      });
+      expect(Object.keys(routes)).toHaveLength(11);
+    });
+
+    it("删除模型行后保存不再包含该路由并补齐缺失角色", async () => {
+      const { onSubmit } = renderMixedCard();
+
+      const deleteButtons = screen.getAllByRole("button", { name: "删除" });
+      expect(deleteButtons).toHaveLength(10);
+      // 首行为排序后的 Sonnet 路由。
+      fireEvent.click(deleteButtons[0]);
+      expect(screen.getAllByLabelText("菜单显示名")).toHaveLength(9);
+
+      fireEvent.click(screen.getByRole("button", { name: "保存" }));
+      await waitFor(() => expect(onSubmit).toHaveBeenCalledTimes(1));
+
+      const routes = onSubmit.mock.calls[0][0].meta.claudeDesktopModelRoutes;
+      expect(routes["claude-sonnet-5-5"]).toBeUndefined();
+      expect(routes["claude-sonnet-5"]).toBeDefined();
+      expect(Object.keys(routes)).toHaveLength(10);
+    });
+  });
+
+  describe("Flexem Claude Desktop 预设", () => {
+    const fillApiKey = () => {
+      fireEvent.change(screen.getByLabelText("API Key"), {
+        target: { value: "sk-flexem-test" },
+      });
+    };
+
+    it("Flexem-Claude/Gemini/DS 预设渲染 10 条路由并填 Key 即可保存", async () => {
+      const onSubmit = vi.fn();
+      renderForm(undefined, onSubmit);
+
+      fireEvent.click(
+        screen.getByRole("button", { name: "Flexem-Claude/Gemini/DS" }),
+      );
+      expect(screen.getAllByLabelText("菜单显示名")).toHaveLength(10);
+
+      fillApiKey();
+      fireEvent.click(screen.getByRole("button", { name: "保存" }));
+      await waitFor(() => expect(onSubmit).toHaveBeenCalledTimes(1));
+
+      const values = onSubmit.mock.calls[0][0];
+      expect(values.name).toBe("Flexem-Claude/Gemini/DS");
+      expect(values.meta.claudeDesktopMode).toBe("proxy");
+      expect(values.meta.apiFormat).toBe("anthropic");
+      expect(values.meta.isFullUrl).toBeUndefined();
+      expect(values.meta.claudeDesktopModelRoutes).toEqual(MIXED_ROUTES);
+      expect(JSON.parse(values.settingsConfig).env).toMatchObject({
+        ANTHROPIC_BASE_URL: "https://ag.fbox360.com/v1/code/completion",
+        ANTHROPIC_AUTH_TOKEN: "sk-flexem-test",
+      });
+    });
+
+    it("Flexem-GPT 预设保留四档路由映射 3 个 GPT 模型", async () => {
+      const onSubmit = vi.fn();
+      renderForm(undefined, onSubmit);
+
+      fireEvent.click(screen.getByRole("button", { name: "Flexem-GPT" }));
+      expect(screen.getAllByLabelText("菜单显示名")).toHaveLength(4);
+
+      fillApiKey();
+      fireEvent.click(screen.getByRole("button", { name: "保存" }));
+      await waitFor(() => expect(onSubmit).toHaveBeenCalledTimes(1));
+
+      const values = onSubmit.mock.calls[0][0];
+      expect(values.meta.claudeDesktopMode).toBe("proxy");
+      expect(values.meta.apiFormat).toBe("openai_responses");
+      expect(values.meta.isFullUrl).toBe(true);
+      expect(values.meta.claudeDesktopModelRoutes).toEqual({
+        "claude-sonnet-5": {
+          model: "gpt-6.2-sol",
+          labelOverride: "gpt-6.2-sol",
+          supports1m: true,
+        },
+        "claude-opus-5": {
+          model: "gpt-6.2-astra",
+          labelOverride: "gpt-6.2-astra",
+          supports1m: true,
+        },
+        "claude-fable-5": {
+          model: "gpt-6.2-sol",
+          labelOverride: "gpt-6.2-sol",
+          supports1m: true,
+        },
+        "claude-haiku-4-5": {
+          model: "gpt-6-luna",
+          labelOverride: "gpt-6-luna",
+          supports1m: true,
+        },
+      });
+      expect(JSON.parse(values.settingsConfig).env).toMatchObject({
+        ANTHROPIC_BASE_URL: "https://ag.fbox360.com/v1/codex/responses",
+      });
+    });
+
+    it("Flexem-Claude 直连预设仍为 3 条同名路由", async () => {
+      const onSubmit = vi.fn();
+      renderForm(undefined, onSubmit);
+
+      fireEvent.click(screen.getByRole("button", { name: "Flexem-Claude" }));
+      expect(
+        screen.getByRole("combobox", { name: "接入方式" }),
+      ).toHaveTextContent("直连");
+
+      fillApiKey();
+      fireEvent.click(screen.getByRole("button", { name: "保存" }));
+      await waitFor(() => expect(onSubmit).toHaveBeenCalledTimes(1));
+
+      const values = onSubmit.mock.calls[0][0];
+      expect(values.meta.claudeDesktopMode).toBe("direct");
+      expect(values.meta.apiFormat).toBe("anthropic");
+      expect(values.meta.claudeDesktopModelRoutes).toEqual({
+        "claude-opus-5-5": { model: "claude-opus-5-5", supports1m: true },
+        "claude-fable-5-2": { model: "claude-fable-5-2", supports1m: true },
+        "claude-sonnet-5-5": { model: "claude-sonnet-5-5", supports1m: true },
+      });
+    });
+  });
+
+  describe("托管路由预设", () => {
+    it("选中只声明部分角色的预设时补齐四类角色行", () => {
+      renderForm(undefined);
+
+      fireEvent.click(screen.getByRole("button", { name: "GitHub Copilot" }));
+
+      // Copilot 预设只声明 Sonnet / Haiku 两档，补齐 Opus / Fable 空行后仍为四行。
+      expect(screen.getAllByLabelText("菜单显示名")).toHaveLength(4);
+    });
   });
 });

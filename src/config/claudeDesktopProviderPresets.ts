@@ -133,6 +133,71 @@ const flexemProxyRoutes = (): ClaudeDesktopRoutePreset[] => [
   },
 ];
 
+/**
+ * Flexem 代理通道的 Claude/Gemini/DeepSeek 路由：与本机 `公司账号-Claude/Gemini/DS`
+ * 卡片逐条一致（route ID / 上游模型 / 显示名 / 1M 声明）。三条 Claude 模型路由的
+ * 显示名保持为空，让 Desktop 菜单沿用 route ID；其余别名路由显示上游模型名。
+ */
+const flexemDesktopMixedRoutes = (): ClaudeDesktopRoutePreset[] => [
+  {
+    routeId: "claude-opus-5-5",
+    upstreamModel: "claude-opus-5-5",
+    supports1m: true,
+  },
+  {
+    routeId: "claude-opus-5-r2",
+    upstreamModel: "gemini-4-hydrogen",
+    labelOverride: "gemini-4-hydrogen",
+    supports1m: true,
+  },
+  {
+    routeId: "claude-opus-5-r3",
+    upstreamModel: "gemini-4-neon",
+    labelOverride: "gemini-4-neon",
+    supports1m: true,
+  },
+  {
+    routeId: "claude-opus-5-r4",
+    upstreamModel: "gemini-4-carbon",
+    labelOverride: "gemini-4-carbon",
+    supports1m: true,
+  },
+  {
+    routeId: "claude-opus-5-r5",
+    upstreamModel: "gemini-4-argon",
+    labelOverride: "gemini-4-argon",
+    supports1m: true,
+  },
+  {
+    routeId: "claude-opus-5-r6",
+    upstreamModel: "gemini-3.8-flash",
+    labelOverride: "gemini-3.8-flash",
+    supports1m: true,
+  },
+  {
+    routeId: "claude-opus-5-r7",
+    upstreamModel: "deepseek-v4-pro",
+    labelOverride: "deepseek-v4-pro",
+    supports1m: true,
+  },
+  {
+    routeId: "claude-fable-5-2",
+    upstreamModel: "claude-fable-5-2",
+    supports1m: true,
+  },
+  {
+    routeId: "claude-sonnet-5-5",
+    upstreamModel: "claude-sonnet-5-5",
+    supports1m: true,
+  },
+  {
+    routeId: "claude-haiku-5-5",
+    upstreamModel: "deepseek-flash",
+    labelOverride: "deepseek-flash",
+    supports1m: true,
+  },
+];
+
 export const claudeDesktopProviderPresets: ClaudeDesktopProviderPreset[] = [
   {
     name: "Claude Desktop Official",
@@ -209,9 +274,22 @@ export const claudeDesktopProviderPresets: ClaudeDesktopProviderPreset[] = [
     ],
   },
   {
-    // Flexem 公司账号 - GPT/Gemini/DS 通道：本地路由，四档映射到 GPT 上游；地址是
-    // 完整端点（isFullUrl）。
-    name: "Flexem-GPT/Gemini/DS",
+    // Flexem 公司账号 - Claude/Gemini/DS 通道：本地路由，10 条路由与本机
+    // `公司账号-Claude/Gemini/DS` 卡片一致；地址填 Claude 原生通道前缀，非完整端点。
+    name: "Flexem-Claude/Gemini/DS",
+    websiteUrl: "https://chat.fbox360.com/",
+    apiKeyUrl: "https://chat.fbox360.com/",
+    category: "third_party",
+    baseUrl: "https://ag.fbox360.com/v1/code/completion",
+    mode: "proxy",
+    apiFormat: "anthropic",
+    theme: { icon: "generic" },
+    modelRoutes: flexemDesktopMixedRoutes(),
+  },
+  {
+    // Flexem 公司账号 - GPT 通道：本地路由，四档映射到 3 个 GPT 上游模型；
+    // 地址是完整端点（isFullUrl）。
+    name: "Flexem-GPT",
     websiteUrl: "https://chat.fbox360.com/",
     apiKeyUrl: "https://chat.fbox360.com/",
     category: "third_party",

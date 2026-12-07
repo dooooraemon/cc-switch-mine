@@ -16,7 +16,11 @@ const HOME_URL = "https://chat.fbox360.com/";
 
 const CLAUDE_CODE_NAMES = ["Flexem-Claude/Gemini/DS", "Flexem-GPT"];
 const CODEX_NAMES = ["Flexem-Claude", "Flexem-GPT/Gemini/DS(codex)"];
-const DESKTOP_NAMES = ["Flexem-Claude", "Flexem-GPT/Gemini/DS"];
+const DESKTOP_NAMES = [
+  "Flexem-Claude",
+  "Flexem-Claude/Gemini/DS",
+  "Flexem-GPT",
+];
 
 const claudePreset = (name: string) => {
   const preset = providerPresets.find((item) => item.name === name);
@@ -203,6 +207,14 @@ describe("Flexem presets - Codex", () => {
 });
 
 describe("Flexem presets - Claude Desktop", () => {
+  it("exposes exactly the three Flexem desktop presets", () => {
+    expect(
+      claudeDesktopProviderPresets
+        .map((preset) => preset.name)
+        .filter((name) => name.startsWith("Flexem")),
+    ).toEqual(DESKTOP_NAMES);
+  });
+
   it("Flexem-Claude connects directly with three same-name routes", () => {
     const preset = desktopPreset("Flexem-Claude");
     expect(preset.websiteUrl).toBe(HOME_URL);
@@ -224,8 +236,80 @@ describe("Flexem presets - Claude Desktop", () => {
     }
   });
 
-  it("Flexem-GPT/Gemini/DS uses the proxy mode and the full Responses URL", () => {
-    const preset = desktopPreset("Flexem-GPT/Gemini/DS");
+  it("Flexem-Claude/Gemini/DS routes the same ten models as the local card", () => {
+    const preset = desktopPreset("Flexem-Claude/Gemini/DS");
+    expect(preset.websiteUrl).toBe(HOME_URL);
+    expect(preset.apiKeyUrl).toBe(HOME_URL);
+    expect(preset.category).toBe("third_party");
+    expect(preset.baseUrl).toBe(CLAUDE_URL);
+    expect(preset.mode).toBe("proxy");
+    expect(preset.apiFormat).toBe("anthropic");
+    expect(preset.isFullUrl).toBeUndefined();
+    expect(preset.apiKeyField).toBeUndefined();
+    expect(preset.modelRoutes).toEqual([
+      {
+        routeId: "claude-opus-5-5",
+        upstreamModel: "claude-opus-5-5",
+        supports1m: true,
+      },
+      {
+        routeId: "claude-opus-5-r2",
+        upstreamModel: "gemini-4-hydrogen",
+        labelOverride: "gemini-4-hydrogen",
+        supports1m: true,
+      },
+      {
+        routeId: "claude-opus-5-r3",
+        upstreamModel: "gemini-4-neon",
+        labelOverride: "gemini-4-neon",
+        supports1m: true,
+      },
+      {
+        routeId: "claude-opus-5-r4",
+        upstreamModel: "gemini-4-carbon",
+        labelOverride: "gemini-4-carbon",
+        supports1m: true,
+      },
+      {
+        routeId: "claude-opus-5-r5",
+        upstreamModel: "gemini-4-argon",
+        labelOverride: "gemini-4-argon",
+        supports1m: true,
+      },
+      {
+        routeId: "claude-opus-5-r6",
+        upstreamModel: "gemini-3.8-flash",
+        labelOverride: "gemini-3.8-flash",
+        supports1m: true,
+      },
+      {
+        routeId: "claude-opus-5-r7",
+        upstreamModel: "deepseek-v4-pro",
+        labelOverride: "deepseek-v4-pro",
+        supports1m: true,
+      },
+      {
+        routeId: "claude-fable-5-2",
+        upstreamModel: "claude-fable-5-2",
+        supports1m: true,
+      },
+      {
+        routeId: "claude-sonnet-5-5",
+        upstreamModel: "claude-sonnet-5-5",
+        supports1m: true,
+      },
+      {
+        routeId: "claude-haiku-5-5",
+        upstreamModel: "deepseek-flash",
+        labelOverride: "deepseek-flash",
+        supports1m: true,
+      },
+    ]);
+    expect(preset.modelRoutes).toHaveLength(10);
+  });
+
+  it("Flexem-GPT uses the proxy mode and the full Responses URL", () => {
+    const preset = desktopPreset("Flexem-GPT");
     expect(preset.websiteUrl).toBe(HOME_URL);
     expect(preset.apiKeyUrl).toBe(HOME_URL);
     expect(preset.category).toBe("third_party");
@@ -248,6 +332,10 @@ describe("Flexem presets - Claude Desktop", () => {
 });
 
 describe("Flexem presets - links, search and sort", () => {
+  const FLEXEM_NAMES = Array.from(
+    new Set([...CLAUDE_CODE_NAMES, ...CODEX_NAMES, ...DESKTOP_NAMES]),
+  );
+
   it("points every Flexem preset at the new homepage and API key page", () => {
     for (const preset of [
       ...CLAUDE_CODE_NAMES.map(claudePreset),
@@ -260,13 +348,7 @@ describe("Flexem presets - links, search and sort", () => {
   });
 
   it("is searchable by flexem, Chinese name, pinyin and gateway host", () => {
-    for (const name of [
-      "Flexem-Claude",
-      "Flexem-Claude/Gemini/DS",
-      "Flexem-GPT",
-      "Flexem-GPT/Gemini/DS",
-      "Flexem-GPT/Gemini/DS(codex)",
-    ]) {
+    for (const name of FLEXEM_NAMES) {
       expect(PRESET_SEARCH_ALIASES[name]).toContain("flexem");
       expect(PRESET_SEARCH_ALIASES[name]).toContain("繁易");
       expect(PRESET_SEARCH_ALIASES[name]).toContain("fanyi");
@@ -278,20 +360,14 @@ describe("Flexem presets - links, search and sort", () => {
     expect(PRESET_SEARCH_ALIASES["Flexem-Claude/Gemini/DS"]).toContain(
       "deepseek",
     );
-    expect(PRESET_SEARCH_ALIASES["Flexem-GPT/Gemini/DS"]).toContain("deepseek");
+    expect(PRESET_SEARCH_ALIASES["Flexem-GPT"]).toContain("gpt");
     expect(PRESET_SEARCH_ALIASES["Flexem-GPT/Gemini/DS(codex)"]).toContain(
       "codex",
     );
   });
 
   it("is weighted to the front of its category", () => {
-    for (const name of [
-      "Flexem-Claude",
-      "Flexem-Claude/Gemini/DS",
-      "Flexem-GPT",
-      "Flexem-GPT/Gemini/DS",
-      "Flexem-GPT/Gemini/DS(codex)",
-    ]) {
+    for (const name of FLEXEM_NAMES) {
       expect(PRESET_SORT_WEIGHTS[name]).toBe(-10);
     }
   });

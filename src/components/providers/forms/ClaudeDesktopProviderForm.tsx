@@ -200,22 +200,36 @@ function initialRouteRows(
   });
 }
 
-// Proxy 模式对齐 Claude Code：固定 Sonnet / Opus / Fable / Haiku 四档。
-// 把任意来源的 route 行按角色归类到固定四槽（缺档留空），保证 UI 永远四行、
-// 用户不会漏配某档导致子 agent 找不到模型。
-// （fable 自 Desktop 1.12603.1+ 起被 fail-all 校验放行，可作为独立档位。）
-function normalizeProxyRows(rows: RouteRow[]): RouteRow[] {
-  return ROLE_ORDER.map((role) => {
-    const match = rows.find(
-      (row) => row.route.trim() && routeRoleFromId(row.route) === role,
-    );
-    return createRouteRow({
+// 路由列表按角色排序：Sonnet → Opus → Fable → Haiku，同角色再按 route ID 字典序。
+// 与后端 claude_role_rank 一致，保证界面顺序与落库后代理解析顺序稳定。
+function compareRouteRows(left: RouteRow, right: RouteRow) {
+  const leftRank = ROLE_ORDER.indexOf(routeRoleFromId(left.route));
+  const rightRank = ROLE_ORDER.indexOf(routeRoleFromId(right.route));
+  if (leftRank !== rightRank) return leftRank - rightRank;
+  return left.route.localeCompare(right.route);
+}
+
+function sortProxyRows(rows: RouteRow[]): RouteRow[] {
+  return [...rows].sort(compareRouteRows);
+}
+
+// 保留卡片里的全部路由，同时保证 Sonnet / Opus / Fable / Haiku 四类角色至少
+// 各有一条：缺失的角色在末尾补一条 canonical route 空行，保存时回填 primary。
+// 空列表保持为空，交给默认路由 seed 处理。
+function ensureProxyRoleCoverage(rows: RouteRow[]): RouteRow[] {
+  if (rows.length === 0) return rows;
+
+  const roles = new Set(rows.map((row) => routeRoleFromId(row.route)));
+  const additions = ROLE_ORDER.filter((role) => !roles.has(role)).map((role) =>
+    createRouteRow({
       route: ROLE_ROUTE_IDS[role],
-      model: match?.model ?? "",
-      labelOverride: match?.labelOverride ?? "",
-      supports1m: match?.supports1m ?? false,
-    });
-  });
+      model: "",
+      labelOverride: "",
+      supports1m: false,
+    }),
+  );
+
+  return additions.length > 0 ? [...rows, ...additions] : rows;
 }
 
 function isClaudeSafeRoute(route: string) {
@@ -312,11 +326,11 @@ export function ClaudeDesktopProviderForm({
   });
   const [proxyRoutes, setProxyRoutes] = useState<RouteRow[]>(() => {
     const rows = initialRouteRows(initialData?.meta?.claudeDesktopModelRoutes);
-    // proxy 模式归一化成固定四档；但初始无任何 route 时保持空数组，交给 seed
-    // effect 用默认路由回填（默认 1M 声明、ANTHROPIC_MODEL 预填），避免过早
-    // normalize 成空四档把 routes.length 撑到 4、永久挡住 seed。
+    // proxy 模式完整保留卡片里的路由，只排序并补齐缺失角色；初始无任何 route 时
+    // 保持空数组，交给 seed effect 用默认路由回填（默认 1M 声明、ANTHROPIC_MODEL
+    // 预填），避免过早补齐成空四档把 routes.length 撑起来、永久挡住 seed。
     return initialMode === "proxy" && rows.length > 0
-      ? normalizeProxyRows(rows)
+      ? sortProxyRows(ensureProxyRoleCoverage(rows))
       : [];
   });
   const didSeedDefaultProxyRoutes = useRef(
@@ -473,14 +487,16 @@ export function ClaudeDesktopProviderForm({
     if (presetMode === "proxy" && preset.modelRoutes) {
       didSeedDefaultProxyRoutes.current = true;
       setProxyRoutes(
-        normalizeProxyRows(
-          preset.modelRoutes.map((r) =>
-            createRouteRow({
-              route: r.routeId,
-              model: r.upstreamModel,
-              labelOverride: r.labelOverride ?? "",
-              supports1m: r.supports1m,
-            }),
+        sortProxyRows(
+          ensureProxyRoleCoverage(
+            preset.modelRoutes.map((r) =>
+              createRouteRow({
+                route: r.routeId,
+                model: r.upstreamModel,
+                labelOverride: r.labelOverride ?? "",
+                supports1m: r.supports1m,
+              }),
+            ),
           ),
         ),
       );
@@ -531,19 +547,14 @@ export function ClaudeDesktopProviderForm({
 
   // 菜单显示名仍等于原来的实际请求模型（保存时自动回落出来的）就跟着模型走，
   // 否则编辑已有映射卡只换模型，Desktop 菜单和 profile 里仍是旧模型名（#9203）。
-  // 从下拉选模型时，留空的显示名也一并填上。
-  const updateRouteModel = (
-    index: number,
-    model: string,
-    fillEmptyLabel = false,
-  ) => {
+  // 显示名留空时也一并填成新模型：保存不再无条件用模型兜底显示名，需要在这里
+  // 保证用户修改或新增的模型仍有可读的菜单名。
+  const updateRouteModel = (index: number, model: string) => {
     setRoutes((current) =>
       current.map((row, i) => {
         if (i !== index) return row;
         const label = row.labelOverride.trim();
-        const labelFollowsModel = label
-          ? label === row.model.trim()
-          : fillEmptyLabel;
+        const labelFollowsModel = label ? label === row.model.trim() : true;
         return {
           ...row,
           model,
@@ -562,11 +573,11 @@ export function ClaudeDesktopProviderForm({
       setIsFullUrl(false);
     }
     if (checked) {
-      // 切到 proxy：只恢复/初始化映射模式自己的固定四档，不复用直连模型列表。
+      // 切到 proxy：只恢复/初始化映射模式自己的路由列表，不复用直连模型列表。
       setProxyRoutes((current) => {
         // 默认路由（默认 1M 声明、ANTHROPIC_MODEL 预填）异步加载完成前，若当前
-        // 无路由则保持空数组，交给 seed effect 在加载后回填；不要过早 normalize
-        // 成空四档（会把 routes.length 撑到 4、永久挡住 seed）。
+        // 无路由则保持空数组，交给 seed effect 在加载后回填；不要过早补齐空四档
+        // （会把 routes.length 撑起来、永久挡住 seed）。
         if (current.length === 0 && defaultProxyRouteRows.length === 0) {
           return current;
         }
@@ -575,8 +586,10 @@ export function ClaudeDesktopProviderForm({
         if (useDefaults) {
           didSeedDefaultProxyRoutes.current = true;
         }
-        return normalizeProxyRows(
-          useDefaults ? defaultProxyRouteRows : current,
+        return sortProxyRows(
+          ensureProxyRoleCoverage(
+            useDefaults ? defaultProxyRouteRows : current,
+          ),
         );
       });
     }
@@ -593,7 +606,9 @@ export function ClaudeDesktopProviderForm({
     }
 
     didSeedDefaultProxyRoutes.current = true;
-    setProxyRoutes(normalizeProxyRows(defaultProxyRouteRows));
+    setProxyRoutes(
+      sortProxyRows(ensureProxyRoleCoverage(defaultProxyRouteRows)),
+    );
   }, [defaultProxyRouteRows, effectiveMode, proxyRoutes.length]);
 
   // 托管 OAuth 供应商没有地址和 Key，模型列表走各自账号的接口（与 Claude Code 表单一致）。
@@ -844,10 +859,12 @@ export function ClaudeDesktopProviderForm({
       .filter((route) => route.route || route.model);
 
     if (effectiveMode === "proxy") {
-      // 固定四档（Sonnet / Opus / Fable / Haiku），route_id 由 UI 生成、恒合法，
-      // 因此只要求至少填一个实际请求模型；留空档继承第一个已填档（Sonnet 优先），
-      // 对齐 Claude Code 的兜底，保证落库四档齐全、子 agent 不会找不到模型。
-      // 某档可单独填 copilot-fusion-auto 走 /auto，其余档照常填具体模型。
+      // 保留卡片里的全部路由，只补齐缺失的四类角色（canonical route 空行）。
+      // route_id 来自 UI 或历史卡片、恒为安全 ID，因此只要求至少填一个实际请求
+      // 模型；留空行继承第一个已填行（按角色排序后的首个），对齐旧兜底行为，
+      // 保证子 agent 请求的角色不会找不到模型。
+      // 某行可单独填 copilot-fusion-auto 走 /auto，其余行照常填具体模型。
+      routeEntries = ensureProxyRoleCoverage(routeEntries);
       const primary = routeEntries.find((route) => route.model);
       if (!primary) {
         toast.error(
@@ -904,11 +921,9 @@ export function ClaudeDesktopProviderForm({
       Record<string, ClaudeDesktopModelRoute>
     >((acc, route) => {
       acc[route.route] = {
-        model:
-          effectiveMode === "direct" ? route.route : route.model || route.route,
-        labelOverride:
-          route.labelOverride ||
-          (effectiveMode === "proxy" ? route.model : undefined),
+        model: effectiveMode === "direct" ? route.route : route.model,
+        // 只保留用户明确填写或历史卡片已有的显示名，留空时 Desktop 菜单沿用 route ID。
+        labelOverride: route.labelOverride || undefined,
         supports1m: route.supports1m || undefined,
       };
       return acc;
@@ -1231,44 +1246,39 @@ export function ClaudeDesktopProviderForm({
 
                   <div className="space-y-3">
                     <div className="space-y-1 border-t border-border pt-4">
-                      <div className="flex items-center justify-between">
+                      <div className="flex flex-wrap items-center justify-between gap-3">
                         <Label>
                           {t("claudeDesktop.routeMapTitle", {
-                            defaultValue: "模型映射",
+                            defaultValue: "模型列表",
                           })}
                         </Label>
-                        <Button
-                          type="button"
-                          variant="outline"
-                          size="sm"
-                          onClick={handleFetchModels}
-                          disabled={isFetchingModels}
-                          className="h-7 gap-1"
-                        >
-                          {isFetchingModels ? (
-                            <Loader2 className="h-3.5 w-3.5 animate-spin" />
-                          ) : (
-                            <Download className="h-3.5 w-3.5" />
-                          )}
-                          {t("providerForm.fetchModels", {
-                            defaultValue: "获取模型",
-                          })}
-                        </Button>
+                        {renderActionButtons(
+                          () =>
+                            setProxyRoutes((current) => [
+                              ...current,
+                              createRouteRow({
+                                route: fallbackCatalogRouteId(
+                                  new Set(current.map((row) => row.route)),
+                                ),
+                                model: "",
+                                labelOverride: "",
+                                supports1m: false,
+                              }),
+                            ]),
+                          t("claudeDesktop.addModel", {
+                            defaultValue: "添加模型",
+                          }),
+                        )}
                       </div>
                       <p className="text-xs leading-relaxed text-fg-2">
                         {t("claudeDesktop.routeMapHint", {
                           defaultValue:
-                            "为 Sonnet、Opus、Haiku 三档分别填写实际请求模型；菜单显示名可写 DeepSeek、Kimi 等品牌名。留空的档会自动沿用 Sonnet（或第一个已填档）的模型，确保子 agent 调用的 Haiku 始终可用。",
+                            "可添加任意数量的模型路由；菜单显示名留空时沿用路由 ID，修改实际请求模型会自动填入显示名。保存时会自动补齐 Sonnet / Opus / Fable / Haiku 四类角色，确保子 agent 请求的角色始终有模型可用。",
                         })}
                       </p>
                     </div>
 
-                    <div className="hidden grid-cols-[140px_1fr_1fr_116px] gap-2 px-1 text-xs font-medium text-fg-2 md:grid">
-                      <span>
-                        {t("claudeDesktop.routeModelLabel", {
-                          defaultValue: "模型角色",
-                        })}
-                      </span>
+                    <div className="hidden grid-cols-[1fr_1fr_116px_36px] gap-2 px-1 text-xs font-medium text-fg-2 md:grid">
                       <span>
                         {t("claudeDesktop.labelOverrideLabel", {
                           defaultValue: "菜单显示名",
@@ -1280,46 +1290,25 @@ export function ClaudeDesktopProviderForm({
                         })}
                       </span>
                       <span>
-                        {t("claudeDesktop.supports1mLabel", {
-                          defaultValue: "声明支持 1M",
+                        {t("claudeDesktop.supports1mShort", {
+                          defaultValue: "1M",
                         })}
+                      </span>
+                      <span>
+                        {t("common.delete", { defaultValue: "删除" })}
                       </span>
                     </div>
                     {routes.map((route, index) => {
-                      const role = routeRoleFromId(route.route);
-                      const roleLabel =
-                        role === "opus"
-                          ? t("claudeDesktop.routeRoleOpus", {
-                              defaultValue: "Opus",
-                            })
-                          : role === "haiku"
-                            ? t("claudeDesktop.routeRoleHaiku", {
-                                defaultValue: "Haiku",
-                              })
-                            : role === "fable"
-                              ? t("claudeDesktop.routeRoleFable", {
-                                  defaultValue: "Fable",
-                                })
-                              : t("claudeDesktop.routeRoleSonnet", {
-                                  defaultValue: "Sonnet",
-                                });
-                      // Haiku 档示范映射到轻量模型（flash），其余档映射到 pro；
-                      // 两列占位联动，保持每行「菜单显示名 ↔ 实际请求模型」品牌一致。
-                      const isHaikuRole = role === "haiku";
-                      const labelPlaceholder = isHaikuRole
-                        ? "DeepSeek V4 Flash"
-                        : "DeepSeek V4 Pro";
+                      const isHaikuRole =
+                        routeRoleFromId(route.route) === "haiku";
                       const modelPlaceholder = isHaikuRole
                         ? "deepseek-v4-flash"
                         : "deepseek-v4-pro";
                       return (
                         <div
                           key={route.rowId}
-                          className="grid grid-cols-1 gap-2 md:grid-cols-[140px_1fr_1fr_116px]"
+                          className="grid grid-cols-1 gap-2 md:grid-cols-[1fr_1fr_116px_36px]"
                         >
-                          <div className="flex h-9 items-center rounded-md border border-input bg-subtle px-3 text-sm font-medium text-fg-2">
-                            {roleLabel}
-                          </div>
                           <ImeSafeInput
                             value={route.labelOverride}
                             onValueChange={(next) =>
@@ -1327,7 +1316,10 @@ export function ClaudeDesktopProviderForm({
                                 labelOverride: next,
                               })
                             }
-                            placeholder={labelPlaceholder}
+                            placeholder={route.route}
+                            aria-label={t("claudeDesktop.labelOverrideLabel", {
+                              defaultValue: "菜单显示名",
+                            })}
                           />
                           <div className="flex gap-1">
                             <ImeSafeInput
@@ -1341,9 +1333,7 @@ export function ClaudeDesktopProviderForm({
                             {dropdownModels.length > 0 && (
                               <ModelDropdown
                                 models={dropdownModels}
-                                onSelect={(id) =>
-                                  updateRouteModel(index, id, true)
-                                }
+                                onSelect={(id) => updateRouteModel(index, id)}
                               />
                             )}
                           </div>
@@ -1360,6 +1350,29 @@ export function ClaudeDesktopProviderForm({
                               defaultValue: "1M",
                             })}
                           </label>
+                          <HoverTip
+                            content={t("common.delete", {
+                              defaultValue: "删除",
+                            })}
+                          >
+                            <Button
+                              aria-label={t("common.delete", {
+                                defaultValue: "删除",
+                              })}
+                              type="button"
+                              variant="ghost"
+                              size="icon"
+                              onClick={() =>
+                                setProxyRoutes((current) =>
+                                  current.filter(
+                                    (row) => row.rowId !== route.rowId,
+                                  ),
+                                )
+                              }
+                            >
+                              <Trash2 className="h-4 w-4" />
+                            </Button>
+                          </HoverTip>
                         </div>
                       );
                     })}
