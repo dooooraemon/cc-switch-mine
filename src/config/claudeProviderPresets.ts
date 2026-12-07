@@ -83,10 +83,13 @@ export interface ProviderPreset extends PresetFamilyFields {
   claudeSubagentReasoningEffort?: string;
 }
 
-// Flexem 的 Claude 通道模型清单：Claude Code 预设携带一份，Codex / Claude Desktop 预设
-// 各自维护对应应用的清单。后续公司调整模型时按应用分别更新。
+// Flexem 的 Claude Code 模型清单分两类：
+// - 直连通道（`/v1/code/completion`，原生 Anthropic Messages）实测除 Claude 外还能调用
+//   Gemini 与 DeepSeek，这些模型全部放进直连卡；
+// - 路由通道（`/v1/codex/responses`）只保留直连卡拿不到的 GPT 模型，避免和直连卡重复。
+// Codex / Claude Desktop 预设各自维护对应应用的清单，不经由这两个函数。
 // 函数返回新数组和新对象，每条预设各拿一份，互不共享。
-const flexemClaudeModels = (): ClaudeStackModel[] => [
+const flexemDirectModels = (): ClaudeStackModel[] => [
   {
     model: "claude-opus-5-5",
     displayName: "claude-opus-5-5",
@@ -102,27 +105,6 @@ const flexemClaudeModels = (): ClaudeStackModel[] => [
   {
     model: "claude-sonnet-5-5",
     displayName: "claude-sonnet-5-5",
-    oneM: true,
-    autoCompactWindow: 850000,
-  },
-];
-
-const flexemMultiModels = (): ClaudeStackModel[] => [
-  {
-    model: "gpt-6.2-astra",
-    displayName: "gpt-6.2-astra",
-    oneM: true,
-    autoCompactWindow: 850000,
-  },
-  {
-    model: "gpt-6.2-sol",
-    displayName: "gpt-6.2-sol",
-    oneM: true,
-    autoCompactWindow: 850000,
-  },
-  {
-    model: "gpt-6-luna",
-    displayName: "gpt-6-luna",
     oneM: true,
     autoCompactWindow: 850000,
   },
@@ -165,6 +147,27 @@ const flexemMultiModels = (): ClaudeStackModel[] => [
   {
     model: "deepseek-v4-pro",
     displayName: "deepseek-v4-pro",
+    oneM: true,
+    autoCompactWindow: 850000,
+  },
+];
+
+const flexemGptModels = (): ClaudeStackModel[] => [
+  {
+    model: "gpt-6.2-astra",
+    displayName: "gpt-6.2-astra",
+    oneM: true,
+    autoCompactWindow: 850000,
+  },
+  {
+    model: "gpt-6.2-sol",
+    displayName: "gpt-6.2-sol",
+    oneM: true,
+    autoCompactWindow: 850000,
+  },
+  {
+    model: "gpt-6-luna",
+    displayName: "gpt-6-luna",
     oneM: true,
     autoCompactWindow: 850000,
   },
@@ -239,10 +242,12 @@ export const providerPresets: ProviderPreset[] = [
     iconColor: "#000000",
   },
   {
-    // Flexem 公司账号 - Claude 通道：地址是完整端点，模型清单由本预设携带并在选中时
-    // 同步进 modelPicker / modelSettings；Key 留空由同事自填。
-    name: "Flexem-Claude",
-    websiteUrl: "https://www.flexem.cn",
+    // Flexem 公司账号 - 直连通道：`/v1/code/completion` 是原生 Anthropic Messages 端点，
+    // 实测 Claude、Gemini、DeepSeek 均可用，模型清单由本预设携带并在选中时同步进
+    // modelPicker / modelSettings；Key 留空由同事自填。
+    name: "Flexem-Claude/Gemini/DS",
+    websiteUrl: "https://chat.fbox360.com/",
+    apiKeyUrl: "https://chat.fbox360.com/",
     settingsConfig: {
       env: {
         ANTHROPIC_BASE_URL: "https://ag.fbox360.com/v1/code/completion",
@@ -257,13 +262,15 @@ export const providerPresets: ProviderPreset[] = [
     },
     category: "third_party",
     theme: { icon: "generic" },
-    stackModels: flexemClaudeModels(),
+    stackModels: flexemDirectModels(),
   },
   {
-    // Flexem 公司账号 - GPT/Gemini/DS 通道：走 openai_responses 格式转换且地址是完整
-    // 端点（isFullUrl）；子代理默认 deepseek-flash[1m] 并强制生效，思考强度 max。
-    name: "Flexem-GPT/Gemini/DS",
-    websiteUrl: "https://www.flexem.cn",
+    // Flexem 公司账号 - GPT 路由通道：GPT 三个模型在 `/v1/code/completion` 上无权访问，
+    // 只能走 openai_responses 格式转换且地址是完整端点（isFullUrl）；子代理默认
+    // deepseek-flash[1m] 并强制生效，思考强度 max。
+    name: "Flexem-GPT",
+    websiteUrl: "https://chat.fbox360.com/",
+    apiKeyUrl: "https://chat.fbox360.com/",
     settingsConfig: {
       env: {
         ANTHROPIC_BASE_URL: "https://ag.fbox360.com/v1/codex/responses",
@@ -278,7 +285,7 @@ export const providerPresets: ProviderPreset[] = [
     category: "third_party",
     apiFormat: "openai_responses",
     theme: { icon: "generic" },
-    stackModels: flexemMultiModels(),
+    stackModels: flexemGptModels(),
     isFullUrl: true,
     claudeSubagentReasoningEffort: "max",
   },

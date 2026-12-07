@@ -196,7 +196,8 @@ export const codexProviderPresets: CodexProviderPreset[] = [
     // Flexem 公司账号 - Claude 通道：原生 Responses 请求由本地代理转成 Anthropic
     // Messages（apiFormat = "anthropic"）；窗口沿用参考卡（1M / 900K）。
     name: "Flexem-Claude",
-    websiteUrl: "https://www.flexem.cn",
+    websiteUrl: "https://chat.fbox360.com/",
+    apiKeyUrl: "https://chat.fbox360.com/",
     auth: { OPENAI_API_KEY: "" },
     config: `model_provider = "custom"
 model = "claude-opus-5-5"
@@ -243,7 +244,8 @@ requires_openai_auth = true`,
     // Flexem 公司账号 - GPT/Gemini/DS 通道：直连 Responses，默认 gpt-6-astra、effort
     // ultra。参考卡里的「繁易AI」用量脚本与面板 Token 不随预设分发。
     name: "Flexem-GPT/Gemini/DS(codex)",
-    websiteUrl: "https://www.flexem.cn",
+    websiteUrl: "https://chat.fbox360.com/",
+    apiKeyUrl: "https://chat.fbox360.com/",
     auth: { OPENAI_API_KEY: "" },
     config: `model_provider = "custom"
 model = "gpt-6-astra"

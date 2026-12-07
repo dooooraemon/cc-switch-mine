@@ -92,10 +92,14 @@ async function submitPreset(presetName: string): Promise<ProviderFormValues> {
 }
 
 describe("Flexem 预设接线", () => {
-  it("Flexem-GPT/Gemini/DS 带出多模型列表、完整 URL 与子代理思考强度", async () => {
-    const values = await submitPreset("Flexem-GPT/Gemini/DS");
+  it("Flexem-GPT 带出 3 个 GPT 模型、完整 URL 与子代理思考强度", async () => {
+    const values = await submitPreset("Flexem-GPT");
 
-    expect(values.meta?.stackModels).toHaveLength(10);
+    expect(values.meta?.stackModels?.map((model) => model.model)).toEqual([
+      "gpt-6.2-astra",
+      "gpt-6.2-sol",
+      "gpt-6-luna",
+    ]);
     expect(values.meta?.stackModels?.[0]).toMatchObject({
       model: "gpt-6.2-astra",
       oneM: true,
@@ -110,17 +114,20 @@ describe("Flexem 预设接线", () => {
       modelSettings?: Record<string, { autoCompactWindow?: number }>;
     };
     expect(config.env.ANTHROPIC_MODEL).toBe("gpt-6.2-astra[1m]");
-    expect(config.modelPicker?.options).toHaveLength(10);
+    expect(config.modelPicker?.options).toHaveLength(3);
     expect(config.modelPicker?.options[0].model).toBe("gpt-6.2-astra[1m]");
     expect(config.modelSettings?.["gpt-6.2-astra[1m]"]).toEqual({
       autoCompactWindow: 850000,
     });
+    expect(config.modelSettings?.["gpt-6-luna[1m]"]).toEqual({
+      autoCompactWindow: 850000,
+    });
   });
 
-  it("Flexem-Claude 不带完整 URL、无子代理思考强度，只带 3 个模型", async () => {
-    const values = await submitPreset("Flexem-Claude");
+  it("Flexem-Claude/Gemini/DS 不带完整 URL、无子代理思考强度，带 10 个模型", async () => {
+    const values = await submitPreset("Flexem-Claude/Gemini/DS");
 
-    expect(values.meta?.stackModels).toHaveLength(3);
+    expect(values.meta?.stackModels).toHaveLength(10);
     expect(values.meta?.isFullUrl).toBeUndefined();
     expect(values.meta?.claudeSubagentReasoningEffort).toBeUndefined();
     const config = JSON.parse(values.settingsConfig) as {
@@ -130,6 +137,13 @@ describe("Flexem 预设接线", () => {
       "claude-opus-5-5[1m]",
       "claude-fable-5-2[1m]",
       "claude-sonnet-5-5[1m]",
+      "gemini-4-hydrogen[1m]",
+      "gemini-4-neon[1m]",
+      "gemini-4-carbon[1m]",
+      "gemini-4-argon[1m]",
+      "gemini-3.8-flash[1m]",
+      "deepseek-flash[1m]",
+      "deepseek-v4-pro[1m]",
     ]);
   });
 
@@ -145,7 +159,7 @@ describe("Flexem 预设接线", () => {
         />
       </QueryClientProvider>,
     );
-    clickRow("Flexem-GPT/Gemini/DS");
+    clickRow("Flexem-GPT");
     clickRow("providerPreset.custom");
 
     // 自定义卡没有预设名称：先补名称、地址与 Key，提交时才不会被软校验挡下。

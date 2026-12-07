@@ -183,7 +183,8 @@ export const claudeDesktopProviderPresets: ClaudeDesktopProviderPreset[] = [
     // Flexem 公司账号 - Claude 通道：直连，三档同名映射（直连不允许 routeId 与上游
     // 模型不同），模型名与 Claude Code 参考卡一致。
     name: "Flexem-Claude",
-    websiteUrl: "https://www.flexem.cn",
+    websiteUrl: "https://chat.fbox360.com/",
+    apiKeyUrl: "https://chat.fbox360.com/",
     category: "third_party",
     baseUrl: "https://ag.fbox360.com/v1/code/completion",
     mode: "direct",
@@ -211,7 +212,8 @@ export const claudeDesktopProviderPresets: ClaudeDesktopProviderPreset[] = [
     // Flexem 公司账号 - GPT/Gemini/DS 通道：本地路由，四档映射到 GPT 上游；地址是
     // 完整端点（isFullUrl）。
     name: "Flexem-GPT/Gemini/DS",
-    websiteUrl: "https://www.flexem.cn",
+    websiteUrl: "https://chat.fbox360.com/",
+    apiKeyUrl: "https://chat.fbox360.com/",
     category: "third_party",
     baseUrl: "https://ag.fbox360.com/v1/codex/responses",
     mode: "proxy",
