@@ -131,6 +131,12 @@ const flexemProxyRoutes = (): ClaudeDesktopRoutePreset[] => [
     labelOverride: "gpt-6-luna",
     supports1m: true,
   },
+  {
+    routeId: "claude-opus-5-r2",
+    upstreamModel: "gpt-6.3-astra",
+    labelOverride: "gpt-6.3-astra",
+    supports1m: true,
+  },
 ];
 
 /**

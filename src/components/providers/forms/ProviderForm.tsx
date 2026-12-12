@@ -72,7 +72,14 @@ import {
 import { getCodexCustomTemplate } from "@/config/codexTemplates";
 import CodexConfigEditor from "./CodexConfigEditor";
 import { CommonConfigEditor } from "./CommonConfigEditor";
-import { ProviderPresetSelector } from "./ProviderPresetSelector";
+import { ProviderPresetSelector, type PresetEntry as SelectorPresetEntry } from "./ProviderPresetSelector";
+import { ApplyPresetToEditDialog } from "./ApplyPresetToEditDialog";
+import {
+  mergeClaudePresetDraft,
+  mergeCodexPresetDraft,
+  mergeGeminiPresetDraft,
+  type PresetApplyFields,
+} from "./helpers/applyPresetToDraft";
 import { BasicFormFields } from "./BasicFormFields";
 import { ClaudeFormFields } from "./ClaudeFormFields";
 import {
@@ -2166,6 +2173,189 @@ function ProviderFormFull({
     });
   };
 
+  const handleApplyPresetInEdit = (
+    entry: SelectorPresetEntry,
+    fields: PresetApplyFields,
+  ) => {
+    const presetDisplayName = entry.preset.nameKey
+      ? t(entry.preset.nameKey)
+      : entry.preset.name;
+
+    if (appId === "codex") {
+      let authObj: Record<string, unknown> = {};
+      try {
+        authObj = codexAuth.trim() ? JSON.parse(codexAuth) : {};
+      } catch {
+        authObj = {};
+      }
+      const merged = mergeCodexPresetDraft(
+        {
+          name: form.getValues("name"),
+          websiteUrl: form.getValues("websiteUrl") ?? "",
+          icon: form.getValues("icon") ?? "",
+          iconColor: form.getValues("iconColor") ?? "",
+          auth: authObj,
+          config: codexConfig,
+          modelCatalog: codexCatalogModels,
+          apiFormat: localCodexApiFormat,
+          codexChatReasoning,
+          promptCacheRouting,
+        },
+        entry.preset as CodexProviderPreset,
+        fields,
+        presetDisplayName,
+      );
+
+      resetCodexConfig(merged.auth, merged.config, merged.modelCatalog);
+      setCodexChatReasoning(merged.codexChatReasoning);
+      setPromptCacheRouting(merged.promptCacheRouting);
+      setLocalCodexApiFormat(merged.apiFormat);
+
+      form.setValue("name", merged.name, { shouldDirty: true });
+      form.setValue("websiteUrl", merged.websiteUrl, { shouldDirty: true });
+      form.setValue("icon", merged.icon, { shouldDirty: true });
+      form.setValue("iconColor", merged.iconColor, { shouldDirty: true });
+      form.setValue(
+        "settingsConfig",
+        JSON.stringify(
+          { auth: merged.auth, config: merged.config },
+          null,
+          2,
+        ),
+        { shouldDirty: true },
+      );
+      projectCodexDraft(merged.auth, merged.config);
+      toast.success(
+        t("providerForm.applyPresetEdit.appliedToast", {
+          defaultValue: "已将预设更新到当前草稿，请确认后保存",
+        }),
+      );
+      return;
+    }
+
+    if (usesGeminiStyleForm(appId)) {
+      let configObj: Record<string, unknown> = {};
+      try {
+        configObj = geminiConfig.trim() ? JSON.parse(geminiConfig) : {};
+      } catch {
+        configObj = {};
+      }
+      const merged = mergeGeminiPresetDraft(
+        {
+          name: form.getValues("name"),
+          websiteUrl: form.getValues("websiteUrl") ?? "",
+          icon: form.getValues("icon") ?? "",
+          iconColor: form.getValues("iconColor") ?? "",
+          env: envStringToObj(geminiEnv),
+          config: configObj,
+        },
+        entry.preset as GeminiProviderPreset,
+        fields,
+        presetDisplayName,
+      );
+
+      resetGeminiConfig(merged.env, merged.config);
+      form.setValue("name", merged.name, { shouldDirty: true });
+      form.setValue("websiteUrl", merged.websiteUrl, { shouldDirty: true });
+      form.setValue("icon", merged.icon, { shouldDirty: true });
+      form.setValue("iconColor", merged.iconColor, { shouldDirty: true });
+      form.setValue(
+        "settingsConfig",
+        JSON.stringify(
+          { env: merged.env, config: merged.config },
+          null,
+          2,
+        ),
+        { shouldDirty: true },
+      );
+      projectGeminiDraft(merged.env, merged.config);
+      toast.success(
+        t("providerForm.applyPresetEdit.appliedToast", {
+          defaultValue: "已将预设更新到当前草稿，请确认后保存",
+        }),
+      );
+      return;
+    }
+
+    let currentSettingsObj: Record<string, unknown> = {};
+    try {
+      const raw = form.getValues("settingsConfig");
+      currentSettingsObj = raw?.trim() ? JSON.parse(raw) : {};
+    } catch {
+      currentSettingsObj = {};
+    }
+
+    const currentStackModels = claudeStackRows
+      ? claudeStackRows
+          .map((row) => ({
+            model: row.model.trim(),
+            displayName: row.displayName?.trim() || undefined,
+            oneM: row.oneM || undefined,
+            autoCompactWindow: row.autoCompactWindow,
+          }))
+          .filter((item) => item.model)
+      : null;
+
+    const merged = mergeClaudePresetDraft(
+      {
+        name: form.getValues("name"),
+        websiteUrl: form.getValues("websiteUrl") ?? "",
+        icon: form.getValues("icon") ?? "",
+        iconColor: form.getValues("iconColor") ?? "",
+        settingsConfig: currentSettingsObj,
+        apiFormat: localApiFormat,
+        apiKeyField: localApiKeyField,
+        isFullUrl: localIsFullUrl,
+        stackModels: currentStackModels,
+        claudeReasoningEffort,
+        claudeSubagentReasoningEffort: claudeCardSubagentReasoningEffort,
+      },
+      entry.preset as ProviderPreset,
+      fields,
+      presetDisplayName,
+    );
+
+    setLocalApiFormat(merged.apiFormat);
+    setLocalApiKeyField(merged.apiKeyField);
+    setLocalIsFullUrl(merged.isFullUrl);
+    setClaudeReasoningEffort(merged.claudeReasoningEffort);
+    setClaudeCardSubagentReasoningEffort(merged.claudeSubagentReasoningEffort);
+
+    let settingsConfigJson = JSON.stringify(merged.settingsConfig, null, 2);
+    if (fields.models) {
+      if (merged.stackModels?.length) {
+        const rows = initialClaudeStackRows(merged.stackModels) ?? [];
+        setClaudeStackRows(rows);
+        settingsConfigJson = syncClaudeConfigFromStackRows(
+          settingsConfigJson,
+          [],
+          rows,
+        );
+      } else {
+        setClaudeStackRows(null);
+      }
+    }
+
+    form.setValue("name", merged.name, { shouldDirty: true });
+    form.setValue("websiteUrl", merged.websiteUrl, { shouldDirty: true });
+    form.setValue("icon", merged.icon, { shouldDirty: true });
+    form.setValue("iconColor", merged.iconColor, { shouldDirty: true });
+    form.setValue("settingsConfig", settingsConfigJson, { shouldDirty: true });
+    toast.success(
+      t("providerForm.applyPresetEdit.appliedToast", {
+        defaultValue: "已将预设更新到当前草稿，请确认后保存",
+      }),
+    );
+  };
+
+  const showEditPresetUpdater =
+    isEditMode &&
+    category !== "official" &&
+    initialData?.meta?.authBinding?.source !== "managed_account" &&
+    initialData?.meta?.providerType !== "github_copilot" &&
+    initialData?.meta?.providerType !== "codex_oauth" &&
+    (appId === "claude" || appId === "codex" || usesGeminiStyleForm(appId));
+
   const settingsConfigErrorField = (
     <FormField
       control={form.control}
@@ -2186,7 +2376,7 @@ function ProviderFormFull({
           onSubmit={form.handleSubmit(handleSubmit)}
           className="space-y-6"
         >
-          {!initialData && (
+          {!initialData ? (
             <ProviderPresetSelector
               selectedPresetId={selectedPresetId}
               presetEntries={presetEntries}
@@ -2196,7 +2386,12 @@ function ProviderFormFull({
               onManageUniversalProviders={onManageUniversalProviders}
               category={category}
             />
-          )}
+          ) : showEditPresetUpdater ? (
+            <ApplyPresetToEditDialog
+              presetEntries={presetEntries}
+              onApply={handleApplyPresetInEdit}
+            />
+          ) : null}
 
           <BasicFormFields form={form} />
 

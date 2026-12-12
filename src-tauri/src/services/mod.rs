@@ -14,6 +14,7 @@ pub mod mcp;
 pub mod mcp_connectivity;
 pub mod model_fetch;
 pub mod model_pricing;
+pub mod model_probe;
 pub mod plugin_manager;
 pub mod prompt;
 pub mod provider;

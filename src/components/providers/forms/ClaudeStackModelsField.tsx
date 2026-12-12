@@ -13,6 +13,10 @@ import {
   FetchedModelPicker,
   type FetchedModelSelection,
 } from "./FetchedModelPicker";
+import {
+  ProbeModelsPicker,
+  type ProbeConfigSnapshot,
+} from "./ProbeModelsPicker";
 import { ModelDropdown } from "./shared";
 import {
   hasClaudeOneMMarker,
@@ -230,6 +234,8 @@ interface ClaudeStackModelsFieldProps {
   isFetchingModels: boolean;
   /** 供应商地址：选择弹窗按它查各模型的窗口等参数。 */
   baseUrl?: string;
+  /** 可选：读取当前表单探测配置，非空时在「获取模型列表」旁展示「测试可用模型」。 */
+  getProbeConfig?: () => ProbeConfigSnapshot;
 }
 
 /**
@@ -243,6 +249,7 @@ export function ClaudeStackModelsField({
   onFetchModels,
   isFetchingModels,
   baseUrl = "",
+  getProbeConfig,
 }: ClaudeStackModelsFieldProps) {
   const { t } = useTranslation();
 
@@ -301,6 +308,17 @@ export function ClaudeStackModelsField({
               isFetching={isFetchingModels}
               metadataSource={{ baseUrl }}
             />
+            {getProbeConfig && (
+              <ProbeModelsPicker
+                getProbeConfig={getProbeConfig}
+                configuredModelIds={rows.map((row) =>
+                  stripClaudeOneMMarker(row.model).trim(),
+                )}
+                onAddModels={(models) =>
+                  applyFetchedModels({ add: models, remove: [] })
+                }
+              />
+            )}
             <Button
               type="button"
               variant="outline"

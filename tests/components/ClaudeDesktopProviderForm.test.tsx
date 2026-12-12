@@ -1294,7 +1294,7 @@ describe("ClaudeDesktopProviderForm", () => {
       renderForm(undefined, onSubmit);
 
       fireEvent.click(screen.getByRole("button", { name: "Flexem-GPT" }));
-      expect(screen.getAllByLabelText("菜单显示名")).toHaveLength(4);
+      expect(screen.getAllByLabelText("菜单显示名")).toHaveLength(5);
 
       fillApiKey();
       fireEvent.click(screen.getByRole("button", { name: "保存" }));
@@ -1323,6 +1323,11 @@ describe("ClaudeDesktopProviderForm", () => {
         "claude-haiku-4-5": {
           model: "gpt-6-luna",
           labelOverride: "gpt-6-luna",
+          supports1m: true,
+        },
+        "claude-opus-5-r2": {
+          model: "gpt-6.3-astra",
+          labelOverride: "gpt-6.3-astra",
           supports1m: true,
         },
       });

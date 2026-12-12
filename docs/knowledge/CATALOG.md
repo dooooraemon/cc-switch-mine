@@ -15,7 +15,7 @@ source_files:
 entry_symbols: []
 related_documents:
   - "./README.md"
-last_verified: "2026-12-06"
+last_verified: "2026-12-13"
 source_revision: "unavailable"
 verified_by: "待核验"
 verification_scope: "初始化骨架"
@@ -40,6 +40,8 @@ invalidated_by:
 | ID | 文档 | 用途与关键词 | 适用范围 | 状态 | 最后核验 |
 |---|---|---|---|---|---|
 | `DOC-KNOWLEDGE-README` | [README.md](./README.md) | 知识库使用、状态与维护规范 | 通用 | `draft` | 2026-12-06 |
+| `FEATURE-MODEL-CONNECTIVITY-PROBE` | [model-connectivity-probe.md](./features/model-connectivity-probe.md) | 模型级最小推理连通性探测、`model_probe`、卡片测试弹窗、测试可用模型 | 通用 | `draft` | 2026-12-13 |
+| `FEATURE-PROVIDER-PRESET-EDIT-SYNC` | [provider-preset-and-edit-sync.md](./features/provider-preset-and-edit-sync.md) | Flexem 预设、`gpt-6.3-astra`、编辑页按预设同步、`ApplyPresetToEditDialog` | 通用 | `draft` | 2026-12-13 |
 
 ## 3. 计划补充路由（planned）
 

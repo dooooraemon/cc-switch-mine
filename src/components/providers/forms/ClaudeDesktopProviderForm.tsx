@@ -31,7 +31,13 @@ import { ApiKeySection } from "./shared/ApiKeySection";
 import { EndpointField } from "./shared/EndpointField";
 import { FullUrlToggle } from "./shared/FullUrlToggle";
 import { ModelDropdown } from "./shared/ModelDropdown";
-import { ProviderPresetSelector } from "./ProviderPresetSelector";
+import { ProviderPresetSelector, type PresetEntry as SelectorPresetEntry } from "./ProviderPresetSelector";
+import { ProbeModelsPicker } from "./ProbeModelsPicker";
+import { ApplyPresetToEditDialog } from "./ApplyPresetToEditDialog";
+import {
+  mergeClaudeDesktopPresetDraft,
+  type PresetApplyFields,
+} from "./helpers/applyPresetToDraft";
 import { useApiKeyLink } from "./hooks/useApiKeyLink";
 import { providerSchema, type ProviderFormData } from "@/lib/schemas/provider";
 import type {
@@ -539,6 +545,91 @@ export function ClaudeDesktopProviderForm({
     applyDesktopPreset(entry.preset);
   };
 
+  const handleApplyPresetInEdit = (
+    entry: SelectorPresetEntry,
+    fields: PresetApplyFields,
+  ) => {
+    const preset = entry.preset as ClaudeDesktopProviderPreset;
+    const presetDisplayName = preset.nameKey ? t(preset.nameKey) : preset.name;
+    const merged = mergeClaudeDesktopPresetDraft(
+      {
+        name: form.getValues("name"),
+        websiteUrl: form.getValues("websiteUrl") ?? "",
+        icon: form.getValues("icon") ?? "",
+        iconColor: form.getValues("iconColor") ?? "",
+        baseUrl,
+        apiFormat,
+        apiKeyField,
+        isFullUrl,
+        mode,
+        reasoningEffort,
+        directRoutes: directRoutes.map((r) => ({
+          routeId: r.route,
+          model: r.model,
+          labelOverride: r.labelOverride,
+          supports1m: r.supports1m,
+        })),
+        proxyRoutes: proxyRoutes.map((r) => ({
+          routeId: r.route,
+          model: r.model,
+          labelOverride: r.labelOverride,
+          supports1m: r.supports1m,
+        })),
+      },
+      preset,
+      fields,
+      presetDisplayName,
+    );
+
+    form.setValue("name", merged.name, { shouldDirty: true });
+    form.setValue("websiteUrl", merged.websiteUrl, { shouldDirty: true });
+    form.setValue("icon", merged.icon, { shouldDirty: true });
+    form.setValue("iconColor", merged.iconColor, { shouldDirty: true });
+    setBaseUrl(merged.baseUrl);
+    setApiFormat(merged.apiFormat);
+    setApiKeyField(merged.apiKeyField);
+    setIsFullUrl(merged.isFullUrl);
+    setMode(merged.mode);
+    setReasoningEffort(merged.reasoningEffort);
+
+    if (fields.models) {
+      if (merged.mode === "proxy") {
+        didSeedDefaultProxyRoutes.current = true;
+        setProxyRoutes(
+          sortProxyRows(
+            ensureProxyRoleCoverage(
+              merged.proxyRoutes.map((r) =>
+                createRouteRow({
+                  route: r.routeId,
+                  model: r.model,
+                  labelOverride: r.labelOverride,
+                  supports1m: r.supports1m,
+                }),
+              ),
+            ),
+          ),
+        );
+      } else {
+        setDirectRoutes(
+          merged.directRoutes.map((r) =>
+            createRouteRow({
+              route: r.model,
+              model: "",
+              labelOverride: r.labelOverride,
+              supports1m: r.supports1m,
+            }),
+          ),
+        );
+      }
+    }
+
+    toast.success(
+      t("providerForm.applyPresetEdit.appliedToast", {
+        defaultValue: "已将预设更新到当前草稿，请确认后保存",
+      }),
+    );
+  };
+
   const updateRoute = (index: number, patch: Partial<RouteRowValues>) => {
     setRoutes((current) =>
       current.map((row, i) => (i === index ? { ...row, ...patch } : row)),
@@ -1007,6 +1098,48 @@ export function ClaudeDesktopProviderForm({
         )}
         {t("providerForm.fetchModels", { defaultValue: "获取模型" })}
       </Button>
+      {!isOfficial && !usesManagedOAuth && (
+        <ProbeModelsPicker
+          getProbeConfig={() => ({
+            baseUrl: baseUrl.trim(),
+            apiKey: apiKey.trim(),
+            apiFormat,
+            isFullUrl,
+            apiKeyField,
+          })}
+          configuredModelIds={routes
+            .map((r) =>
+              ((mode === "proxy" ? r.model : r.route) ?? "").trim(),
+            )
+            .filter(Boolean)}
+          onAddModels={(models) => {
+            if (models.length === 0) return;
+            setFetchedModels((prev) => {
+              const existing = new Set(prev.map((m) => m.id));
+              const additions = models
+                .filter((id) => !existing.has(id))
+                .map((id) => ({ id, ownedBy: null }));
+              return additions.length > 0 ? [...prev, ...additions] : prev;
+            });
+            if (mode === "direct") {
+              setDirectRoutes((current) => {
+                const existing = new Set(current.map((r) => r.route.trim()));
+                const added = models
+                  .filter((id) => !existing.has(id))
+                  .map((id) =>
+                    createRouteRow({
+                      route: id,
+                      model: "",
+                      labelOverride: "",
+                      supports1m: false,
+                    }),
+                  );
+                return added.length > 0 ? [...current, ...added] : current;
+              });
+            }
+          }}
+        />
+      )}
       <Button
         type="button"
         variant="outline"
@@ -1027,7 +1160,7 @@ export function ClaudeDesktopProviderForm({
         onSubmit={form.handleSubmit(handleSubmit)}
         className="space-y-6"
       >
-        {!initialData && (
+        {!initialData ? (
           <ProviderPresetSelector
             selectedPresetId={selectedPresetId}
             presetEntries={presetEntries}
@@ -1035,7 +1168,12 @@ export function ClaudeDesktopProviderForm({
             onPresetChange={handlePresetChange}
             category={activePreset?.category}
           />
-        )}
+        ) : !isOfficial && !usesManagedOAuth ? (
+          <ApplyPresetToEditDialog
+            presetEntries={presetEntries}
+            onApply={handleApplyPresetInEdit}
+          />
+        ) : null}
 
         <BasicFormFields form={form} />
 

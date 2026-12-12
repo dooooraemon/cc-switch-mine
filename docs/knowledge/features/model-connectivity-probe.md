@@ -1,0 +1,107 @@
+---
+id: "FEATURE-MODEL-CONNECTIVITY-PROBE"
+title: "模型级最小推理连通性探测"
+document_type: "feature"
+status: "draft"
+targets:
+  - "ALL"
+keywords:
+  - "模型连通性测试"
+  - "测试可用模型"
+  - "model_probe"
+  - "probe_models_for_config"
+  - "probe_provider_models"
+  - "ProviderModelProbeDialog"
+  - "ProbeModelsPicker"
+source_files:
+  - "src-tauri/src/services/model_probe.rs"
+  - "src-tauri/src/commands/model_probe.rs"
+  - "src-tauri/src/lib.rs"
+  - "src/lib/api/model-probe.ts"
+  - "src/utils/providerModels.ts"
+  - "src/config/commonProbeModels.ts"
+  - "src/components/providers/ProviderModelProbeDialog.tsx"
+  - "src/components/providers/ProviderCardActions.tsx"
+  - "src/components/providers/ProviderCard.tsx"
+  - "src/components/providers/ProviderList.tsx"
+  - "src/components/providers/forms/ProbeModelsPicker.tsx"
+entry_symbols:
+  - "probe_models"
+  - "ProbeProtocol"
+  - "ModelProbeConfig"
+  - "ModelProbeResult"
+  - "probe_models_for_config"
+  - "probe_provider_models"
+  - "probeModelsForConfig"
+  - "probeProviderModels"
+  - "supportsModelConnectivityTest"
+  - "extractProviderModels"
+  - "getCommonProbeModelGroups"
+  - "ProviderModelProbeDialog"
+  - "ProbeModelsPicker"
+related_documents:
+  - "../CATALOG.md"
+  - "./provider-preset-and-edit-sync.md"
+last_verified: "2026-12-13"
+source_revision: "unavailable"
+verified_by: "project-docs 后台增量同步"
+verification_scope: "仅静态源码核对"
+invalidated_by:
+  - "src-tauri/src/services/model_probe.rs"
+  - "src-tauri/src/commands/model_probe.rs"
+  - "src/lib/api/model-probe.ts"
+  - "src/utils/providerModels.ts"
+---
+
+# 模型级最小推理连通性探测
+
+## 1. 一句话结论
+
+通过向目标上游发起最小非流式推理请求（`max_tokens: 16` / `max_output_tokens: 16`），验证供应商的 URL、鉴权、协议格式与指定模型的端到端可用性，同时服务于**卡片右侧「模型连通性测试」弹窗**与**编辑页「测试可用模型」选择器**。
+
+## 2. 目标与边界
+
+### 2.1 功能目标
+- 支持四类上游协议探测：`Anthropic`（`/v1/messages`）、`OpenAiChat`（`/v1/chat/completions`）、`OpenAiResponses`（`/v1/responses`）、`GeminiNative`（`:generateContent`）。
+- 卡片列表场景：从数据库读取已保存供应商配置与模型列表，支持一键并发测试全部模型及单模型重测，展示通/不通状态、耗时与错误摘要。
+- 编辑表单场景：不依赖 `/v1/models` 通道，按常见厂商分组（Claude / GPT / Gemini / DeepSeek，汇总内置主流模型与预设已收录模型）或手动追加模型名，对当前表单草稿配置并发探测并将通过的模型一键添加到卡片模型列表。
+
+### 2.2 非目标（不负责内容）
+- 不替代原有 `stream_check_provider` 端点可达性检测与卡片 `⋯` 菜单入口。
+- **绝不触碰故障转移熔断器**：仅作为只读/诊断性探针使用。
+- 不支持官方账号卡与托管 OAuth 卡（前后端均显式拦截）。
+
+## 3. 适用范围与入口映射
+
+| 场景 | 适用范围 | 前端入口 | 后端 Tauri 命令 | 凭据来源 | 验证状态 |
+|---|---|---|---|---|---|
+| 卡片右侧测试 | 非官方、非托管 OAuth 且属于 `claude` / `codex` / `claude-desktop` / `agy` | `ProviderCardActions` -> `ProviderModelProbeDialog` -> `probeProviderModels` | `probe_provider_models` | 数据库已保存的 `Provider` 配置 | 仅静态核对 |
+| 编辑页获取可用模型 | 配置了 Base URL 与 API Key（或自定义请求头）的编辑/新建表单 | `ProbeModelsPicker` -> `probeModelsForConfig` | `probe_models_for_config` | 当前表单实时草稿（`ProbeConfigSnapshot`） | 仅静态核对 |
+
+## 4. 端到端执行链路
+
+1. **前端触发与资格校验**：
+   - 卡片列表通过 `supportsModelConnectivityTest` 过滤不支持的应用与官方/托管 OAuth 卡片；点击后由 `extractProviderModels` 提取卡片已配置模型并打开 `ProviderModelProbeDialog`，使用请求序号（`sessionSeqRef` / `modelSeqRef`）丢弃关闭或重测后的过期响应。
+   - 编辑页 `ProbeModelsPicker` 从 `getCommonProbeModelGroups` 获取分组候选模型，校验当前表单 `baseUrl` 与凭据非空后打开弹窗，单次最多选择 `50` 个模型。
+2. **后端参数解析与目标提取**：
+   - `probe_provider_models` 通过 `extract_provider_probe_target` 再次校验 `is_disallowed_for_probe`，并按 `AppType` 与适配器提取 `base_url`、`api_key`、`api_format`、`is_full_url`、`api_key_field`、`custom_user_agent` 及 `local_proxy_request_overrides` 请求头。
+   - `probe_models_for_config` 直接使用前端传入的草稿参数。
+3. **并发探测与响应归并**：
+   - `model_probe::probe_models` 使用 `tokio::sync::Semaphore` 控制并发（默认 `DEFAULT_PROBE_CONCURRENCY = 4`，上限 `MAX_PROBE_CONCURRENCY = 6`；模型数上限 `MAX_PROBE_MODELS = 50`；单模型超时默认 `DEFAULT_PROBE_TIMEOUT_SECS = 15` 秒，上限 `MAX_PROBE_TIMEOUT_SECS = 60` 秒）。
+   - `build_probe_url` 按协议与 `is_full_url` 构造探测 URL。
+   - 返回 `Vec<ModelProbeResult>`，包含 `model`、`success`、`latencyMs`、`httpStatus`、`message` 及可选 `errorKind`。
+
+## 5. 异常路径与关键约束
+
+- **OpenAI Chat 推理模型兼容**：当 `OpenAiChat` 返回 400 且错误文本提示需要 `max_completion_tokens` 时，自动切换为 `max_completion_tokens: 16` 重试一次。
+- **凭据脱敏**：后端返回错误摘要前，统一将 `api_key` 及自定义请求头中的敏感值脱敏（替换为 `[REDACTED]`），严禁将凭据泄露到前端错误消息中。
+- **熔断器隔离**：探测失败或超时仅在返回结果中体现，不修改代理故障转移熔断器状态，也不写入数据库或 Live 配置文件。
+
+## 6. 验证方法与待确认项
+
+### 6.1 验证方法
+- 后端单元测试：`cargo test --manifest-path src-tauri/Cargo.toml model_probe`
+- 前端类型检查与单测：`pnpm typecheck`、`pnpm test:unit`
+
+### 6.2 待确认项与残余风险
+- 本文档基于源码静态核对撰写，上述测试命令与端到端实测结果需以实际执行记录为准。

@@ -28,6 +28,7 @@ import { useDragSort } from "@/hooks/useDragSort";
 import { useStreamCheck } from "@/hooks/useStreamCheck";
 import { ProviderCard } from "@/components/providers/ProviderCard";
 import { ProviderEmptyState } from "@/components/providers/ProviderEmptyState";
+import { ProviderModelProbeDialog } from "@/components/providers/ProviderModelProbeDialog";
 import { UnreadableEntriesNotice } from "@/components/common/UnreadableEntriesNotice";
 import { Input } from "@/components/ui/input";
 import { Button } from "@/components/ui/button";
@@ -99,6 +100,8 @@ export function ProviderList({
 }: ProviderListProps) {
   const { t } = useTranslation();
   const { checkProvider, isChecking } = useStreamCheck(appId);
+  const [probeTargetProvider, setProbeTargetProvider] =
+    useState<Provider | null>(null);
   const { sortedProviders, sensors, handleDragEnd } = useDragSort(
     providers,
     appId,
@@ -365,6 +368,7 @@ export function ProviderList({
           : onOpenTerminal
       }
       onTest={handleTest}
+      onProbeModels={setProbeTargetProvider}
       isTesting={isChecking(provider.id)}
     />
   );
@@ -506,6 +510,14 @@ export function ProviderList({
           ))}
         </DndContext>
       )}
+      <ProviderModelProbeDialog
+        open={Boolean(probeTargetProvider)}
+        onOpenChange={(open) => {
+          if (!open) setProbeTargetProvider(null);
+        }}
+        appId={appId}
+        provider={probeTargetProvider}
+      />
     </div>
   );
 }
@@ -522,6 +534,7 @@ interface SortableProviderCardProps {
   onOpenWebsite: (url: string) => void;
   onOpenTerminal?: (provider: Provider) => void;
   onTest?: (provider: Provider) => void;
+  onProbeModels?: (provider: Provider) => void;
   isTesting: boolean;
 }
 

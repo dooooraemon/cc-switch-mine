@@ -99,6 +99,7 @@ describe("Flexem 预设接线", () => {
       "gpt-6.2-astra",
       "gpt-6.2-sol",
       "gpt-6-luna",
+      "gpt-6.3-astra",
     ]);
     expect(values.meta?.stackModels?.[0]).toMatchObject({
       model: "gpt-6.2-astra",
@@ -114,7 +115,7 @@ describe("Flexem 预设接线", () => {
       modelSettings?: Record<string, { autoCompactWindow?: number }>;
     };
     expect(config.env.ANTHROPIC_MODEL).toBe("gpt-6.2-astra[1m]");
-    expect(config.modelPicker?.options).toHaveLength(3);
+    expect(config.modelPicker?.options).toHaveLength(4);
     expect(config.modelPicker?.options[0].model).toBe("gpt-6.2-astra[1m]");
     expect(config.modelSettings?.["gpt-6.2-astra[1m]"]).toEqual({
       autoCompactWindow: 850000,

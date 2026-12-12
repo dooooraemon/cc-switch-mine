@@ -1484,6 +1484,8 @@ pub fn run() {
             // data[].id, data[]?.owned_by. Special: supports Zhipu OpenAI Responses models[].slug.
             commands::fetch_models_for_config,
             commands::get_agy_models,
+            commands::probe_models_for_config,
+            commands::probe_provider_models,
             // ours: endpoint speed test + custom endpoint management
             commands::test_api_endpoints,
             commands::get_custom_endpoints,

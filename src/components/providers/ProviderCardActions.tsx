@@ -5,6 +5,7 @@ import {
   ArrowUp,
   ChevronRight,
   CircleDot,
+  FlaskConical,
   ListMinus,
   ListPlus,
   Loader2,
@@ -71,6 +72,7 @@ interface ProviderCardActionsProps {
   onDelete: () => void;
   onDuplicate?: () => void;
   onTest?: () => void;
+  onProbeModels?: () => void;
   isTesting?: boolean;
   onConfigureUsage?: () => void;
   onOpenTerminal?: () => void;
@@ -93,6 +95,7 @@ export function ProviderCardActions({
   onDelete,
   onDuplicate,
   onTest,
+  onProbeModels,
   isTesting,
   onConfigureUsage,
   onOpenTerminal,
@@ -176,6 +179,26 @@ export function ProviderCardActions({
             <SquareTerminal className="h-4 w-4" strokeWidth={1.5} />
           </Button>
         </IconAction>
+      )}
+
+      {onProbeModels && (
+        <HoverTip
+          content={t("provider.modelProbe.title", {
+            defaultValue: "模型连通性测试",
+          })}
+        >
+          <Button
+            variant="quiet"
+            size="icon-compact"
+            aria-label={t("providerCard.action.probeModels", {
+              name: providerName,
+              defaultValue: `测试 ${providerName} 模型连通性`,
+            })}
+            onClick={onProbeModels}
+          >
+            <FlaskConical className="h-4 w-4" strokeWidth={1.5} />
+          </Button>
+        </HoverTip>
       )}
 
       <IconAction

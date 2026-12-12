@@ -90,6 +90,7 @@ import {
   FetchedModelPicker,
   type FetchedModelSelection,
 } from "./FetchedModelPicker";
+import { ProbeModelsPicker } from "./ProbeModelsPicker";
 import { LocalProxyRequestOverridesField } from "./LocalProxyRequestOverridesField";
 import { BillingMultiplierField } from "./BillingMultiplierField";
 import { cn } from "@/lib/utils";
@@ -1186,6 +1187,24 @@ export function CodexFormFields({
           presets: codexPresetModelSources,
         }}
       />
+      {!isCopilotPreset && !isCodexOauthPreset && category !== "official" && (
+        <ProbeModelsPicker
+          getProbeConfig={() => ({
+            baseUrl: codexBaseUrl,
+            apiKey: codexApiKey,
+            apiFormat,
+            isFullUrl,
+            customUserAgent,
+            requestHeaders: modelFetchRequestHeaders(
+              localProxyHeadersOverride,
+            ),
+          })}
+          configuredModelIds={catalogRows.map((row) => row.model)}
+          onAddModels={(models) =>
+            handleApplyFetchedCatalogRows({ add: models, remove: [] })
+          }
+        />
+      )}
       <Button
         type="button"
         variant="outline"

@@ -851,6 +851,21 @@ export function ClaudeFormFields({
             onFetchModels={handleModelFetchClick}
             isFetchingModels={modelFetchLoading}
             baseUrl={baseUrl}
+            getProbeConfig={
+              !isCopilotPreset && !isCodexOauthPreset
+                ? () => ({
+                    baseUrl,
+                    apiKey,
+                    apiFormat,
+                    isFullUrl,
+                    apiKeyField,
+                    customUserAgent,
+                    requestHeaders: modelFetchRequestHeaders(
+                      localProxyHeadersOverride,
+                    ),
+                  })
+                : undefined
+            }
           />
         )}
 
@@ -949,6 +964,21 @@ export function ClaudeFormFields({
                   onFetchModels={handleModelFetchClick}
                   isFetchingModels={modelFetchLoading}
                   baseUrl={baseUrl}
+                  getProbeConfig={
+                    !isCopilotPreset && !isCodexOauthPreset
+                      ? () => ({
+                          baseUrl,
+                          apiKey,
+                          apiFormat,
+                          isFullUrl,
+                          apiKeyField,
+                          customUserAgent,
+                          requestHeaders: modelFetchRequestHeaders(
+                            localProxyHeadersOverride,
+                          ),
+                        })
+                      : undefined
+                  }
                 />
               </div>
             )}

@@ -7,6 +7,7 @@ import { HelpTip } from "@/components/ui/help-tip";
 import { toast } from "@/lib/toast";
 import EndpointSpeedTest from "./EndpointSpeedTest";
 import { ApiKeySection, EndpointField, ModelInputWithFetch } from "./shared";
+import { ProbeModelsPicker } from "./ProbeModelsPicker";
 import {
   fetchModelsForConfig,
   getAgyModels,
@@ -203,21 +204,46 @@ export function GeminiFormFields({
                 </HelpTip>
               )}
             </div>
-            <Button
-              type="button"
-              variant="outline"
-              size="sm"
-              onClick={handleFetchModels}
-              disabled={isFetchingModels}
-              className="h-7 gap-1"
-            >
-              {isFetchingModels ? (
-                <Loader2 className="h-3.5 w-3.5 animate-spin" />
-              ) : (
-                <Download className="h-3.5 w-3.5" />
+            <div className="flex items-center gap-1.5">
+              <Button
+                type="button"
+                variant="outline"
+                size="sm"
+                onClick={handleFetchModels}
+                disabled={isFetchingModels}
+                className="h-7 gap-1"
+              >
+                {isFetchingModels ? (
+                  <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                ) : (
+                  <Download className="h-3.5 w-3.5" />
+                )}
+                {t("providerForm.fetchModels")}
+              </Button>
+              {!isGoogleOfficial && (
+                <ProbeModelsPicker
+                  getProbeConfig={() => ({
+                    baseUrl: baseUrl.trim(),
+                    apiKey,
+                    apiFormat: "gemini_native",
+                  })}
+                  configuredModelIds={model.trim() ? [model.trim()] : []}
+                  onAddModels={(models) => {
+                    if (models.length === 0) return;
+                    setFetchedModels((prev) => {
+                      const existing = new Set(prev.map((m) => m.id));
+                      const additions = models
+                        .filter((id) => !existing.has(id))
+                        .map((id) => ({ id, ownedBy: null }));
+                      return additions.length > 0
+                        ? [...prev, ...additions]
+                        : prev;
+                    });
+                    onModelChange(models[0]);
+                  }}
+                />
               )}
-              {t("providerForm.fetchModels")}
-            </Button>
+            </div>
           </div>
           <ModelInputWithFetch
             id="gemini-model"

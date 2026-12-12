@@ -44,6 +44,7 @@ import {
   resolveCodexOfficialIdentity,
   supportsConnectivityCheck,
 } from "@/utils/providerCapabilities";
+import { supportsModelConnectivityTest } from "@/utils/providerModels";
 import { useProviderHealth } from "@/lib/query/failover";
 import { useUsageQuery } from "@/lib/query/queries";
 import { resolveProviderIcon } from "@/utils/providerIcon";
@@ -82,6 +83,7 @@ interface ProviderCardProps {
   onOpenWebsite: (url: string) => void;
   onDuplicate?: (provider: Provider) => void;
   onTest?: (provider: Provider) => void;
+  onProbeModels?: (provider: Provider) => void;
   onOpenTerminal?: (provider: Provider) => void;
   isTesting?: boolean;
   dragHandleProps?: DragHandleProps;
@@ -211,6 +213,7 @@ export function ProviderCard({
   onOpenWebsite,
   onDuplicate,
   onTest,
+  onProbeModels,
   onOpenTerminal,
   isTesting,
   dragHandleProps,
@@ -657,6 +660,11 @@ export function ProviderCard({
             onTest={
               onTest && supportsConnectivityCheck(appId, provider)
                 ? () => onTest(provider)
+                : undefined
+            }
+            onProbeModels={
+              onProbeModels && supportsModelConnectivityTest(appId, provider)
+                ? () => onProbeModels(provider)
                 : undefined
             }
             isTesting={isTesting}

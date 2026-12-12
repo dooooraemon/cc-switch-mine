@@ -48,6 +48,7 @@ describe("Claude Code provider presets", () => {
       "gpt-6.2-astra",
       "gpt-6.2-sol",
       "gpt-6-luna",
+      "gpt-6.3-astra",
     ]);
     // 两条预设各自调用工厂函数，列表数组与元素对象都不能共享。
     expect(claude?.stackModels).not.toBe(gpt?.stackModels);

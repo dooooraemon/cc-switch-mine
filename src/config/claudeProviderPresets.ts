@@ -171,6 +171,12 @@ const flexemGptModels = (): ClaudeStackModel[] => [
     oneM: true,
     autoCompactWindow: 850000,
   },
+  {
+    model: "gpt-6.3-astra",
+    displayName: "gpt-6.3-astra",
+    oneM: true,
+    autoCompactWindow: 850000,
+  },
 ];
 
 export const providerPresets: ProviderPreset[] = [

@@ -86,7 +86,12 @@ describe("Flexem presets - Claude Code", () => {
     expect(preset.isFullUrl).toBe(true);
     expect(preset.claudeSubagentReasoningEffort).toBe("max");
     const models = preset.stackModels?.map((model) => model.model);
-    expect(models).toEqual(["gpt-6.2-astra", "gpt-6.2-sol", "gpt-6-luna"]);
+    expect(models).toEqual([
+      "gpt-6.2-astra",
+      "gpt-6.2-sol",
+      "gpt-6-luna",
+      "gpt-6.3-astra",
+    ]);
     for (const model of preset.stackModels ?? []) {
       expect(model.oneM).toBe(true);
       expect(model.autoCompactWindow).toBe(850000);
@@ -102,7 +107,7 @@ describe("Flexem presets - Claude Code", () => {
     }
     const allModels = [...direct, ...route].map((model) => model.model);
     expect(new Set(allModels).size).toBe(allModels.length);
-    expect(allModels).toHaveLength(13);
+    expect(allModels).toHaveLength(14);
   });
 
   it("keeps preset top level limited to env", () => {
@@ -169,6 +174,7 @@ describe("Flexem presets - Codex", () => {
       "gemini-3.8-flash",
       "deepseek-flash",
       "deepseek-v4-pro",
+      "gpt-6.3-astra",
     ]);
     // 各档思考能力与默认档照参考卡：GPT / DeepSeek 默认 max，Gemini 不带默认档。
     const catalog = preset.modelCatalog ?? [];
@@ -324,6 +330,7 @@ describe("Flexem presets - Claude Desktop", () => {
       ["claude-fable-5", "gpt-6.2-sol"],
       ["claude-sonnet-5", "gpt-6.2-sol"],
       ["claude-haiku-4-5", "gpt-6-luna"],
+      ["claude-opus-5-r2", "gpt-6.3-astra"],
     ]);
     for (const route of preset.modelRoutes ?? []) {
       expect(route.supports1m).toBe(true);
