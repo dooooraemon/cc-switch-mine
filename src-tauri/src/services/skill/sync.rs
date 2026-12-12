@@ -2,6 +2,23 @@
 
 use super::*;
 
+/// 目标应用目录中已有同名但内容不同的 Skill。
+///
+/// 单独的类型让「立即重新同步」能把它和普通失败分开，而不必做字符串匹配；
+/// 错误文案与改造前逐字一致，非 resync 调用方的行为不变。
+#[derive(Debug)]
+pub(super) struct SkillDestinationConflictError {
+    pub(super) message: String,
+}
+
+impl std::fmt::Display for SkillDestinationConflictError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(&self.message)
+    }
+}
+
+impl std::error::Error for SkillDestinationConflictError {}
+
 impl SkillService {
     // ========== 文件同步方法 ==========
 
@@ -199,10 +216,12 @@ impl SkillService {
             }
         }
 
-        Err(anyhow!(
-            "{} 中已存在同名但内容不同的 Skill，拒绝覆盖或删除: {directory}",
-            app.display_name()
-        ))
+        Err(anyhow::Error::new(SkillDestinationConflictError {
+            message: format!(
+                "{} 中已存在同名但内容不同的 Skill，拒绝覆盖或删除: {directory}",
+                app.display_name()
+            ),
+        }))
     }
 
     pub(super) fn remove_verified_pi_destination(
@@ -270,9 +289,9 @@ impl SkillService {
         Ok(())
     }
 
-    /// 获取当前同步方式配置
-    pub(super) fn get_sync_method() -> SyncMethod {
-        crate::settings::get_skill_sync_method()
+    /// 获取指定应用生效的同步方式（该应用单独设置优先，否则回退全局）。
+    pub(super) fn get_sync_method_for_app(app: &AppType) -> SyncMethod {
+        crate::settings::get_skill_sync_method_for_app(app)
     }
 
     /// 同步 Skill 到应用目录（使用 symlink 或 copy）
@@ -282,6 +301,16 @@ impl SkillService {
     /// - Symlink: 仅使用 symlink
     /// - Copy: 仅使用文件复制
     pub fn sync_to_app_dir(directory: &str, app: &AppType) -> Result<()> {
+        Self::sync_to_app_dir_inner(directory, app, false)
+    }
+
+    /// `overwrite_existing` 只给用户在冲突弹窗里显式确认过目标时使用：
+    /// 跳过「目标已有不同内容」的保护检查，其余路径与源目录校验不变。
+    pub(super) fn sync_to_app_dir_inner(
+        directory: &str,
+        app: &AppType,
+        overwrite_existing: bool,
+    ) -> Result<()> {
         if matches!(app, AppType::ClaudeDesktop) {
             return Ok(());
         }
@@ -299,12 +328,14 @@ impl SkillService {
 
         let dest = app_dir.join(&directory);
 
-        if matches!(app, AppType::Agy | AppType::Copilot) && (dest.exists() || Self::is_symlink(&dest))
+        if !overwrite_existing
+            && matches!(app, AppType::Agy | AppType::Copilot)
+            && (dest.exists() || Self::is_symlink(&dest))
         {
             Self::ensure_pi_skill_destination_matches(&source, &dest, &directory, app)?;
         }
 
-        let sync_method = Self::get_sync_method();
+        let sync_method = Self::get_sync_method_for_app(app);
         // WSL targets reject directory symlinks outright (ERROR_ACCESS_DENIED),
         // so Auto skips the doomed symlink attempt and goes straight to copy.
         let sync_method =
@@ -526,32 +557,35 @@ impl SkillService {
         AppType::all()
             .filter(Self::is_sync_managed_app)
             .map(|app| {
-                let (error, failed_skills) = match Self::sync_to_app_unlocked(db, &app) {
-                    Ok(failed) => (None, failed),
+                let (error, report) = match Self::sync_to_app_unlocked(db, &app) {
+                    Ok(report) => (None, report),
                     Err(err) => {
                         log::warn!("重新同步 Skill 到 {app:?} 失败: {err:#}");
-                        (Some(format!("{err:#}")), Vec::new())
+                        (Some(format!("{err:#}")), SkillAppSyncReport::default())
                     }
                 };
                 SkillAppSyncOutcome {
                     app: app.as_str().to_string(),
-                    ok: error.is_none() && failed_skills.is_empty(),
+                    ok: error.is_none()
+                        && report.failed_skills.is_empty()
+                        && report.conflicts.is_empty(),
                     error,
-                    failed_skills,
+                    failed_skills: report.failed_skills,
+                    conflicts: report.conflicts,
                 }
             })
             .collect()
     }
 
     /// Caller must hold either the Skills state read or write guard.
-    /// 返回同步失败、被跳过的 Skill（整个应用失败时返回 Err）。
+    /// 返回同步失败、被跳过的 Skill；目标已有同名不同内容时单独记入 `conflicts`（整个应用失败时返回 Err）。
     pub(super) fn sync_to_app_unlocked(
         db: &Arc<Database>,
         app: &AppType,
-    ) -> Result<Vec<SkillSyncFailure>> {
-        let mut failed = Vec::new();
+    ) -> Result<SkillAppSyncReport> {
+        let mut report = SkillAppSyncReport::default();
         if !Self::is_sync_managed_app(app) {
-            return Ok(failed);
+            return Ok(report);
         }
 
         let skills = db.get_all_installed_skills()?;
@@ -594,18 +628,173 @@ impl SkillService {
                 // directory（存量点开头目录、或同步导入灌进来的行）不得让整个
                 // 应用的 skill 同步全部失效。
                 if let Err(err) = Self::sync_to_app_dir(&skill.directory, app) {
-                    log::warn!(
-                        "同步 skill {} 到 {app:?} 失败，跳过该条: {err}",
-                        skill.directory
-                    );
-                    failed.push(SkillSyncFailure {
-                        directory: skill.directory.clone(),
-                        error: format!("{err:#}"),
-                    });
+                    if let Some(conflict) = err.downcast_ref::<SkillDestinationConflictError>() {
+                        log::warn!(
+                            "同步 skill {} 到 {app:?} 遇到同名冲突，等待用户确认: {conflict}",
+                            skill.directory
+                        );
+                        report.conflicts.push(SkillSyncConflict {
+                            directory: skill.directory.clone(),
+                            skill_name: skill.name.clone(),
+                            reason: conflict.message.clone(),
+                        });
+                    } else {
+                        log::warn!(
+                            "同步 skill {} 到 {app:?} 失败，跳过该条: {err}",
+                            skill.directory
+                        );
+                        report.failed_skills.push(SkillSyncFailure {
+                            directory: skill.directory.clone(),
+                            error: format!("{err:#}"),
+                        });
+                    }
                 }
             }
         }
 
-        Ok(failed)
+        Ok(report)
+    }
+
+    /// 用户确认替换冲突后，按应用逐个强制覆盖目标目录。
+    ///
+    /// 只接受 `(app, directory)`：执行前校验应用合法（排除 Claude Desktop）、目录合法、
+    /// Skill 已在数据库中安装且对该应用启用；随后跳过「目标已有不同内容」保护检查，
+    /// 但仍会校验 SSOT 源目录含 `SKILL.md`、目标目录不与 SSOT 重叠。
+    pub fn overwrite_resync_conflicts(
+        db: &Arc<Database>,
+        targets: Vec<SkillResyncConflictTarget>,
+    ) -> Vec<SkillAppSyncOutcome> {
+        if targets.is_empty() {
+            return Vec::new();
+        }
+
+        let _state_guard = skill_state_read_guard();
+
+        let skills = match db.get_all_installed_skills() {
+            Ok(skills) => skills,
+            Err(err) => {
+                log::warn!("读取已安装 Skill 失败，无法覆盖冲突: {err:#}");
+                let error = format!("读取已安装 Skill 失败: {err:#}");
+                let mut seen = HashSet::new();
+                return targets
+                    .into_iter()
+                    .filter_map(|target| {
+                        let app = target.app.trim().to_lowercase();
+                        seen.insert(app.clone()).then(|| SkillAppSyncOutcome {
+                            app,
+                            ok: false,
+                            error: Some(error.clone()),
+                            failed_skills: Vec::new(),
+                            conflicts: Vec::new(),
+                        })
+                    })
+                    .collect();
+            }
+        };
+
+        struct AppTargets {
+            app: AppType,
+            directories: Vec<String>,
+        }
+        struct InvalidAppGroup {
+            app: String,
+            failed_skills: Vec<SkillSyncFailure>,
+        }
+
+        let mut groups: Vec<AppTargets> = Vec::new();
+        let mut invalid_groups: Vec<InvalidAppGroup> = Vec::new();
+        let mut push_invalid = |app: String, directory: String, error: String| {
+            let failure = SkillSyncFailure { directory, error };
+            if let Some(group) = invalid_groups.iter_mut().find(|group| group.app == app) {
+                group.failed_skills.push(failure);
+            } else {
+                invalid_groups.push(InvalidAppGroup {
+                    app,
+                    failed_skills: vec![failure],
+                });
+            }
+        };
+        let mut seen = HashSet::new();
+        for target in targets {
+            let raw_app = target.app.trim().to_lowercase();
+            let directory = target.directory;
+            if !seen.insert((raw_app.clone(), directory.to_lowercase())) {
+                continue;
+            }
+            match raw_app.parse::<AppType>() {
+                Ok(app) if Self::is_sync_managed_app(&app) => {
+                    if let Some(group) = groups.iter_mut().find(|group| group.app == app) {
+                        group.directories.push(directory);
+                    } else {
+                        groups.push(AppTargets {
+                            app,
+                            directories: vec![directory],
+                        });
+                    }
+                }
+                Ok(app) => push_invalid(
+                    raw_app,
+                    directory,
+                    format!("{} 不支持 Skills 同步", app.display_name()),
+                ),
+                Err(err) => push_invalid(raw_app, directory, format!("{err:#}")),
+            }
+        }
+
+        let mut outcomes = Vec::new();
+        for group in groups {
+            let mut failed = Vec::new();
+            for directory in group.directories {
+                let result = (|| -> Result<()> {
+                    let directory = Self::require_valid_directory(&directory)?;
+                    let skill = skills
+                        .values()
+                        .find(|skill| skill.directory == directory)
+                        .or_else(|| {
+                            skills
+                                .values()
+                                .find(|skill| skill.directory.eq_ignore_ascii_case(&directory))
+                        })
+                        .ok_or_else(|| anyhow!("Skill 未安装: {directory}"))?;
+                    if !skill.apps.is_enabled_for(&group.app) {
+                        return Err(anyhow!(
+                            "Skill 未在 {} 中启用: {directory}",
+                            group.app.display_name()
+                        ));
+                    }
+                    Self::sync_to_app_dir_inner(&skill.directory, &group.app, true)
+                })();
+                if let Err(err) = result {
+                    log::warn!(
+                        "强制覆盖 {} 中的 Skill {} 失败: {err:#}",
+                        group.app.display_name(),
+                        directory
+                    );
+                    failed.push(SkillSyncFailure {
+                        directory,
+                        error: format!("{err:#}"),
+                    });
+                }
+            }
+            outcomes.push(SkillAppSyncOutcome {
+                app: group.app.as_str().to_string(),
+                ok: failed.is_empty(),
+                error: None,
+                failed_skills: failed,
+                conflicts: Vec::new(),
+            });
+        }
+
+        for group in invalid_groups {
+            outcomes.push(SkillAppSyncOutcome {
+                app: group.app,
+                ok: false,
+                error: None,
+                failed_skills: group.failed_skills,
+                conflicts: Vec::new(),
+            });
+        }
+
+        outcomes
     }
 }

@@ -265,6 +265,14 @@ export interface ClaudeStackModel {
 // Skill 同步方式
 export type SkillSyncMethod = "auto" | "symlink" | "copy";
 
+// 支持 Skills 的应用 ID（按应用配置同步方式时使用）
+export type SkillSyncAppId = "claude" | "codex" | "agy" | "copilot";
+
+// 按应用单独设置的 Skill 同步方式；缺省表示跟随全局
+export type SkillSyncMethodByApp = Partial<
+  Record<SkillSyncAppId, SkillSyncMethod>
+>;
+
 // Skill 存储位置
 export type SkillStorageLocation = "cc_switch" | "unified";
 
@@ -475,6 +483,8 @@ export interface Settings {
   // ===== Skill 同步设置 =====
   // Skill 同步方式：auto（默认，优先 symlink）、symlink、copy
   skillSyncMethod?: SkillSyncMethod;
+  // 按应用单独覆盖的同步方式；未出现的应用跟随 skillSyncMethod
+  skillSyncMethodByApp?: SkillSyncMethodByApp;
   // Skill 存储位置：cc_switch（默认）或 unified（~/.agents/skills/）
   skillStorageLocation?: SkillStorageLocation;
 

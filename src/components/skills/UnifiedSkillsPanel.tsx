@@ -88,6 +88,7 @@ import { RepoManagerPanel } from "./RepoManagerPanel";
 import { SkillImportDialog } from "./SkillImportDialog";
 import { SkillRestoreDialog } from "./SkillRestoreDialog";
 import { SkillsStorageSheet } from "./SkillsStorageSheet";
+import { SkillsResyncConflictDialog } from "./SkillsResyncConflictDialog";
 import { useSkillsResync } from "./useSkillsResync";
 import { useSkillInstallTargets } from "./useSkillInstallTargets";
 import { describeRepoFailures } from "./repoFailures";
@@ -245,7 +246,11 @@ const UnifiedSkillsPanel: React.FC<UnifiedSkillsPanelProps> = ({
   const skillUpdates = updateCheck?.updates;
   const updateRepoFailures = updateCheck?.failures ?? [];
   const updateSkillMutation = useUpdateSkill();
-  const { resync: resyncToApps, isPending: resyncPending } = useSkillsResync();
+  const {
+    resync: resyncToApps,
+    isPending: resyncPending,
+    conflictDialogProps,
+  } = useSkillsResync();
 
   const mutationPending =
     deleteBackupMutation.isPending ||
@@ -1859,6 +1864,8 @@ const UnifiedSkillsPanel: React.FC<UnifiedSkillsPanelProps> = ({
       />
 
       <SkillsStorageSheet open={storageOpen} onOpenChange={setStorageOpen} />
+
+      <SkillsResyncConflictDialog {...conflictDialogProps} />
 
       {repoManagerOpen && (
         <RepoManagerContainer onClose={() => setRepoManagerOpen(false)} />

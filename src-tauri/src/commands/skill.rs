@@ -9,8 +9,9 @@ use crate::app_config::{AppType, InstalledSkill, UnmanagedSkill};
 use crate::error::AppError;
 use crate::services::skill::{
     DiscoverableSkill, ImportSkillSelection, MigrationResult, SkillAppSyncOutcome,
-    SkillBackupEntry, SkillDiscoveryResult, SkillRepo, SkillService, SkillStorageLocation,
-    SkillUninstallResult, SkillUpdateCheckResult, SkillsShSearchResult, ZipInstallResult,
+    SkillBackupEntry, SkillDiscoveryResult, SkillRepo, SkillResyncConflictTarget, SkillService,
+    SkillStorageLocation, SkillUninstallResult, SkillUpdateCheckResult, SkillsShSearchResult,
+    ZipInstallResult,
 };
 use crate::services::skill_repo_tokens::RepoTokenList;
 use crate::store::AppState;
@@ -209,6 +210,21 @@ pub async fn resync_skills_to_apps(
     tauri::async_runtime::spawn_blocking(move || SkillService::resync_all_apps(&db))
         .await
         .map_err(|e| format!("重新同步 Skill 失败: {e}"))
+}
+
+/// 用户在冲突确认框里勾选后，强制把目标应用目录中的同名 Skill 覆盖为 SSOT 主副本。
+/// 只接受 `(app, directory)`，后端会重新校验应用、目录、安装记录与该应用的启用状态。
+#[tauri::command]
+pub async fn overwrite_resync_skill_conflicts(
+    targets: Vec<SkillResyncConflictTarget>,
+    app_state: State<'_, AppState>,
+) -> Result<Vec<SkillAppSyncOutcome>, String> {
+    let db = app_state.db.clone();
+    tauri::async_runtime::spawn_blocking(move || {
+        SkillService::overwrite_resync_conflicts(&db, targets)
+    })
+    .await
+    .map_err(|e| format!("覆盖冲突 Skill 失败: {e}"))
 }
 
 #[tauri::command]

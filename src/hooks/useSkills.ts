@@ -16,6 +16,7 @@ import {
   type ImportSkillSelection,
   type InstalledSkill,
   type SkillDiscoveryResult,
+  type SkillResyncConflictTarget,
   type SkillUpdateCheckResult,
   type SkillUpdateInfo,
 } from "@/lib/api/skills";
@@ -732,6 +733,21 @@ export function useResyncSkillsToApps() {
 /** 任一入口（⋯ 菜单或「存储与同步」对话框）的重新同步是否在进行：两处共用，避免并发重建同一目录 */
 export function useIsResyncingSkills() {
   return useIsMutating({ mutationKey: SKILLS_RESYNC_MUTATION_KEY }) > 0;
+}
+
+/**
+ * 用户在冲突确认框里确认后，强制覆盖目标应用目录中的同名 Skill。
+ * mutationKey 沿用重新同步的前缀，「重新同步进行中」的禁用态会同时覆盖两阶段流程。
+ */
+export function useOverwriteResyncSkillConflicts() {
+  const queryClient = useQueryClient();
+  return useMutation({
+    mutationKey: [...SKILLS_RESYNC_MUTATION_KEY, "overwrite"] as const,
+    mutationFn: (targets: SkillResyncConflictTarget[]) =>
+      skillsApi.overwriteResyncConflicts(targets),
+    onSettled: () =>
+      queryClient.invalidateQueries({ queryKey: ["skills", "installed"] }),
+  });
 }
 
 /**

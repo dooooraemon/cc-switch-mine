@@ -120,6 +120,19 @@ export interface ZipInstallResult {
   skipped: ZipSkippedSkill[];
 }
 
+/** 「立即重新同步」里目标目录已有同名但内容不同的 Skill */
+export interface SkillSyncConflict {
+  directory: string;
+  skillName: string;
+  reason: string;
+}
+
+/** 用户确认后要强制覆盖的冲突目标 */
+export interface SkillResyncConflictTarget {
+  app: AppType;
+  directory: string;
+}
+
 /** 「立即重新同步」里单个应用的结果 */
 export interface SkillAppSyncOutcome {
   app: AppType;
@@ -128,6 +141,8 @@ export interface SkillAppSyncOutcome {
   error?: string;
   /** 应用同步了，但这些 Skill 失败 */
   failedSkills: Array<{ directory: string; error: string }>;
+  /** 目标目录中已有同名但内容不同的 Skill，需要用户确认是否覆盖 */
+  conflicts?: SkillSyncConflict[];
 }
 
 /** 存储位置迁移结果 */
@@ -256,6 +271,13 @@ export const skillsApi = {
   /** 立即重新同步：按开关和当前同步方式把 Skill 重新投影到各应用目录 */
   async resyncToApps(): Promise<SkillAppSyncOutcome[]> {
     return await invoke("resync_skills_to_apps");
+  },
+
+  /** 用户确认后强制覆盖重新同步时发现同名冲突的 Skill */
+  async overwriteResyncConflicts(
+    targets: SkillResyncConflictTarget[],
+  ): Promise<SkillAppSyncOutcome[]> {
+    return await invoke("overwrite_resync_skill_conflicts", { targets });
   },
 
   /** 更新单个 Skill */

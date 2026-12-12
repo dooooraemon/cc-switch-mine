@@ -524,7 +524,10 @@ impl SkillService {
                 &[AppType::Agy, AppType::Copilot]
                     .iter()
                     .filter(|app| skill.apps.is_enabled_for(app))
-                    .map(|app| Self::get_app_skills_dir(app).map(|dir| dir.join(&skill.directory)))
+                    .map(|app| {
+                        Self::get_app_skills_dir(app)
+                            .map(|dir| (dir.join(&skill.directory), app.clone()))
+                    })
                     .collect::<Result<Vec<_>>>()?,
                 || {
                     if !db.update_skill_metadata(&updated_metadata)? {
@@ -601,31 +604,55 @@ impl SkillService {
         Ok(())
     }
 
+    /// 更新某个应用里的 Skill 时使用的同步方式：按应用覆写优先，WSL 目标上的
+    /// `Auto` 直接按复制处理（与 `sync_to_app_dir_inner` 同一规则）。
+    pub(super) fn sync_method_for_update(app: &AppType, destination: &Path) -> SyncMethod {
+        let method = Self::get_sync_method_for_app(app);
+        if matches!(method, SyncMethod::Auto) && crate::config::is_wsl_path(destination) {
+            SyncMethod::Copy
+        } else {
+            method
+        }
+    }
+
     pub(super) fn update_managed_skill_files<T>(
         source: &Path,
         ssot: &Path,
         directory: &str,
         deployments: &[(PathBuf, PiSkillDeployment, AppType)],
-        native_targets: &[PathBuf],
+        native_targets: &[(PathBuf, AppType)],
         commit: impl FnOnce() -> Result<T>,
     ) -> Result<T> {
         Self::validate_sync_source_dir(source, directory)?;
-        let mut targets = vec![(ssot.to_path_buf(), false)];
+        let mut targets = vec![(ssot.to_path_buf(), false, false)];
         for (destination, deployment, app) in deployments {
             Self::ensure_pi_skill_destination_matches(ssot, destination, directory, app)?;
-            targets.push((
-                destination.clone(),
-                matches!(deployment, PiSkillDeployment::Symlink { .. }),
-            ));
+            let method = Self::sync_method_for_update(app, destination);
+            let was_symlink = matches!(deployment, PiSkillDeployment::Symlink { .. });
+            let symlink = match method {
+                SyncMethod::Copy => false,
+                SyncMethod::Symlink => true,
+                SyncMethod::Auto => was_symlink,
+            };
+            // 明确要求软链接（或本来就是链接、按 Auto 继续沿用）时，建链失败直接报错；
+            // 其余情况回退复制，与 update 前 `get_sync_method_for_app()` 的判定一致。
+            let strict_symlink =
+                method == SyncMethod::Symlink || (method == SyncMethod::Auto && was_symlink);
+            targets.push((destination.clone(), symlink, strict_symlink));
         }
-        for native in native_targets {
+        for (native, app) in native_targets {
             if !native.exists() && !Self::is_symlink(native) {
-                targets.push((native.clone(), Self::get_sync_method() != SyncMethod::Copy));
+                let method = Self::sync_method_for_update(app, native);
+                targets.push((
+                    native.clone(),
+                    method != SyncMethod::Copy,
+                    method == SyncMethod::Symlink,
+                ));
             }
         }
 
         let mut staged = Vec::new();
-        for (destination, symlink) in targets {
+        for (destination, symlink, strict_symlink) in targets {
             let parent = destination
                 .parent()
                 .context("Skill destination has no parent")?;
@@ -636,9 +663,7 @@ impl SkillService {
             let replacement = staging.path().join("new");
             if symlink {
                 if let Err(error) = Self::create_symlink(ssot, &replacement) {
-                    if Self::get_sync_method() == SyncMethod::Symlink
-                        || Self::is_symlink(&destination)
-                    {
+                    if strict_symlink {
                         return Err(error);
                     }
                     Self::copy_dir_recursive(source, &replacement)?;

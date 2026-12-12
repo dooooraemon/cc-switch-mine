@@ -221,6 +221,41 @@ pub struct UsageDisplaySettings {
     pub rate_provider: Option<String>,
 }
 
+/// 按应用覆盖的 Skill 同步方式（None 表示跟随全局 skill_sync_method）
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[serde(rename_all = "camelCase")]
+pub struct SkillSyncMethodByApp {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub claude: Option<SyncMethod>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub codex: Option<SyncMethod>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub agy: Option<SyncMethod>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub copilot: Option<SyncMethod>,
+}
+
+impl SkillSyncMethodByApp {
+    /// 没有为任何应用单独设置时为 true（此时整个字段不写进 settings.json）
+    pub fn is_empty(&self) -> bool {
+        self.claude.is_none()
+            && self.codex.is_none()
+            && self.agy.is_none()
+            && self.copilot.is_none()
+    }
+
+    /// 该应用单独设置的同步方式；`None` 表示跟随全局
+    pub fn for_app(&self, app: &AppType) -> Option<SyncMethod> {
+        match app {
+            AppType::Claude => self.claude,
+            AppType::ClaudeDesktop => None,
+            AppType::Codex => self.codex,
+            AppType::Agy => self.agy,
+            AppType::Copilot => self.copilot,
+        }
+    }
+}
+
 /// 界面支持的语言，顺序同设置页下拉。前端 `src/i18n/languages.ts` 的 `LANGUAGES`
 /// 由 `tray::tests::languages_match_shared_fixture` 生成的 `tests/config/languages.json` 比对。
 pub(crate) const LANGUAGES: &[&str] = &["zh"];
@@ -437,6 +472,9 @@ pub struct AppSettings {
     /// Skill 同步方式：auto（默认，优先 symlink）、symlink、copy
     #[serde(default)]
     pub skill_sync_method: SyncMethod,
+    /// 按应用覆盖的 Skill 同步方式；未设置的应用跟随 `skill_sync_method`
+    #[serde(default, skip_serializing_if = "SkillSyncMethodByApp::is_empty")]
+    pub skill_sync_method_by_app: SkillSyncMethodByApp,
     /// Skill 存储位置：cc_switch（默认）或 unified（~/.agents/skills/）
     #[serde(default)]
     pub skill_storage_location: SkillStorageLocation,
@@ -542,6 +580,7 @@ impl Default for AppSettings {
             current_provider_copilot: None,
             proxy_client_host: None,
             skill_sync_method: SyncMethod::default(),
+            skill_sync_method_by_app: SkillSyncMethodByApp::default(),
             skill_storage_location: SkillStorageLocation::default(),
             backup_interval_hours: None,
             backup_retain_count: None,
@@ -1158,9 +1197,18 @@ pub fn get_effective_current_provider(
 
 // ===== Skill 同步方式管理函数 =====
 
-/// 获取 Skill 同步方式配置
+/// 获取全局默认的 Skill 同步方式
 pub fn get_skill_sync_method() -> SyncMethod {
     read_settings().skill_sync_method
+}
+
+/// 获取某个应用生效的 Skill 同步方式：该应用单独设置优先，否则回退全局。
+pub fn get_skill_sync_method_for_app(app: &AppType) -> SyncMethod {
+    let settings = read_settings();
+    settings
+        .skill_sync_method_by_app
+        .for_app(app)
+        .unwrap_or(settings.skill_sync_method)
 }
 
 // ===== Skill 存储位置管理函数 =====
@@ -1605,6 +1653,83 @@ mod tests {
         fresh.apply_load_migrations();
         assert!(fresh.codex_quota_protection.enabled);
         assert!(!fresh.codex_proxy_without_official_login);
+    }
+
+    #[test]
+    fn skill_sync_method_by_app_round_trips_and_old_files_stay_empty() {
+        let old: AppSettings = serde_json::from_value(serde_json::json!({
+            "skillSyncMethod": "copy"
+        }))
+        .expect("old settings");
+        assert!(old.skill_sync_method_by_app.is_empty());
+        assert_eq!(old.skill_sync_method, SyncMethod::Copy);
+        assert_eq!(old.skill_sync_method_by_app.for_app(&AppType::Agy), None);
+        assert!(
+            serde_json::to_value(&old)
+                .expect("serialize")
+                .get("skillSyncMethodByApp")
+                .is_none(),
+            "an all-empty override map must stay out of settings.json"
+        );
+
+        let parsed: AppSettings = serde_json::from_value(serde_json::json!({
+            "skillSyncMethodByApp": { "agy": "copy", "claude": "symlink" }
+        }))
+        .expect("settings with per-app methods");
+        assert_eq!(
+            parsed.skill_sync_method_by_app.for_app(&AppType::Agy),
+            Some(SyncMethod::Copy)
+        );
+        assert_eq!(
+            parsed.skill_sync_method_by_app.for_app(&AppType::Claude),
+            Some(SyncMethod::Symlink)
+        );
+        assert_eq!(
+            parsed.skill_sync_method_by_app.for_app(&AppType::Codex),
+            None
+        );
+        assert_eq!(
+            parsed
+                .skill_sync_method_by_app
+                .for_app(&AppType::ClaudeDesktop),
+            None
+        );
+        assert!(!parsed.skill_sync_method_by_app.is_empty());
+        assert_eq!(
+            serde_json::to_value(&parsed).expect("serialize")["skillSyncMethodByApp"],
+            serde_json::json!({ "agy": "copy", "claude": "symlink" })
+        );
+    }
+
+    #[test]
+    #[serial_test::serial]
+    fn get_skill_sync_method_for_app_falls_back_to_the_global_method() {
+        let previous = get_settings();
+        let configured = AppSettings {
+            skill_sync_method: SyncMethod::Copy,
+            skill_sync_method_by_app: SkillSyncMethodByApp {
+                agy: Some(SyncMethod::Symlink),
+                ..Default::default()
+            },
+            ..Default::default()
+        };
+        *settings_store().write().unwrap() = configured;
+
+        assert_eq!(get_skill_sync_method(), SyncMethod::Copy);
+        assert_eq!(
+            get_skill_sync_method_for_app(&AppType::Agy),
+            SyncMethod::Symlink
+        );
+        assert_eq!(
+            get_skill_sync_method_for_app(&AppType::Claude),
+            SyncMethod::Copy
+        );
+        assert_eq!(
+            get_skill_sync_method_for_app(&AppType::ClaudeDesktop),
+            SyncMethod::Copy
+        );
+
+        *settings_store().write().unwrap() = previous;
     }
 
     #[test]

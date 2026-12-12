@@ -1536,6 +1536,7 @@ pub fn run() {
             commands::discover_repo_skills,
             commands::check_skill_updates,
             commands::resync_skills_to_apps,
+            commands::overwrite_resync_skill_conflicts,
             commands::update_skill,
             commands::migrate_skill_storage,
             commands::get_cc_switch_skills_dir,

@@ -7,15 +7,24 @@ import { useCcSwitchSkillsDir, useInstalledSkills } from "@/hooks/useSkills";
 import { DialogTitle } from "@/components/ui/dialog";
 import { Button } from "@/components/ui/button";
 import {
+  MiniSegmented,
   RADIO_CLASS,
   V7ConfirmDialog,
   V7Dialog,
 } from "@/components/mcp/formBits";
 import { shortenHomePath } from "@/components/sessions/utils";
 import { skillsApi } from "@/lib/api/skills";
-import type { SkillStorageLocation, SkillSyncMethod } from "@/types";
+import type {
+  SkillStorageLocation,
+  SkillSyncAppId,
+  SkillSyncMethod,
+  SkillSyncMethodByApp,
+} from "@/types";
 import { extractErrorMessage } from "@/utils/errorUtils";
+import { AppGlyph, APP_DISPLAY_NAME } from "@/components/shell/AppGlyph";
+import { APP_IDS_WITH } from "@/config/appSpecs";
 import { useSkillsResync } from "./useSkillsResync";
+import { SkillsResyncConflictDialog } from "./SkillsResyncConflictDialog";
 
 interface SkillsStorageSheetProps {
   open: boolean;
@@ -44,6 +53,8 @@ const SYNC_METHODS: {
   },
 ];
 
+const SKILL_SYNC_APP_IDS = APP_IDS_WITH.skills as SkillSyncAppId[];
+
 const LEGEND_CLASS = "mb-2 p-0 text-body font-semibold text-fg-1";
 const RADIO_LABEL_CLASS =
   "flex cursor-pointer items-center gap-2.5 text-body text-fg-1 has-[:disabled]:cursor-not-allowed has-[:disabled]:opacity-60";
@@ -60,11 +71,16 @@ export function SkillsStorageSheet({
   });
   const { data: installedSkills } = useInstalledSkills();
   const { data: ccSwitchDirRaw } = useCcSwitchSkillsDir(open);
-  const { resync, isPending: resyncPending } = useSkillsResync();
+  const {
+    resync,
+    isPending: resyncPending,
+    conflictDialogProps,
+  } = useSkillsResync();
 
   const location: SkillStorageLocation =
     settings?.skillStorageLocation ?? "cc_switch";
   const syncMethod: SkillSyncMethod = settings?.skillSyncMethod ?? "auto";
+  const perAppSync: SkillSyncMethodByApp = settings?.skillSyncMethodByApp ?? {};
   const installedCount = installedSkills?.length ?? 0;
   const ccSwitchDir = ccSwitchDirRaw
     ? shortenHomePath(ccSwitchDirRaw)
@@ -143,6 +159,19 @@ export function SkillsStorageSheet({
     void autoSaveSettings({ skillSyncMethod: method }).catch(() => undefined);
   };
 
+  const handlePerAppSync = (
+    app: SkillSyncAppId,
+    value: "inherit" | SkillSyncMethod,
+  ) => {
+    const next: SkillSyncMethodByApp = { ...perAppSync };
+    if (value === "inherit") delete next[app];
+    else next[app] = value;
+    const skillSyncMethodByApp =
+      Object.keys(next).length > 0 ? next : undefined;
+    updateSettings({ skillSyncMethodByApp });
+    void autoSaveSettings({ skillSyncMethodByApp }).catch(() => undefined);
+  };
+
   return (
     <>
       <V7Dialog
@@ -152,6 +181,7 @@ export function SkillsStorageSheet({
           onOpenChange(next);
         }}
         width={520}
+        className="overflow-y-auto"
       >
         <DialogTitle>{t("skills.storageSheet.title")}</DialogTitle>
 
@@ -269,6 +299,52 @@ export function SkillsStorageSheet({
                   </span>
                 </label>
               ))}
+              <div className="mt-1 flex flex-col gap-1.5 border-t border-border pt-2.5">
+                <div className="flex flex-col gap-0.5">
+                  <p className="m-0 text-body font-medium text-fg-1">
+                    {t("skills.storageSheet.perAppTitle")}
+                  </p>
+                  <p className="m-0 text-caption text-fg-2">
+                    {t("skills.storageSheet.perAppHint")}
+                  </p>
+                </div>
+                {SKILL_SYNC_APP_IDS.map((app) => (
+                  <div
+                    key={app}
+                    className="flex min-w-0 items-center justify-between gap-3"
+                  >
+                    <span className="flex min-w-0 items-center gap-2 text-body text-fg-1">
+                      <AppGlyph app={app} size={16} />
+                      <span className="truncate">{APP_DISPLAY_NAME[app]}</span>
+                    </span>
+                    <MiniSegmented<"inherit" | SkillSyncMethod>
+                      label={t("skills.storageSheet.perAppSyncAria", {
+                        app: APP_DISPLAY_NAME[app],
+                      })}
+                      value={perAppSync[app] ?? "inherit"}
+                      onValueChange={(value) => handlePerAppSync(app, value)}
+                      items={[
+                        {
+                          value: "inherit",
+                          label: t("skills.storageSheet.perAppInherit"),
+                        },
+                        {
+                          value: "auto",
+                          label: t("skills.storageSheet.perAppAuto"),
+                        },
+                        {
+                          value: "symlink",
+                          label: t("skills.storageSheet.perAppSymlink"),
+                        },
+                        {
+                          value: "copy",
+                          label: t("skills.storageSheet.perAppCopy"),
+                        },
+                      ]}
+                    />
+                  </div>
+                ))}
+              </div>
               <div className="flex items-center gap-3 pt-0.5">
                 <p className="m-0 min-w-0 flex-1 text-caption text-fg-2">
                   {t("skills.storageSheet.resyncHint")}
@@ -322,6 +398,8 @@ export function SkillsStorageSheet({
         onConfirm={() => void doMigrate(pendingLocation)}
         onCancel={() => setConfirmMove(false)}
       />
+
+      <SkillsResyncConflictDialog {...conflictDialogProps} />
     </>
   );
 }

@@ -1,4 +1,4 @@
-import { render, screen, waitFor } from "@testing-library/react";
+import { render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
@@ -8,11 +8,12 @@ const m = vi.hoisted(() => ({
   settings: {
     skillStorageLocation: "cc_switch",
     skillSyncMethod: "auto",
-  } as Record<string, string | undefined>,
+  } as Record<string, unknown>,
   installed: [] as { id: string }[],
   updateSettings: vi.fn(),
   autoSaveSettings: vi.fn(),
   resync: vi.fn(),
+  overwrite: vi.fn(),
   migrate: vi.fn(),
   openDir: vi.fn(),
   toastSuccess: vi.fn(),
@@ -41,6 +42,10 @@ vi.mock("@/hooks/useSkills", () => ({
   useCcSwitchSkillsDir: () => ({ data: "/Users/jason/.cc-switch/skills" }),
   useResyncSkillsToApps: () => ({ mutateAsync: m.resync, isPending: false }),
   useIsResyncingSkills: () => false,
+  useOverwriteResyncSkillConflicts: () => ({
+    mutateAsync: m.overwrite,
+    isPending: false,
+  }),
 }));
 
 vi.mock("@/lib/api/skills", () => ({
@@ -63,6 +68,7 @@ describe("SkillsStorageSheet", () => {
     m.settings = { skillStorageLocation: "cc_switch", skillSyncMethod: "auto" };
     m.installed = [];
     m.autoSaveSettings.mockResolvedValue(undefined);
+    m.overwrite.mockReset().mockResolvedValue([]);
   });
 
   it.each(["auto", "symlink", "copy"] as const)(
@@ -98,6 +104,61 @@ describe("SkillsStorageSheet", () => {
     expect(m.updateSettings).toHaveBeenCalledWith({ skillSyncMethod: "copy" });
     expect(m.autoSaveSettings).toHaveBeenCalledWith({
       skillSyncMethod: "copy",
+    });
+  });
+
+  it("saves and clears per-app sync overrides", async () => {
+    const view = renderDialog();
+
+    const rows = screen.getAllByRole("group", {
+      name: "skills.storageSheet.perAppSyncAria",
+    });
+    // 顺序与 APP_IDS_WITH.skills 一致：Claude、Codex、Antigravity、Copilot
+    const antigravity = rows[2];
+    expect(
+      within(antigravity).getByRole("button", {
+        name: "skills.storageSheet.perAppInherit",
+      }),
+    ).toHaveAttribute("aria-pressed", "true");
+
+    await userEvent.click(
+      within(antigravity).getByRole("button", {
+        name: "skills.storageSheet.perAppCopy",
+      }),
+    );
+    expect(m.updateSettings).toHaveBeenCalledWith({
+      skillSyncMethodByApp: { agy: "copy" },
+    });
+    expect(m.autoSaveSettings).toHaveBeenCalledWith({
+      skillSyncMethodByApp: { agy: "copy" },
+    });
+
+    // 模拟已持久化单应用覆写后再切回“跟随全局”，验证清除分支
+    m.settings = {
+      ...m.settings,
+      skillSyncMethodByApp: { agy: "copy" },
+    };
+    view.rerender(<SkillsStorageSheet open onOpenChange={() => {}} />);
+
+    const updatedAntigravity = screen.getAllByRole("group", {
+      name: "skills.storageSheet.perAppSyncAria",
+    })[2];
+    expect(
+      within(updatedAntigravity).getByRole("button", {
+        name: "skills.storageSheet.perAppCopy",
+      }),
+    ).toHaveAttribute("aria-pressed", "true");
+
+    await userEvent.click(
+      within(updatedAntigravity).getByRole("button", {
+        name: "skills.storageSheet.perAppInherit",
+      }),
+    );
+    expect(m.updateSettings).toHaveBeenLastCalledWith({
+      skillSyncMethodByApp: undefined,
+    });
+    expect(m.autoSaveSettings).toHaveBeenLastCalledWith({
+      skillSyncMethodByApp: undefined,
     });
   });
 
@@ -217,6 +278,103 @@ describe("SkillsStorageSheet", () => {
     expect(options.description).toContain("Codex");
     expect(options.description).toContain("Antigravity: permission denied");
     expect(m.toastSuccess).not.toHaveBeenCalled();
+  });
+
+  it("asks before replacing conflicting Skills and only overwrites the selected items", async () => {
+    m.resync.mockResolvedValue([
+      {
+        app: "agy",
+        ok: false,
+        failedSkills: [],
+        conflicts: [
+          {
+            directory: "alpha",
+            skillName: "Alpha",
+            reason: "Antigravity 中已存在同名但内容不同的 Skill",
+          },
+        ],
+      },
+      {
+        app: "copilot",
+        ok: false,
+        failedSkills: [],
+        conflicts: [
+          {
+            directory: "beta",
+            skillName: "Beta",
+            reason: "Copilot CLI 中已存在同名但内容不同的 Skill",
+          },
+        ],
+      },
+    ]);
+    m.overwrite.mockResolvedValue([
+      { app: "agy", ok: true, failedSkills: [], conflicts: [] },
+    ]);
+    renderDialog();
+
+    await userEvent.click(
+      screen.getByRole("button", { name: "skills.storageSheet.resync" }),
+    );
+
+    expect(
+      await screen.findByText("skills.storageSheet.conflictTitle"),
+    ).toBeInTheDocument();
+    const items = screen.getAllByRole("checkbox", {
+      name: "skills.storageSheet.conflictItemAria",
+    });
+    expect(items).toHaveLength(2);
+    for (const item of items) expect(item).toBeChecked();
+
+    await userEvent.click(items[1]);
+    await userEvent.click(
+      screen.getByRole("button", {
+        name: "skills.storageSheet.conflictReplace",
+      }),
+    );
+
+    await waitFor(() =>
+      expect(m.overwrite).toHaveBeenCalledWith([
+        { app: "agy", directory: "alpha" },
+      ]),
+    );
+    expect(m.toastWarning).toHaveBeenCalledWith(
+      "skills.storageSheet.resyncReplacedWithSkipped",
+      expect.anything(),
+    );
+    expect(m.toastSuccess).not.toHaveBeenCalled();
+  });
+
+  it("keeps every conflicting Skill when the user skips replacement", async () => {
+    m.resync.mockResolvedValue([
+      {
+        app: "agy",
+        ok: false,
+        failedSkills: [],
+        conflicts: [
+          {
+            directory: "alpha",
+            skillName: "Alpha",
+            reason: "Antigravity 中已存在同名但内容不同的 Skill",
+          },
+        ],
+      },
+    ]);
+    renderDialog();
+
+    await userEvent.click(
+      screen.getByRole("button", { name: "skills.storageSheet.resync" }),
+    );
+    await userEvent.click(
+      await screen.findByRole("button", {
+        name: "skills.storageSheet.conflictSkip",
+      }),
+    );
+
+    expect(m.overwrite).not.toHaveBeenCalled();
+    expect(m.toastWarning).toHaveBeenCalledWith(
+      "skills.storageSheet.resyncConflictsSkipped",
+      expect.anything(),
+    );
   });
 
   it("closes from the solid Done button", async () => {

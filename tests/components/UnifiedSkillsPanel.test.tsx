@@ -28,6 +28,7 @@ const m = vi.hoisted(() => ({
   checkUpdates: vi.fn(),
   updateSkill: vi.fn(),
   resync: vi.fn(),
+  overwriteResync: vi.fn(),
   refetchBackups: vi.fn(),
   toastError: vi.fn(),
   toastSuccess: vi.fn(),
@@ -118,6 +119,10 @@ vi.mock("@/hooks/useSkills", () => ({
   }),
   useResyncSkillsToApps: () => ({ mutateAsync: m.resync, isPending: false }),
   useIsResyncingSkills: () => false,
+  useOverwriteResyncSkillConflicts: () => ({
+    mutateAsync: m.overwriteResync,
+    isPending: false,
+  }),
   useDiscoverableSkills: () => {
     m.discoverableMounted();
     return { data: [], refetch: vi.fn() };
@@ -215,6 +220,7 @@ describe("UnifiedSkillsPanel", () => {
       .mockResolvedValue({ data: { updates: [], failures: [] } });
     m.installFromZip.mockReset();
     m.resync.mockReset().mockResolvedValue([]);
+    m.overwriteResync.mockReset().mockResolvedValue([]);
     m.updateSkill
       .mockReset()
       .mockImplementation(async (id: string) => makeSkill({ id }));
@@ -991,6 +997,85 @@ describe("UnifiedSkillsPanel", () => {
       { closeButton: true },
     );
     expect(screen.queryByTestId("storage-sheet")).not.toBeInTheDocument();
+  });
+
+  it("confirms conflicting Skills from the more menu before overwriting", async () => {
+    m.installed = [makeSkill({ apps: { agy: true } })];
+    m.resync.mockResolvedValue([
+      {
+        app: "agy",
+        ok: false,
+        failedSkills: [],
+        conflicts: [
+          {
+            directory: "alpha-skill",
+            skillName: "Alpha Skill",
+            reason: "Antigravity 中已存在同名但内容不同的 Skill",
+          },
+        ],
+      },
+    ]);
+    m.overwriteResync.mockResolvedValue([
+      { app: "agy", ok: true, failedSkills: [], conflicts: [] },
+    ]);
+    renderPanel();
+    await openMenu("skills.moreActions", "skills.storageSheet.resync");
+
+    expect(
+      await screen.findByText("skills.storageSheet.conflictTitle"),
+    ).toBeInTheDocument();
+    expect(m.toastSuccess).not.toHaveBeenCalledWith(
+      "skills.storageSheet.resyncDone",
+      expect.anything(),
+    );
+    await userEvent.click(
+      screen.getByRole("button", {
+        name: "skills.storageSheet.conflictReplace",
+      }),
+    );
+
+    await waitFor(() =>
+      expect(m.overwriteResync).toHaveBeenCalledWith([
+        { app: "agy", directory: "alpha-skill" },
+      ]),
+    );
+    await waitFor(() =>
+      expect(m.toastSuccess).toHaveBeenCalledWith(
+        "skills.storageSheet.resyncDone",
+        { closeButton: true },
+      ),
+    );
+  });
+
+  it("skips conflicting Skills from the more menu without overwriting", async () => {
+    m.installed = [makeSkill({ apps: { agy: true } })];
+    m.resync.mockResolvedValue([
+      {
+        app: "agy",
+        ok: false,
+        failedSkills: [],
+        conflicts: [
+          {
+            directory: "alpha-skill",
+            skillName: "Alpha Skill",
+            reason: "Antigravity 中已存在同名但内容不同的 Skill",
+          },
+        ],
+      },
+    ]);
+    renderPanel();
+    await openMenu("skills.moreActions", "skills.storageSheet.resync");
+    await userEvent.click(
+      await screen.findByRole("button", {
+        name: "skills.storageSheet.conflictSkip",
+      }),
+    );
+
+    expect(m.overwriteResync).not.toHaveBeenCalled();
+    expect(m.toastWarning).toHaveBeenCalledWith(
+      "skills.storageSheet.resyncConflictsSkipped",
+      expect.anything(),
+    );
   });
 
   it("closes the backup dialog and reports an explicit refresh failure", async () => {

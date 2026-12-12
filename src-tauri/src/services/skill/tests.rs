@@ -3833,6 +3833,216 @@ fn resync_all_apps_reports_each_app_and_failed_skills() {
     assert!(outcomes.iter().filter(|o| o.app != "claude").all(|o| o.ok));
 }
 
+#[test]
+#[serial_test::serial]
+fn sync_to_app_dir_uses_the_per_app_sync_method() {
+    let temp = tempdir().expect("tempdir");
+    let _home = TestHomeGuard::set(temp.path());
+    let _location = StorageLocationGuard::set(&_home, SkillStorageLocation::CcSwitch);
+
+    let mut settings = crate::settings::get_settings();
+    settings.skill_sync_method = SyncMethod::Symlink;
+    settings.skill_sync_method_by_app = crate::settings::SkillSyncMethodByApp {
+        agy: Some(SyncMethod::Copy),
+        ..Default::default()
+    };
+    crate::settings::update_settings(settings).expect("save per-app sync method");
+
+    let source = SkillService::get_ssot_dir()
+        .expect("ssot dir")
+        .join("app-method-skill");
+    write_skill(&source, "app-method");
+    SkillService::sync_to_app_dir("app-method-skill", &AppType::Agy).expect("sync to agy");
+
+    let agy = SkillService::get_app_skills_dir(&AppType::Agy)
+        .expect("agy dir")
+        .join("app-method-skill");
+    assert!(
+        !SkillService::is_symlink(&agy),
+        "the Agy override must copy even when the global method is symlink"
+    );
+    assert!(agy.join("SKILL.md").is_file());
+}
+
+#[test]
+#[serial_test::serial]
+fn update_managed_skill_files_honors_per_app_copy_for_new_native_targets() {
+    let temp = tempdir().expect("tempdir");
+    let _home = TestHomeGuard::set(temp.path());
+    let _location = StorageLocationGuard::set(&_home, SkillStorageLocation::CcSwitch);
+
+    let mut settings = crate::settings::get_settings();
+    settings.skill_sync_method = SyncMethod::Auto;
+    settings.skill_sync_method_by_app = crate::settings::SkillSyncMethodByApp {
+        agy: Some(SyncMethod::Copy),
+        ..Default::default()
+    };
+    crate::settings::update_settings(settings).expect("save per-app sync method");
+
+    let source = temp.path().join("source");
+    let ssot = temp.path().join("ssot");
+    write_skill(&source, "new");
+    write_skill(&ssot, "old");
+    let native = SkillService::get_app_skills_dir(&AppType::Agy)
+        .expect("agy dir")
+        .join("app-method-skill");
+
+    SkillService::update_managed_skill_files(
+        &source,
+        &ssot,
+        "app-method-skill",
+        &[],
+        &[(native.clone(), AppType::Agy)],
+        || Ok(()),
+    )
+    .expect("deploy new native target");
+
+    assert!(
+        !SkillService::is_symlink(&native),
+        "the Agy copy override must not create a symlink"
+    );
+    assert!(fs::read_to_string(native.join("SKILL.md"))
+        .expect("read copied skill")
+        .contains("name: new"));
+}
+
+#[test]
+#[serial_test::serial]
+fn resync_all_apps_returns_conflicts_separately_from_failures() {
+    let home = tempdir().expect("home");
+    let _home = TestHomeGuard::set(home.path());
+    let _location = StorageLocationGuard::set(&_home, SkillStorageLocation::CcSwitch);
+
+    let source = SkillService::get_ssot_dir()
+        .expect("ssot dir")
+        .join("conflict-skill");
+    write_skill(&source, "managed");
+
+    let dest = SkillService::get_app_skills_dir(&AppType::Agy)
+        .expect("agy dir")
+        .join("conflict-skill");
+    write_skill(&dest, "user-version");
+
+    let db = Arc::new(Database::memory().expect("memory db"));
+    let mut skill = poisoned_skill("owner/repo:conflict", "conflict-skill");
+    skill.name = "Conflict Name".to_string();
+    skill.apps = SkillApps::only(&AppType::Agy);
+    db.save_skill(&skill).expect("seed conflict skill");
+
+    let outcomes = SkillService::resync_all_apps(&db);
+    let agy = outcomes
+        .iter()
+        .find(|outcome| outcome.app == "agy")
+        .expect("agy outcome");
+
+    assert!(!agy.ok);
+    assert!(agy.error.is_none());
+    assert!(agy.failed_skills.is_empty());
+    assert_eq!(agy.conflicts.len(), 1);
+    assert_eq!(agy.conflicts[0].directory, "conflict-skill");
+    assert_eq!(agy.conflicts[0].skill_name, "Conflict Name");
+    assert!(agy.conflicts[0].reason.contains("同名但内容不同"));
+    assert_eq!(
+        fs::read_to_string(dest.join("SKILL.md")).expect("read untouched conflict"),
+        "---\nname: user-version\ndescription: Test skill\n---\n"
+    );
+}
+
+#[test]
+#[serial_test::serial]
+fn overwrite_resync_conflicts_replaces_only_authorized_targets() {
+    let home = tempdir().expect("home");
+    let _home = TestHomeGuard::set(home.path());
+    let _location = StorageLocationGuard::set(&_home, SkillStorageLocation::CcSwitch);
+
+    let ssot = SkillService::get_ssot_dir().expect("ssot dir");
+    let agy_dir = SkillService::get_app_skills_dir(&AppType::Agy).expect("agy dir");
+    let db = Arc::new(Database::memory().expect("memory db"));
+    for (directory, content, enabled) in [
+        ("skill-a", "managed-a", true),
+        ("skill-b", "managed-b", true),
+        ("skill-c", "managed-c", false),
+    ] {
+        write_skill(&ssot.join(directory), content);
+        write_skill(&agy_dir.join(directory), "user-version");
+        let mut skill = poisoned_skill(&format!("owner/repo:{directory}"), directory);
+        skill.apps.set_enabled_for(&AppType::Agy, enabled);
+        db.save_skill(&skill).expect("seed skill");
+    }
+
+    let outcomes = SkillService::overwrite_resync_conflicts(
+        &db,
+        vec![SkillResyncConflictTarget {
+            app: "agy".to_string(),
+            directory: "skill-a".to_string(),
+        }],
+    );
+
+    assert_eq!(outcomes.len(), 1);
+    assert_eq!(outcomes[0].app, "agy");
+    assert!(
+        outcomes[0].ok,
+        "selected conflict must be replaced: {outcomes:?}"
+    );
+    assert!(outcomes[0].failed_skills.is_empty());
+    assert!(outcomes[0].conflicts.is_empty());
+    assert!(fs::read_to_string(agy_dir.join("skill-a").join("SKILL.md"))
+        .expect("read replaced skill")
+        .contains("name: managed-a"));
+    assert!(fs::read_to_string(agy_dir.join("skill-b").join("SKILL.md"))
+        .expect("read untouched skill")
+        .contains("name: user-version"));
+    assert!(fs::read_to_string(ssot.join("skill-a").join("SKILL.md"))
+        .expect("read ssot skill")
+        .contains("name: managed-a"));
+
+    // 未启用的 Skill、Claude Desktop、路径穿越目录都必须被拒绝，且同一非法应用按应用汇总。
+    let rejected = SkillService::overwrite_resync_conflicts(
+        &db,
+        vec![
+            SkillResyncConflictTarget {
+                app: "agy".to_string(),
+                directory: "skill-c".to_string(),
+            },
+            SkillResyncConflictTarget {
+                app: "claude-desktop".to_string(),
+                directory: "skill-b".to_string(),
+            },
+            SkillResyncConflictTarget {
+                app: "claude-desktop".to_string(),
+                directory: "skill-c".to_string(),
+            },
+            SkillResyncConflictTarget {
+                app: "agy".to_string(),
+                directory: "../escape-overwrite".to_string(),
+            },
+        ],
+    );
+    let agy = rejected
+        .iter()
+        .find(|outcome| outcome.app == "agy")
+        .expect("agy rejection outcome");
+    assert!(!agy.ok);
+    assert!(agy
+        .failed_skills
+        .iter()
+        .any(|failure| failure.directory == "skill-c"));
+    assert!(agy
+        .failed_skills
+        .iter()
+        .any(|failure| failure.directory == "../escape-overwrite"));
+    let desktop_outcomes: Vec<_> = rejected
+        .iter()
+        .filter(|outcome| outcome.app == "claude-desktop")
+        .collect();
+    assert_eq!(desktop_outcomes.len(), 1);
+    assert!(!desktop_outcomes[0].ok);
+    assert_eq!(desktop_outcomes[0].failed_skills.len(), 2);
+    assert!(fs::read_to_string(agy_dir.join("skill-c").join("SKILL.md"))
+        .expect("read disabled skill")
+        .contains("name: user-version"));
+}
+
 /// 没开开发者模式时 `create_symlink` 退回目录联接；检测、校验和删除都按 std 把 junction
 /// 当符号链接的语义写，这里直接建一个 junction 锁住这些前提。
 #[cfg(windows)]

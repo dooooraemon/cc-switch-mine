@@ -297,6 +297,23 @@ pub struct SkillSyncFailure {
     pub error: String,
 }
 
+/// 重新同步时目标应用目录里已有同名但内容不同的 Skill
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SkillSyncConflict {
+    pub directory: String,
+    pub skill_name: String,
+    pub reason: String,
+}
+
+/// 用户确认后要强制覆盖的冲突目标
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SkillResyncConflictTarget {
+    pub app: String,
+    pub directory: String,
+}
+
 /// 「立即重新同步」里单个应用的结果
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -308,6 +325,16 @@ pub struct SkillAppSyncOutcome {
     pub error: Option<String>,
     /// 应用同步了，但其中这些 Skill 失败
     pub failed_skills: Vec<SkillSyncFailure>,
+    /// 目标目录中已有同名但内容不同的 Skill，需要用户确认是否覆盖
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub conflicts: Vec<SkillSyncConflict>,
+}
+
+/// `sync_to_app_unlocked` 的分项结果：失败项与需要确认的冲突项分开返回
+#[derive(Debug, Default)]
+pub(super) struct SkillAppSyncReport {
+    pub(super) failed_skills: Vec<SkillSyncFailure>,
+    pub(super) conflicts: Vec<SkillSyncConflict>,
 }
 
 /// Skill 存储位置迁移结果
@@ -1354,9 +1381,23 @@ impl SkillService {
         // 旧目录已经搬走：哪个应用没重链成功，它的 Skill 就指向不存在的路径，必须报出来。
         for app in AppType::all() {
             match Self::sync_to_app_unlocked(db, &app) {
-                Ok(failed) => result.errors.extend(failed.into_iter().map(|failure| {
-                    format!("{}/{}: {}", app.as_str(), failure.directory, failure.error)
-                })),
+                Ok(report) => {
+                    result
+                        .errors
+                        .extend(report.failed_skills.into_iter().map(|failure| {
+                            format!("{}/{}: {}", app.as_str(), failure.directory, failure.error)
+                        }));
+                    result
+                        .errors
+                        .extend(report.conflicts.into_iter().map(|conflict| {
+                            format!(
+                                "{}/{}: {}",
+                                app.as_str(),
+                                conflict.directory,
+                                conflict.reason
+                            )
+                        }));
+                }
                 Err(err) => result.errors.push(format!("{}: {err}", app.as_str())),
             }
         }
