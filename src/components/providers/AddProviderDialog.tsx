@@ -25,10 +25,13 @@ import {
 import { AuthSettingsPanel } from "@/components/providers/AuthSettingsPanel";
 import { UniversalProviderFormModal } from "@/components/universal/UniversalProviderFormModal";
 import { UniversalProviderPanel } from "@/components/universal";
-import { providerPresets } from "@/config/claudeProviderPresets";
-import { codexProviderPresets } from "@/config/codexProviderPresets";
-import { geminiProviderPresets } from "@/config/geminiProviderPresets";
-import { claudeDesktopProviderPresets } from "@/config/claudeDesktopProviderPresets";
+import {
+  resolvePresetById,
+  useEffectiveClaudeDesktopPresets,
+  useEffectiveClaudePresets,
+  useEffectiveCodexPresets,
+  useEffectiveGeminiPresets,
+} from "@/lib/presetRegistry";
 import { extractCodexBaseUrl } from "@/utils/codexConfigUtils";
 import type { UniversalProviderPreset } from "@/config/universalProviderPresets";
 import type { AuthCenterTarget } from "@/lib/api";
@@ -58,6 +61,10 @@ export function AddProviderDialog({
   modeView,
 }: AddProviderDialogProps) {
   const { t } = useTranslation();
+  const effectiveClaudePresets = useEffectiveClaudePresets();
+  const effectiveCodexPresets = useEffectiveCodexPresets();
+  const effectiveGeminiPresets = useEffectiveGeminiPresets();
+  const effectiveClaudeDesktopPresets = useEffectiveClaudeDesktopPresets();
   const showUniversalTab = appId === "claude" || appId === "codex";
   // 两步：先选预设，再填写（每次打开都从第 1 步开始）
   const [step, setStep] = useState<"pick" | "form">("pick");
@@ -315,10 +322,11 @@ export function AddProviderDialog({
         providerData.providerKey = values.providerKey;
       }
       if (appId === "claude-desktop" && values.presetId) {
-        const presetIndex = parseInt(
-          values.presetId.replace("claude-desktop-", ""),
+        const preset = resolvePresetById(
+          "claude-desktop",
+          effectiveClaudeDesktopPresets,
+          values.presetId,
         );
-        const preset = claudeDesktopProviderPresets[presetIndex];
         providerData.ensureClaudeDesktopOfficialSeed =
           values.presetCategory === "official" &&
           preset?.category === "official";
@@ -340,62 +348,40 @@ export function AddProviderDialog({
 
         if (values.presetId) {
           if (appId === "claude") {
-            const presets = providerPresets;
-            const presetIndex = parseInt(
-              values.presetId.replace("claude-", ""),
+            const preset = resolvePresetById(
+              "claude",
+              effectiveClaudePresets,
+              values.presetId,
             );
-            if (
-              !isNaN(presetIndex) &&
-              presetIndex >= 0 &&
-              presetIndex < presets.length
-            ) {
-              const preset = presets[presetIndex];
-              if (preset?.endpointCandidates) {
-                preset.endpointCandidates.forEach(addUrl);
-              }
-            }
+            preset?.endpointCandidates?.forEach(addUrl);
           } else if (appId === "codex") {
-            const presets = codexProviderPresets;
-            const presetIndex = parseInt(values.presetId.replace("codex-", ""));
-            if (
-              !isNaN(presetIndex) &&
-              presetIndex >= 0 &&
-              presetIndex < presets.length
-            ) {
-              const preset = presets[presetIndex];
-              if (Array.isArray(preset.endpointCandidates)) {
-                preset.endpointCandidates.forEach(addUrl);
-              }
+            const preset = resolvePresetById(
+              "codex",
+              effectiveCodexPresets,
+              values.presetId,
+            );
+            if (Array.isArray(preset?.endpointCandidates)) {
+              preset.endpointCandidates.forEach(addUrl);
             }
           } else if (appId === "agy") {
-            const presets = geminiProviderPresets;
-            const presetIndex = parseInt(
-              values.presetId.replace("gemini-", ""),
+            const preset = resolvePresetById(
+              "gemini",
+              effectiveGeminiPresets,
+              values.presetId,
             );
-            if (
-              !isNaN(presetIndex) &&
-              presetIndex >= 0 &&
-              presetIndex < presets.length
-            ) {
-              const preset = presets[presetIndex];
-              if (Array.isArray(preset.endpointCandidates)) {
-                preset.endpointCandidates.forEach(addUrl);
-              }
+            if (Array.isArray(preset?.endpointCandidates)) {
+              preset.endpointCandidates.forEach(addUrl);
             }
           } else if (appId === "claude-desktop") {
-            const presets = claudeDesktopProviderPresets;
-            const presetIndex = parseInt(
-              values.presetId.replace("claude-desktop-", ""),
+            const preset = resolvePresetById(
+              "claude-desktop",
+              effectiveClaudeDesktopPresets,
+              values.presetId,
             );
-            if (
-              !isNaN(presetIndex) &&
-              presetIndex >= 0 &&
-              presetIndex < presets.length
-            ) {
-              const preset = presets[presetIndex];
-              if (Array.isArray(preset.endpointCandidates)) {
-                preset.endpointCandidates.forEach(addUrl);
-              }
+            if (Array.isArray(preset?.endpointCandidates)) {
+              preset.endpointCandidates.forEach(addUrl);
+            }
+            if (preset?.baseUrl) {
               addUrl(preset.baseUrl);
             }
           }
@@ -471,6 +457,10 @@ export function AddProviderDialog({
       draftEditorBase,
       submitWithConflictRetry,
       formSessionToken,
+      effectiveClaudePresets,
+      effectiveCodexPresets,
+      effectiveGeminiPresets,
+      effectiveClaudeDesktopPresets,
     ],
   );
 

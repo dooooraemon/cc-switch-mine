@@ -18,7 +18,7 @@ related_documents:
 last_verified: "2026-12-13"
 source_revision: "unavailable"
 verified_by: "待核验"
-verification_scope: "初始化骨架"
+verification_scope: "知识库索引增量同步"
 invalidated_by:
   - "docs/knowledge/**"
 ---
@@ -40,8 +40,9 @@ invalidated_by:
 | ID | 文档 | 用途与关键词 | 适用范围 | 状态 | 最后核验 |
 |---|---|---|---|---|---|
 | `DOC-KNOWLEDGE-README` | [README.md](./README.md) | 知识库使用、状态与维护规范 | 通用 | `draft` | 2026-12-06 |
-| `FEATURE-MODEL-CONNECTIVITY-PROBE` | [model-connectivity-probe.md](./features/model-connectivity-probe.md) | 模型级最小推理连通性探测、`model_probe`、卡片测试弹窗、测试可用模型 | 通用 | `draft` | 2026-12-13 |
-| `FEATURE-PROVIDER-PRESET-EDIT-SYNC` | [provider-preset-and-edit-sync.md](./features/provider-preset-and-edit-sync.md) | Flexem 预设、`gpt-6.3-astra`、编辑页按预设同步、`ApplyPresetToEditDialog` | 通用 | `draft` | 2026-12-13 |
+| `FEATURE-MODEL-CONNECTIVITY-PROBE` | [model-connectivity-probe.md](./features/model-connectivity-probe.md) | 模型级最小推理连通性探测、`model_probe`、卡片测试弹窗、测试可用模型、`commonProbeModels`、`useCommonProbeModelGroups` | 通用 | `draft` | 2026-12-13 |
+| `FEATURE-PROVIDER-PRESET-EDIT-SYNC` | [provider-preset-and-edit-sync.md](./features/provider-preset-and-edit-sync.md) | Flexem 预设、`gpt-6.3-astra`、编辑页按预设同步、`ApplyPresetToEditDialog`、`presetRegistry` | 通用 | `draft` | 2026-12-13 |
+| `FEATURE-PRESET-MANIFEST-HOT-UPDATE` | [preset-manifest-hot-update.md](./features/preset-manifest-hot-update.md) | 预设清单热更新、`presets/manifest.json`、`preset_sync`、ETag/304、版本仲裁、`presetRegistry`、`presets-updated` | 通用 | `draft` | 2026-12-13 |
 | `FEATURE-SKILLS-SYNC-RESYNC-CONFLICT` | [skills-sync-and-resync-conflict.md](./features/skills-sync-and-resync-conflict.md) | Skills 按应用同步方式、`skillSyncMethodByApp`、`get_skill_sync_method_for_app`、重新同步同名冲突、`SkillsResyncConflictDialog`、`overwrite_resync_skill_conflicts` | 通用 | `draft` | 2026-12-13 |
 
 ## 3. 计划补充路由（planned）

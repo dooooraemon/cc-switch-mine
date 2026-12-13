@@ -16,6 +16,7 @@ pub mod model_fetch;
 pub mod model_pricing;
 pub mod model_probe;
 pub mod plugin_manager;
+pub mod preset_sync;
 pub mod prompt;
 pub mod provider;
 pub mod proxy;

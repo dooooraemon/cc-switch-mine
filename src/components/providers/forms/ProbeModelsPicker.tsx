@@ -11,7 +11,7 @@ import { Button } from "@/components/ui/button";
 import { DialogDescription, DialogTitle } from "@/components/ui/dialog";
 import { Input } from "@/components/ui/input";
 import { CHECKBOX_CLASS, V7Dialog } from "@/components/mcp/formBits";
-import { getCommonProbeModelGroups } from "@/config/commonProbeModels";
+import { useCommonProbeModelGroups } from "@/config/commonProbeModels";
 import {
   probeModelsForConfig,
   type ModelProbeResult,
@@ -116,10 +116,9 @@ function ProbeModelsPickerBody({
   onCancel: () => void;
 }) {
   const { t } = useTranslation();
-  const groups = useMemo(() => getCommonProbeModelGroups(), []);
+  const groups = useCommonProbeModelGroups();
   const configuredSet = useMemo(
-    () =>
-      new Set(configuredModelIds.map((id) => id.trim()).filter(Boolean)),
+    () => new Set(configuredModelIds.map((id) => id.trim()).filter(Boolean)),
     [configuredModelIds],
   );
 

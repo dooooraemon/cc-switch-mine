@@ -1,5 +1,6 @@
 // 把各应用预设里手工核实过的模型参数整理成 `PresetModelSource`，作为表单补全
-// 模型参数时的第一优先级（见 `resolveModelMetadata`）。每个应用首次用到时才整理。
+// 模型参数时的第一优先级（见 `resolveModelMetadata`）。热更新后的有效 Codex
+// 预设变化时自动重算。
 
 import {
   positiveInteger,
@@ -8,7 +9,8 @@ import {
   type PresetModelSource,
 } from "@/lib/modelMetadata";
 import { extractCodexBaseUrl } from "@/utils/codexConfigUtils";
-import { codexProviderPresets } from "./codexProviderPresets";
+import type { CodexProviderPreset } from "./codexProviderPresets";
+import { getEffectiveCodexPresets } from "@/lib/presetRegistry";
 
 function compact(metadata: KnownModelMetadata): KnownModelMetadata | null {
   const entries = Object.entries(metadata).filter(
@@ -35,13 +37,10 @@ function buildSources<M>(
   );
 }
 
-function lazy<T>(build: () => T): () => T {
-  let value: T | undefined;
-  return () => (value ??= build());
-}
-
-export const codexPresetModelSources = lazy(() =>
-  codexProviderPresets.flatMap((preset) =>
+export function buildCodexPresetModelSources(
+  presets: readonly CodexProviderPreset[],
+): PresetModelSource[] {
+  return presets.flatMap((preset) =>
     buildSources(
       [
         extractCodexBaseUrl(preset.config),
@@ -54,5 +53,22 @@ export const codexPresetModelSources = lazy(() =>
         inputModalities: stringList(row.inputModalities),
       }),
     ),
-  ),
-);
+  );
+}
+
+let cachedPresets: readonly CodexProviderPreset[] | null = null;
+let cachedSources: PresetModelSource[] | null = null;
+
+/**
+ * 按当前有效 Codex 预设数组引用记忆化：预设未变时严格返回同一引用，
+ * 热更新写入新数组后自动重算。
+ */
+export function codexPresetModelSources(): PresetModelSource[] {
+  const presets = getEffectiveCodexPresets();
+  if (cachedSources && cachedPresets === presets) {
+    return cachedSources;
+  }
+  cachedPresets = presets;
+  cachedSources = buildCodexPresetModelSources(presets);
+  return cachedSources;
+}

@@ -1,14 +1,15 @@
 import type { AppId } from "@/lib/api";
 import type { Provider } from "@/types";
-import {
-  PRESET_FAMILIES,
-  PRESET_REGION_KEYS,
-  type PresetFamilyId,
-  type PresetPlanKey,
-  type PresetRegionKey,
+import { PRESET_FAMILIES, PRESET_REGION_KEYS } from "@/config/presetFamilies";
+import type {
+  PresetFamilyId,
+  PresetPlanKey,
+  PresetRegionKey,
 } from "@/config/presetFamilies";
-import { PRESET_SEARCH_ALIASES } from "@/config/presetSearchAliases";
-import { PRESET_SORT_WEIGHTS } from "@/config/presetSortOrder";
+import {
+  getEffectiveSearchAliases,
+  getEffectiveSortWeights,
+} from "@/lib/presetRegistry";
 import { providerNeedsRouting } from "@/utils/providerCapabilities";
 import type { AnyPreset, PresetEntry } from "./ProviderPresetSelector";
 
@@ -111,6 +112,7 @@ export function presetMatches(
   entry: PresetEntry,
   query: string,
   t: Translate,
+  searchAliases: Record<string, string> = getEffectiveSearchAliases(),
 ): boolean {
   const domain = presetDomain(entry.preset);
   return fieldsMatch(
@@ -119,7 +121,7 @@ export function presetMatches(
       presetDisplayName(entry.preset, t),
       entry.preset.name,
       domainBody(domain),
-      PRESET_SEARCH_ALIASES[entry.preset.name] ?? "",
+      searchAliases[entry.preset.name] ?? "",
     ],
     [domain],
   );
@@ -315,10 +317,13 @@ export function matchPresetRow(
   row: PresetRowItem,
   query: string,
   t: Translate,
+  searchAliases: Record<string, string> = getEffectiveSearchAliases(),
 ): { versions: number[] } | null {
   if (!query.trim()) return { versions: [] };
   if (!row.family) {
-    return presetMatches(row.versions[0], query, t) ? { versions: [] } : null;
+    return presetMatches(row.versions[0], query, t, searchAliases)
+      ? { versions: [] }
+      : null;
   }
   const mainDomain = presetDomain(row.versions[0].preset);
   if (
@@ -350,7 +355,9 @@ export function matchPresetRow(
     }
   });
   if (hits.length > 0) return { versions: hits };
-  return row.versions.some((entry) => presetMatches(entry, query, t))
+  return row.versions.some((entry) =>
+    presetMatches(entry, query, t, searchAliases),
+  )
     ? { versions: [] }
     : null;
 }
@@ -413,30 +420,35 @@ function sortByName<T>(
     .map(({ item }) => item);
 }
 
-/** 排序权重见 `PRESET_SORT_WEIGHTS`；分段在排序之后，所以权重在各自分类里生效 */
-function presetSortWeight(preset: AnyPreset): number {
-  return PRESET_SORT_WEIGHTS[preset.name] ?? 0;
+/** 排序权重取当前有效权重（内置基线与远端热更新覆盖的合并结果）；分段在排序之后，所以权重在各自分类里生效 */
+function presetSortWeight(
+  preset: AnyPreset,
+  sortWeights: Record<string, number> = getEffectiveSortWeights(),
+): number {
+  return sortWeights[preset.name] ?? 0;
 }
 
 export function sortPresetsByName(
   entries: PresetEntry[],
   t: Translate,
+  sortWeights: Record<string, number> = getEffectiveSortWeights(),
 ): PresetEntry[] {
   return sortByName(
     entries,
     (entry) => presetDisplayName(entry.preset, t),
-    (entry) => presetSortWeight(entry.preset),
+    (entry) => presetSortWeight(entry.preset, sortWeights),
   );
 }
 
 export function sortPresetRowsByName<T extends { row: PresetRowItem }>(
   items: T[],
   t: Translate,
+  sortWeights: Record<string, number> = getEffectiveSortWeights(),
 ): T[] {
   return sortByName(
     items,
     (item) => presetRowName(item.row, t),
-    (item) => presetSortWeight(item.row.versions[0].preset),
+    (item) => presetSortWeight(item.row.versions[0].preset, sortWeights),
   );
 }
 

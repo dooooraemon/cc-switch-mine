@@ -31,7 +31,10 @@ import { ApiKeySection } from "./shared/ApiKeySection";
 import { EndpointField } from "./shared/EndpointField";
 import { FullUrlToggle } from "./shared/FullUrlToggle";
 import { ModelDropdown } from "./shared/ModelDropdown";
-import { ProviderPresetSelector, type PresetEntry as SelectorPresetEntry } from "./ProviderPresetSelector";
+import {
+  ProviderPresetSelector,
+  type PresetEntry as SelectorPresetEntry,
+} from "./ProviderPresetSelector";
 import { ProbeModelsPicker } from "./ProbeModelsPicker";
 import { ApplyPresetToEditDialog } from "./ApplyPresetToEditDialog";
 import {
@@ -48,10 +51,10 @@ import type {
 } from "@/types";
 import {
   CLAUDE_DESKTOP_ROLE_ROUTE_IDS,
-  claudeDesktopProviderPresets,
   type ClaudeDesktopProviderPreset,
   type ClaudeDesktopRoleId,
 } from "@/config/claudeDesktopProviderPresets";
+import { useEffectiveClaudeDesktopPresets } from "@/lib/presetRegistry";
 import {
   fetchCodexOauthModels,
   claudeModelFetchApiFormat,
@@ -280,6 +283,7 @@ export function ClaudeDesktopProviderForm({
   onManageAuthAccounts,
 }: ClaudeDesktopProviderFormProps) {
   const { t } = useTranslation();
+  const effectiveClaudeDesktopPresets = useEffectiveClaudeDesktopPresets();
   const initialMode = isOAuthProviderType(initialData?.meta?.providerType)
     ? "proxy"
     : (initialData?.meta?.claudeDesktopMode ?? "direct");
@@ -388,13 +392,13 @@ export function ClaudeDesktopProviderForm({
   const presetEntries = useMemo<PresetEntry[]>(
     () =>
       // 先编号再过滤 hidden：AddProviderDialog 按 id 里的原数组下标回查预设
-      claudeDesktopProviderPresets
+      effectiveClaudeDesktopPresets
         .map((preset, index) => ({
           id: `claude-desktop-${index}`,
           preset,
         }))
         .filter((entry) => !entry.preset.hidden),
-    [],
+    [effectiveClaudeDesktopPresets],
   );
 
   const presetCategoryLabels: Record<string, string> = useMemo(
@@ -1108,9 +1112,7 @@ export function ClaudeDesktopProviderForm({
             apiKeyField,
           })}
           configuredModelIds={routes
-            .map((r) =>
-              ((mode === "proxy" ? r.model : r.route) ?? "").trim(),
-            )
+            .map((r) => ((mode === "proxy" ? r.model : r.route) ?? "").trim())
             .filter(Boolean)}
           onAddModels={(models) => {
             if (models.length === 0) return;

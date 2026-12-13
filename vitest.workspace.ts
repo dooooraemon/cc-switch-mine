@@ -59,6 +59,7 @@ const NODE_UNISOLATED_INCLUDE = [
   "tests/config/commandCodeUsage.test.ts",
   "tests/config/languages.test.ts",
   "tests/config/localeParity.test.ts",
+  "tests/config/presetManifest.test.ts",
   "tests/config/presetModelLists.test.ts",
   "tests/config/presetModelMetadata.test.ts",
   "tests/config/presetPreferenceKeys.test.ts",

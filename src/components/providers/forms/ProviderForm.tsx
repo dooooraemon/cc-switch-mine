@@ -41,18 +41,14 @@ import type {
   PromptCacheRoutingMode,
   ClaudeApiKeyField,
 } from "@/types";
+import type { ProviderPreset } from "@/config/claudeProviderPresets";
+import type { CodexProviderPreset } from "@/config/codexProviderPresets";
+import type { GeminiProviderPreset } from "@/config/geminiProviderPresets";
 import {
-  providerPresets,
-  type ProviderPreset,
-} from "@/config/claudeProviderPresets";
-import {
-  codexProviderPresets,
-  type CodexProviderPreset,
-} from "@/config/codexProviderPresets";
-import {
-  geminiProviderPresets,
-  type GeminiProviderPreset,
-} from "@/config/geminiProviderPresets";
+  useEffectiveClaudePresets,
+  useEffectiveCodexPresets,
+  useEffectiveGeminiPresets,
+} from "@/lib/presetRegistry";
 import { usesGeminiStyleForm } from "@/config/appConfig";
 import type { UniversalProviderPreset } from "@/config/universalProviderPresets";
 import {
@@ -72,7 +68,10 @@ import {
 import { getCodexCustomTemplate } from "@/config/codexTemplates";
 import CodexConfigEditor from "./CodexConfigEditor";
 import { CommonConfigEditor } from "./CommonConfigEditor";
-import { ProviderPresetSelector, type PresetEntry as SelectorPresetEntry } from "./ProviderPresetSelector";
+import {
+  ProviderPresetSelector,
+  type PresetEntry as SelectorPresetEntry,
+} from "./ProviderPresetSelector";
 import { ApplyPresetToEditDialog } from "./ApplyPresetToEditDialog";
 import {
   mergeClaudePresetDraft,
@@ -451,6 +450,9 @@ function ProviderFormFull({
   }
 
   const { t } = useTranslation();
+  const effectiveClaudePresets = useEffectiveClaudePresets();
+  const effectiveCodexPresets = useEffectiveCodexPresets();
+  const effectiveGeminiPresets = useEffectiveGeminiPresets();
   const isEditMode = Boolean(initialData);
   const initialCodexOfficialIdentity =
     appId === "codex" && initialData
@@ -1118,25 +1120,32 @@ function ProviderFormFull({
     // 先编号再过滤 hidden：id 里的序号是原数组下标，AddProviderDialog /
     // useProviderCategory 按它回查预设，先过滤会让隐藏项之后的预设全部错位
     if (appId === "codex") {
-      return codexProviderPresets
+      return effectiveCodexPresets
         .map<PresetEntry>((preset, index) => ({
           id: `codex-${index}`,
           preset,
         }))
         .filter((entry) => !(entry.preset as CodexProviderPreset).hidden);
     } else if (usesGeminiStyleForm(appId)) {
-      return geminiProviderPresets.map<PresetEntry>((preset, index) => ({
-        id: `gemini-${index}`,
-        preset,
-      }));
+      return effectiveGeminiPresets
+        .map<PresetEntry>((preset, index) => ({
+          id: `gemini-${index}`,
+          preset,
+        }))
+        .filter((entry) => !(entry.preset as GeminiProviderPreset).hidden);
     }
-    return providerPresets
+    return effectiveClaudePresets
       .map<PresetEntry>((preset, index) => ({
         id: `claude-${index}`,
         preset,
       }))
       .filter((entry) => !(entry.preset as ProviderPreset).hidden);
-  }, [appId]);
+  }, [
+    appId,
+    effectiveClaudePresets,
+    effectiveCodexPresets,
+    effectiveGeminiPresets,
+  ]);
 
   const selectedPresetEntry = useMemo(
     () =>
@@ -2217,11 +2226,7 @@ function ProviderFormFull({
       form.setValue("iconColor", merged.iconColor, { shouldDirty: true });
       form.setValue(
         "settingsConfig",
-        JSON.stringify(
-          { auth: merged.auth, config: merged.config },
-          null,
-          2,
-        ),
+        JSON.stringify({ auth: merged.auth, config: merged.config }, null, 2),
         { shouldDirty: true },
       );
       projectCodexDraft(merged.auth, merged.config);
@@ -2261,11 +2266,7 @@ function ProviderFormFull({
       form.setValue("iconColor", merged.iconColor, { shouldDirty: true });
       form.setValue(
         "settingsConfig",
-        JSON.stringify(
-          { env: merged.env, config: merged.config },
-          null,
-          2,
-        ),
+        JSON.stringify({ env: merged.env, config: merged.config }, null, 2),
         { shouldDirty: true },
       );
       projectGeminiDraft(merged.env, merged.config);

@@ -1,9 +1,12 @@
 import { useState, useEffect } from "react";
 import type { ProviderCategory } from "@/types";
 import type { AppId } from "@/lib/api";
-import { providerPresets } from "@/config/claudeProviderPresets";
-import { codexProviderPresets } from "@/config/codexProviderPresets";
-import { geminiProviderPresets } from "@/config/geminiProviderPresets";
+import {
+  resolvePresetById,
+  useEffectiveClaudePresets,
+  useEffectiveCodexPresets,
+  useEffectiveGeminiPresets,
+} from "@/lib/presetRegistry";
 
 interface UseProviderCategoryProps {
   appId: AppId;
@@ -14,7 +17,7 @@ interface UseProviderCategoryProps {
 
 /**
  * 管理供应商类别状态
- * 根据选择的预设自动更新类别
+ * 根据选择的预设自动更新类别（支持稳定名称键与旧下标格式）
  */
 export function useProviderCategory({
   appId,
@@ -22,6 +25,9 @@ export function useProviderCategory({
   isEditMode,
   initialCategory,
 }: UseProviderCategoryProps) {
+  const claudePresets = useEffectiveClaudePresets();
+  const codexPresets = useEffectiveCodexPresets();
+  const geminiPresets = useEffectiveGeminiPresets();
   const [category, setCategory] = useState<ProviderCategory | undefined>(
     // 编辑模式：使用 initialCategory
     isEditMode ? initialCategory : undefined,
@@ -41,34 +47,43 @@ export function useProviderCategory({
 
     if (!selectedPresetId) return;
 
-    // 从预设 ID 提取索引
-    const match = selectedPresetId.match(/^(claude|codex|gemini)-(\d+)$/);
-    if (!match) return;
-
-    const [, type, indexStr] = match;
-    const index = parseInt(indexStr, 10);
-
-    if (type === "codex" && appId === "codex") {
-      const preset = codexProviderPresets[index];
+    if (appId === "codex") {
+      const preset = resolvePresetById("codex", codexPresets, selectedPresetId);
       if (preset) {
         setCategory(
           preset.category || (preset.isOfficial ? "official" : undefined),
         );
       }
-    } else if (type === "claude" && appId === "claude") {
-      const preset = providerPresets[index];
+    } else if (appId === "claude") {
+      const preset = resolvePresetById(
+        "claude",
+        claudePresets,
+        selectedPresetId,
+      );
       if (preset) {
         setCategory(
           preset.category || (preset.isOfficial ? "official" : undefined),
         );
       }
-    } else if (type === "gemini" && appId === "agy") {
-      const preset = geminiProviderPresets[index];
+    } else if (appId === "agy") {
+      const preset = resolvePresetById(
+        "gemini",
+        geminiPresets,
+        selectedPresetId,
+      );
       if (preset) {
         setCategory(preset.category || undefined);
       }
     }
-  }, [appId, selectedPresetId, isEditMode, initialCategory]);
+  }, [
+    appId,
+    selectedPresetId,
+    isEditMode,
+    initialCategory,
+    claudePresets,
+    codexPresets,
+    geminiPresets,
+  ]);
 
   return { category, setCategory };
 }

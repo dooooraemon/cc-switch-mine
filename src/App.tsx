@@ -37,6 +37,7 @@ import { useCopilotVscodeSyncNotifications } from "@/hooks/useCopilotVscodeSyncS
 import type { ProviderEditorSave } from "@/lib/api/providers";
 import { useProxyStatus } from "@/hooks/useProxyStatus";
 import { useUsageCacheBridge } from "@/hooks/useUsageCacheBridge";
+import { useRemotePresetsBootstrap } from "@/lib/presetRegistry";
 import {
   useTrayAppPageSeen,
   useTrayNavigation,
@@ -324,6 +325,8 @@ function App() {
   const providerScrollContainerRef = useRef<HTMLDivElement>(null);
 
   useUsageCacheBridge();
+  // 预设清单热更新：启动加载本地缓存 + 监听后端 presets-updated 事件
+  useRemotePresetsBootstrap();
 
   useLayoutEffect(() => {
     if (currentView !== "providers") return;

@@ -14,6 +14,11 @@ import {
   type PresetApplyFields,
 } from "./helpers/applyPresetToDraft";
 import { cn } from "@/lib/utils";
+import {
+  useEffectivePresetMeta,
+  useEffectiveSearchAliases,
+  useRefreshRemotePresets,
+} from "@/lib/presetRegistry";
 
 interface ApplyPresetToEditDialogProps {
   presetEntries: PresetEntry[];
@@ -43,6 +48,8 @@ export function ApplyPresetToEditDialog({
   onApply,
 }: ApplyPresetToEditDialogProps) {
   const { t } = useTranslation();
+  const presetMeta = useEffectivePresetMeta();
+  const { refresh: refreshPresets, isRefreshing } = useRefreshRemotePresets();
   const [open, setOpen] = useState(false);
 
   const selectableEntries = useMemo(
@@ -69,6 +76,38 @@ export function ApplyPresetToEditDialog({
                 "预设模型或地址更新后，可按预设选择性覆盖当前草稿，保留 API Key、备注与自定义请求头。",
             })}
           </p>
+          <div className="flex flex-wrap items-center gap-1.5 text-caption text-fg-3">
+            <span
+              data-testid="preset-apply-version"
+              data-version={presetMeta.effectiveVersion}
+              title={t("presetSync.versionTitle", {
+                version: presetMeta.effectiveVersion,
+                source:
+                  presetMeta.source === "remote"
+                    ? t("presetSync.sourceRemote")
+                    : t("presetSync.sourceBuiltin"),
+              })}
+            >
+              {t("presetSync.versionShort", {
+                version: presetMeta.effectiveVersion,
+              })}
+            </span>
+            <Button
+              type="button"
+              variant="quiet"
+              size="compact"
+              className="h-6 gap-1 px-1.5 text-caption"
+              onClick={() => void refreshPresets()}
+              disabled={isRefreshing}
+              aria-busy={isRefreshing}
+              aria-label={t("presetSync.refresh")}
+            >
+              <RefreshCw
+                className={cn("h-3 w-3", isRefreshing && "animate-spin")}
+              />
+              {t("presetSync.refresh")}
+            </Button>
+          </div>
         </div>
         <Button
           type="button"
@@ -108,6 +147,9 @@ function ApplyPresetToEditDialogBody({
   onCancel: () => void;
 }) {
   const { t } = useTranslation();
+  const presetMeta = useEffectivePresetMeta();
+  const { refresh: refreshPresets, isRefreshing } = useRefreshRemotePresets();
+  const searchAliases = useEffectiveSearchAliases();
   const [query, setQuery] = useState("");
   const [selectedId, setSelectedId] = useState<string>(
     () => entries[0]?.id ?? "",
@@ -121,14 +163,19 @@ function ApplyPresetToEditDialogBody({
     if (!q) return entries;
     return entries.filter((entry) => {
       const display = getPresetDisplayName(entry.preset, t).toLowerCase();
+      const alias = (searchAliases[entry.preset.name] ?? "").toLowerCase();
       return (
-        display.includes(q) || entry.preset.name.toLowerCase().includes(q)
+        display.includes(q) ||
+        entry.preset.name.toLowerCase().includes(q) ||
+        alias.includes(q)
       );
     });
-  }, [entries, query, t]);
+  }, [entries, query, searchAliases, t]);
 
   const selectedEntry =
-    entries.find((item) => item.id === selectedId) ?? filteredEntries[0] ?? null;
+    entries.find((item) => item.id === selectedId) ??
+    filteredEntries[0] ??
+    null;
   const hasAnyFieldChecked =
     fields.models || fields.endpoint || fields.identity || fields.name;
 
@@ -138,18 +185,44 @@ function ApplyPresetToEditDialogBody({
 
   return (
     <div className="space-y-4">
-      <div className="space-y-1">
-        <DialogTitle>
-          {t("providerForm.applyPresetEdit.dialogTitle", {
-            defaultValue: "从预设更新配置",
-          })}
-        </DialogTitle>
-        <DialogDescription>
-          {t("providerForm.applyPresetEdit.dialogDesc", {
-            defaultValue:
-              "选择目标预设并勾选要覆盖的字段。API Key、备注、用量脚本与自定义请求头将始终保留。",
-          })}
-        </DialogDescription>
+      <div className="flex items-start justify-between gap-3">
+        <div className="min-w-0 space-y-1">
+          <DialogTitle>
+            {t("providerForm.applyPresetEdit.dialogTitle", {
+              defaultValue: "从预设更新配置",
+            })}
+          </DialogTitle>
+          <DialogDescription>
+            {t("providerForm.applyPresetEdit.dialogDesc", {
+              defaultValue:
+                "选择目标预设并勾选要覆盖的字段。API Key、备注、用量脚本与自定义请求头将始终保留。",
+            })}
+          </DialogDescription>
+        </div>
+        <div className="flex shrink-0 items-center gap-1.5 text-caption text-fg-3">
+          <span
+            data-testid="preset-apply-dialog-version"
+            data-version={presetMeta.effectiveVersion}
+          >
+            {t("presetSync.versionShort", {
+              version: presetMeta.effectiveVersion,
+            })}
+          </span>
+          <Button
+            type="button"
+            variant="quiet"
+            size="compact"
+            className="h-6 px-1.5"
+            onClick={() => void refreshPresets()}
+            disabled={isRefreshing}
+            aria-busy={isRefreshing}
+            aria-label={t("presetSync.refresh")}
+          >
+            <RefreshCw
+              className={cn("h-3 w-3", isRefreshing && "animate-spin")}
+            />
+          </Button>
+        </div>
       </div>
 
       <div className="space-y-2">

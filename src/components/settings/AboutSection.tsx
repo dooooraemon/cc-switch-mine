@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import {
   CheckCircle2,
   Download,
@@ -13,7 +13,13 @@ import { Button } from "@/components/ui/button";
 import { useTranslation } from "react-i18next";
 import { toast } from "@/lib/toast";
 import { getVersion } from "@tauri-apps/api/app";
+import { isTauri } from "@tauri-apps/api/core";
 import { providersApi, settingsApi } from "@/lib/api";
+import { presetSyncApi, type PresetSyncStatus } from "@/lib/api/preset-sync";
+import {
+  useEffectivePresetMeta,
+  useRefreshRemotePresets,
+} from "@/lib/presetRegistry";
 import { useUpdate } from "@/contexts/UpdateContext";
 import { Badge } from "@/components/ui/badge";
 import { startOnboardingTour } from "@/lib/onboardingTour";
@@ -40,10 +46,39 @@ export function downloadPercent(
   return Math.min(100, Math.max(0, raw));
 }
 
+/** 预设同步时间：缺失或非法时返回空串，由调用方展示「尚未检查」。 */
+export function formatPresetSyncTime(
+  timestamp: number | null | undefined,
+): string {
+  if (!timestamp || !Number.isFinite(timestamp)) return "";
+  const date = new Date(timestamp);
+  return Number.isNaN(date.getTime()) ? "" : date.toLocaleString();
+}
+
+/**
+ * 两个同步时间戳取较新的非空值（合法性与 formatPresetSyncTime 同口径）。
+ * 后台 304 只刷新 lastCheckedAt、不推送 presets-updated，合并展示可避免
+ * 设置页停留在旧的检查时间。
+ */
+function latestPresetSyncTime(
+  primary: number | null | undefined,
+  fallback: number | null | undefined,
+): number | null {
+  const left = primary && Number.isFinite(primary) ? primary : null;
+  const right = fallback && Number.isFinite(fallback) ? fallback : null;
+  if (left === null) return right;
+  if (right === null) return left;
+  return Math.max(left, right);
+}
+
 interface AboutSectionProps {
   isPortable: boolean;
   autoUpdateEnabled?: boolean;
-  onAutoSave?: (updates: { autoUpdateEnabled: boolean }) => Promise<boolean>;
+  presetSyncEnabled?: boolean;
+  onAutoSave?: (updates: {
+    autoUpdateEnabled?: boolean;
+    presetSyncEnabled?: boolean;
+  }) => Promise<boolean>;
 }
 
 // 应用自身版本（getVersion，本地毫秒级、无网络）也缓存一份，纯为重挂时免去 loading 闪烁。
@@ -56,9 +91,15 @@ let appVersionCache: string | null = null;
 export function AboutSection({
   isPortable,
   autoUpdateEnabled = false,
+  presetSyncEnabled = true,
   onAutoSave,
 }: AboutSectionProps) {
   const { t } = useTranslation();
+  const presetMeta = useEffectivePresetMeta();
+  const { refresh: refreshPresets, isRefreshing } = useRefreshRemotePresets();
+  const [presetStatus, setPresetStatus] = useState<PresetSyncStatus | null>(
+    null,
+  );
   // 惰性初始化自模块缓存：重挂时首帧即渲染上次的值，避免 loading 闪烁；首次挂载缓存
   // 为空则回退到原始初值（null / loading）。
   const [version, setVersion] = useState<string | null>(() => appVersionCache);
@@ -66,6 +107,16 @@ export function AboutSection({
     () => appVersionCache === null,
   );
   const [isDownloading, setIsDownloading] = useState(false);
+  // 异步刷新可能在组件卸载后才结束；StrictMode 下 effect 会先清理再重跑，
+  // 重跑时恢复为 true，保证开发模式行为与生产一致。
+  const mountedRef = useRef(true);
+
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+    };
+  }, []);
 
   const {
     hasUpdate,
@@ -94,6 +145,52 @@ export function AboutSection({
       if (enabled) void startAutoDownload();
     },
     [onAutoSave, refreshAutoUpdate, startAutoDownload],
+  );
+
+  // 预设同步状态只在 Tauri 环境自动查询：隔离组件单测（无 Tauri / 无 QueryClient）不受影响。
+  // 版本 / 来源 / 上次检查时间变化（启动缓存加载、后台静默更新）时重新拉取最近错误。
+  useEffect(() => {
+    if (!isTauri()) return;
+    let active = true;
+    void presetSyncApi
+      .getPresetSyncStatus()
+      .then((status) => {
+        if (active) setPresetStatus(status);
+      })
+      .catch((error) => {
+        console.error(
+          "[AboutSection] Failed to load preset sync status",
+          error,
+        );
+      });
+    return () => {
+      active = false;
+    };
+  }, [
+    presetMeta.effectiveVersion,
+    presetMeta.lastCheckedAt,
+    presetMeta.source,
+  ]);
+
+  const handleRefreshPresets = useCallback(async () => {
+    await refreshPresets();
+    if (!mountedRef.current || !isTauri()) return;
+    try {
+      const status = await presetSyncApi.getPresetSyncStatus();
+      if (mountedRef.current) {
+        setPresetStatus(status);
+      }
+    } catch (error) {
+      console.error("[AboutSection] Failed to refresh preset status", error);
+    }
+  }, [refreshPresets]);
+
+  const handlePresetSyncChange = useCallback(
+    async (enabled: boolean) => {
+      if (!onAutoSave) return;
+      await onAutoSave({ presetSyncEnabled: enabled });
+    },
+    [onAutoSave],
   );
 
   useEffect(() => {
@@ -221,6 +318,19 @@ export function AboutSection({
   ]);
 
   const displayVersion = version ?? t("common.unknown");
+
+  const presetSourceLabel =
+    presetMeta.source === "remote"
+      ? t("presetSync.sourceRemote")
+      : t("presetSync.sourceBuiltin");
+  const latestCheckedAt = latestPresetSyncTime(
+    presetMeta.lastCheckedAt,
+    presetStatus?.lastCheckedAt,
+  );
+  const presetLastChecked =
+    formatPresetSyncTime(latestCheckedAt) || t("presetSync.neverChecked");
+  const presetLastUpdated = formatPresetSyncTime(presetMeta.fetchedAt);
+  const presetLastError = presetStatus?.lastError ?? null;
 
   // 命中后台已下好的本地包时直接安装，不经过下载：不应显示 0% 的假进度条。
   const installingCached =
@@ -407,6 +517,102 @@ export function AboutSection({
               disabled={!autoUpdateSupported}
               onCheckedChange={(value) => void handleAutoUpdateChange(value)}
               aria-label={t("autoUpdate.toggle")}
+            />
+          }
+        />
+      )}
+
+      <div className="px-5 py-4">
+        <div className="flex flex-wrap items-start justify-between gap-3">
+          <div className="min-w-0 space-y-1">
+            <div className="text-body font-medium text-fg-1">
+              {t("presetSync.title")}
+            </div>
+            <p className="text-caption text-fg-2">
+              {t("presetSync.description")}
+            </p>
+            <div className="flex flex-wrap items-center gap-x-3 gap-y-1 text-caption text-fg-2">
+              <span
+                data-testid="preset-sync-version"
+                data-version={presetMeta.effectiveVersion}
+                data-source={presetMeta.source}
+                className="tabular-nums"
+              >
+                {t("presetSync.versionShort", {
+                  version: presetMeta.effectiveVersion,
+                })}
+              </span>
+              <span>
+                {t("presetSync.sourceValue", { source: presetSourceLabel })}
+              </span>
+              <span>
+                {t("presetSync.builtinVersionValue", {
+                  version: presetMeta.builtinVersion,
+                })}
+              </span>
+              <span>
+                {t("presetSync.lastCheckedValue", { time: presetLastChecked })}
+              </span>
+              {presetLastUpdated && (
+                <span>
+                  {t("presetSync.lastUpdatedValue", {
+                    time: presetLastUpdated,
+                  })}
+                </span>
+              )}
+            </div>
+            {presetMeta.notes && (
+              <p className="text-caption text-fg-2">
+                {t("presetSync.notesValue", { notes: presetMeta.notes })}
+              </p>
+            )}
+            {presetLastError && (
+              <p className="text-caption text-danger-text">
+                {t("presetSync.lastErrorValue", { error: presetLastError })}
+              </p>
+            )}
+            {presetMeta.sourceUrl && (
+              <p className="break-all text-caption text-fg-3">
+                {t("presetSync.sourceUrlValue", { url: presetMeta.sourceUrl })}
+              </p>
+            )}
+          </div>
+          <Button
+            type="button"
+            variant="neutral"
+            size="regular"
+            onClick={() => void handleRefreshPresets()}
+            disabled={isRefreshing}
+            aria-busy={isRefreshing}
+          >
+            {isRefreshing ? (
+              <>
+                <RefreshCw className="h-3.5 w-3.5 animate-spin" />
+                {t("presetSync.refreshing")}
+              </>
+            ) : (
+              <>
+                <RefreshCw className="h-3.5 w-3.5" />
+                {t("presetSync.refresh")}
+              </>
+            )}
+          </Button>
+        </div>
+      </div>
+
+      {onAutoSave && (
+        <SettingsRow
+          className="px-5 py-4"
+          label={t("presetSync.autoSync")}
+          help={{
+            title: t("presetSync.autoSync"),
+            body: t("presetSync.autoSyncHelp"),
+          }}
+          control={
+            <Switch
+              checked={presetSyncEnabled}
+              onCheckedChange={(value) => void handlePresetSyncChange(value)}
+              aria-label={t("presetSync.autoSync")}
             />
           }
         />

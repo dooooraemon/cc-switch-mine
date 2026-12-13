@@ -1,0 +1,26 @@
+{
+  "schemaVersion": 1,
+  "manifestVersion": "2026.12.13.1",
+  "minAppVersion": "4.0.59",
+  "updatedAt": "2026-12-13T03:00:00+08:00",
+  "notes": "初始基线清单：后续新增或调整预设时，在对应应用下追加 upsert / hide，并按需更新 searchAliases、sortWeights 与 commonProbeModels，同时递增 manifestVersion。",
+  "claude": {
+    "upsert": [],
+    "hide": []
+  },
+  "codex": {
+    "upsert": [],
+    "hide": []
+  },
+  "claudeDesktop": {
+    "upsert": [],
+    "hide": []
+  },
+  "gemini": {
+    "upsert": [],
+    "hide": []
+  },
+  "searchAliases": {},
+  "sortWeights": {},
+  "commonProbeModels": {}
+}

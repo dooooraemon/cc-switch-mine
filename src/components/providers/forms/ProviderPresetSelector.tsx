@@ -2,7 +2,7 @@ import { useEffect, useMemo, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import { useTranslation } from "react-i18next";
 import type { TFunction } from "i18next";
-import { Search, SlidersHorizontal, X, Zap } from "lucide-react";
+import { Search, SlidersHorizontal, RefreshCw, X, Zap } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { ClaudeIcon, CodexIcon, GeminiIcon } from "@/components/BrandIcons";
@@ -19,6 +19,12 @@ import {
   type UniversalProviderPreset,
 } from "@/config/universalProviderPresets";
 import { cn } from "@/lib/utils";
+import {
+  useEffectivePresetMeta,
+  useEffectiveSearchAliases,
+  useEffectiveSortWeights,
+  useRefreshRemotePresets,
+} from "@/lib/presetRegistry";
 import { usePresetStep } from "./presetStep";
 import { SegmentedControl } from "@/components/ui/segmented-control";
 import {
@@ -104,13 +110,23 @@ export interface VisiblePresetRow {
 /** 同一家的多个版本合成一行，再按名称排 */
 export function getVisiblePresetRows(
   entries: PresetEntry[],
-  { query, t }: { query: string; t: PresetTranslator },
+  {
+    query,
+    t,
+    searchAliases,
+    sortWeights,
+  }: {
+    query: string;
+    t: PresetTranslator;
+    searchAliases?: Record<string, string>;
+    sortWeights?: Record<string, number>;
+  },
 ): VisiblePresetRow[] {
   const found = groupPresetRows(entries).flatMap((row) => {
-    const match = matchPresetRow(row, query, t);
+    const match = matchPresetRow(row, query, t, searchAliases);
     return match ? [{ row, hits: match.versions }] : [];
   });
-  return sortPresetRowsByName(found, t);
+  return sortPresetRowsByName(found, t, sortWeights);
 }
 
 type PickerCategory = "all" | PresetGroup | "universal";
@@ -538,6 +554,10 @@ function PresetPicker({
   onManageUniversalProviders,
 }: PresetPickerProps) {
   const { t } = useTranslation();
+  const presetMeta = useEffectivePresetMeta();
+  const searchAliases = useEffectiveSearchAliases();
+  const sortWeights = useEffectiveSortWeights();
+  const { refresh: refreshPresets, isRefreshing } = useRefreshRemotePresets();
   const [query, setQuery] = useState("");
   const [category, setCategory] = useState<PickerCategory>("all");
   const searchRef = useRef<HTMLInputElement>(null);
@@ -571,8 +591,14 @@ function PresetPicker({
 
   // 同一家的多个版本合成一行，数量也按行数算
   const matching = useMemo(
-    () => getVisiblePresetRows(entries, { query, t }),
-    [entries, query, t],
+    () =>
+      getVisiblePresetRows(entries, {
+        query,
+        t,
+        searchAliases,
+        sortWeights,
+      }),
+    [entries, query, t, searchAliases, sortWeights],
   );
   const matchingUniversal = useMemo(
     () =>
@@ -638,38 +664,73 @@ function PresetPicker({
   return (
     <div className="flex h-full min-h-0 flex-col">
       <div className="shrink-0 px-6 pb-3 pt-4">
-        <div className="relative">
-          <Search
-            className="pointer-events-none absolute start-3 top-1/2 h-4 w-4 -translate-y-1/2 text-fg-3"
-            strokeWidth={1.5}
-          />
-          <Input
-            ref={searchRef}
-            value={query}
-            onChange={(event) => setQuery(event.target.value)}
-            onKeyDown={(event) => {
-              if (event.key === "Escape" && query) {
-                event.preventDefault();
-                setQuery("");
-              }
-            }}
-            placeholder={t("providerPreset.searchPlaceholder")}
-            aria-label={t("providerPreset.searchAriaLabel")}
-            className="pe-9 ps-9"
-          />
-          {query && (
-            <button
-              type="button"
-              onClick={() => {
-                setQuery("");
-                searchRef.current?.focus();
+        <div className="flex items-center gap-2">
+          <div className="relative min-w-0 flex-1">
+            <Search
+              className="pointer-events-none absolute start-3 top-1/2 h-4 w-4 -translate-y-1/2 text-fg-3"
+              strokeWidth={1.5}
+            />
+            <Input
+              ref={searchRef}
+              value={query}
+              onChange={(event) => setQuery(event.target.value)}
+              onKeyDown={(event) => {
+                if (event.key === "Escape" && query) {
+                  event.preventDefault();
+                  setQuery("");
+                }
               }}
-              aria-label={t("providerPreset.clearSearch")}
-              className="absolute end-2 top-1/2 flex h-6 w-6 -translate-y-1/2 items-center justify-center rounded-control text-fg-3 hover:bg-subtle hover:text-fg-1"
-            >
-              <X className="h-3.5 w-3.5" />
-            </button>
-          )}
+              placeholder={t("providerPreset.searchPlaceholder")}
+              aria-label={t("providerPreset.searchAriaLabel")}
+              className="pe-9 ps-9"
+            />
+            {query && (
+              <button
+                type="button"
+                onClick={() => {
+                  setQuery("");
+                  searchRef.current?.focus();
+                }}
+                aria-label={t("providerPreset.clearSearch")}
+                className="absolute end-2 top-1/2 flex h-6 w-6 -translate-y-1/2 items-center justify-center rounded-control text-fg-3 hover:bg-subtle hover:text-fg-1"
+              >
+                <X className="h-3.5 w-3.5" />
+              </button>
+            )}
+          </div>
+          <span
+            data-testid="preset-version-badge"
+            data-version={presetMeta.effectiveVersion}
+            data-source={presetMeta.source}
+            title={t("presetSync.versionTitle", {
+              version: presetMeta.effectiveVersion,
+              source:
+                presetMeta.source === "remote"
+                  ? t("presetSync.sourceRemote")
+                  : t("presetSync.sourceBuiltin"),
+            })}
+            className="shrink-0 whitespace-nowrap rounded-full border border-border px-2 py-1 text-badge tabular-nums text-fg-2"
+          >
+            {t("presetSync.versionShort", {
+              version: presetMeta.effectiveVersion,
+            })}
+          </span>
+          <Button
+            type="button"
+            variant="quiet"
+            size="compact"
+            className="h-8 shrink-0 px-2"
+            onClick={() => void refreshPresets()}
+            disabled={isRefreshing}
+            data-testid="preset-refresh-button"
+            aria-label={t("presetSync.refresh")}
+            aria-busy={isRefreshing}
+            title={t("presetSync.refresh")}
+          >
+            <RefreshCw
+              className={cn("h-3.5 w-3.5", isRefreshing && "animate-spin")}
+            />
+          </Button>
         </div>
       </div>
 

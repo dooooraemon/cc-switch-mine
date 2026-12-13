@@ -333,6 +333,9 @@ pub struct AppSettings {
     /// 自动下载 CC Switch 新版本，下好后问用户要不要安装（默认关）。设备级，不随云同步。
     #[serde(default)]
     pub auto_update_enabled: bool,
+    /// 后台自动检查预设清单热更新（默认开）。设备级，不随云同步；关闭后仅保留手动刷新。
+    #[serde(default = "default_true")]
+    pub preset_sync_enabled: bool,
     /// 点托盘图标出原生菜单，不出托盘面板（macOS / Windows；Linux 只能出原生菜单，不看这一项）。
     /// 默认关：用托盘面板，想要原生菜单在设置里换回。
     #[serde(default)]
@@ -543,6 +546,7 @@ impl Default for AppSettings {
             show_provider_search: true,
             check_tool_updates_on_startup: false,
             auto_update_enabled: false,
+            preset_sync_enabled: true,
             native_tray_menu: false,
             preserve_codex_official_auth_on_switch: false,
             codex_quota_protection: CodexQuotaProtection::default(),
@@ -1056,6 +1060,11 @@ pub fn get_override_dir(app: &AppType) -> Option<PathBuf> {
         AppType::Copilot => &settings.copilot_config_dir,
     };
     dir.as_deref().map(resolve_override_path)
+}
+
+/// 预设清单自动同步开关（默认开）。
+pub fn get_preset_sync_enabled() -> bool {
+    read_settings().preset_sync_enabled
 }
 
 pub fn preserve_codex_official_auth_on_switch() -> bool {

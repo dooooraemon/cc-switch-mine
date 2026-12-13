@@ -1230,6 +1230,9 @@ pub fn run() {
             // 自动更新：开关打开时后台定时检查并下载新版本（装不装由用户确认）
             crate::app_update::spawn_background_loop(app.handle().clone());
 
+            // 预设清单热更新：启动后延迟检查并周期同步；只读写预设缓存，不触碰代理服务
+            crate::services::preset_sync::spawn_background_loop(app.handle().clone());
+
             // 异常退出恢复 + 代理状态自动恢复
             let app_handle = app.handle().clone();
             tauri::async_runtime::spawn(async move {
@@ -1435,6 +1438,9 @@ pub fn run() {
             commands::check_app_update,
             commands::check_app_update_available,
             commands::check_for_updates,
+            commands::get_cached_remote_presets,
+            commands::refresh_remote_presets,
+            commands::get_preset_sync_status,
             commands::open_portable_update_download,
             commands::is_portable_mode,
             commands::copy_text_to_clipboard,

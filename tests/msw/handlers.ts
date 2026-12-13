@@ -41,6 +41,38 @@ const withJson = async <T>(request: Request): Promise<T> => {
 
 const success = <T>(payload: T) => HttpResponse.json(payload as any);
 
+const PRESET_MANIFEST_URL =
+  "https://raw.githubusercontent.com/dooooraemon/cc-switch-mine/main/presets/manifest.json";
+
+let cachedBuiltinPresetVersion: string | null = null;
+
+/**
+ * 按需加载内置预设基线版本，避免在 setup 阶段静态导入 `@/lib/presetRegistry`：
+ * 提前实例化会把其依赖（`@/lib/api/preset-sync` 等）固定在 setup 的模块上下文中，
+ * 使测试文件里的 `vi.mock` 无法作用于这些已缓存的依赖实例。
+ */
+async function loadBuiltinPresetVersion(): Promise<string> {
+  if (cachedBuiltinPresetVersion === null) {
+    const { BUILTIN_PRESET_MANIFEST_VERSION } = await import(
+      "@/lib/presetRegistry"
+    );
+    cachedBuiltinPresetVersion = BUILTIN_PRESET_MANIFEST_VERSION;
+  }
+  return cachedBuiltinPresetVersion;
+}
+
+// 预设热更新：默认使用内置基线（不注入任何远端增量）。
+const builtinPresetPayload = (builtinVersion: string) => ({
+  manifest: null,
+  effectiveVersion: builtinVersion,
+  builtinVersion,
+  source: "builtin",
+  sourceUrl: PRESET_MANIFEST_URL,
+  fetchedAt: null,
+  lastCheckedAt: null,
+  notes: null,
+});
+
 export const handlers = [
   http.post(`${TAURI_ENDPOINT}/fetch_models_dev`, () =>
     success(JSON.stringify({})),
@@ -248,6 +280,30 @@ export const handlers = [
   http.post(`${TAURI_ENDPOINT}/restart_app`, () => success(true)),
 
   http.post(`${TAURI_ENDPOINT}/get_settings`, () => success(getSettings())),
+  http.post(`${TAURI_ENDPOINT}/get_cached_remote_presets`, async () =>
+    success(builtinPresetPayload(await loadBuiltinPresetVersion())),
+  ),
+  http.post(`${TAURI_ENDPOINT}/refresh_remote_presets`, async () =>
+    success({
+      updated: false,
+      notModified: true,
+      payload: builtinPresetPayload(await loadBuiltinPresetVersion()),
+    }),
+  ),
+  http.post(`${TAURI_ENDPOINT}/get_preset_sync_status`, async () => {
+    const builtinVersion = await loadBuiltinPresetVersion();
+    return success({
+      enabled: true,
+      effectiveVersion: builtinVersion,
+      builtinVersion,
+      source: "builtin",
+      sourceUrl: PRESET_MANIFEST_URL,
+      fetchedAt: null,
+      lastCheckedAt: null,
+      notes: null,
+      lastError: null,
+    });
+  }),
   http.post(`${TAURI_ENDPOINT}/get_copilot_vscode_targets`, () => success([])),
   http.post(`${TAURI_ENDPOINT}/sync_copilot_vscode`, () => success(null)),
   http.post(`${TAURI_ENDPOINT}/get_copilot_vscode_sync_status`, () =>

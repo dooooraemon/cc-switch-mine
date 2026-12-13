@@ -4732,6 +4732,29 @@
       "description": "关掉后，官方账号的额度只在你点刷新时查询，打开授权中心、卡片定时刷新和悬停托盘都不会自动去查。"
     }
   },
+  "presetSync": {
+    "title": "预设清单热更新",
+    "description": "从受控远端清单增量更新供应商预设与模型，全程不中断正在运行的代理。",
+    "versionShort": "预设 v{{version}}",
+    "versionTitle": "当前预设版本 v{{version}}（{{source}}）",
+    "sourceBuiltin": "内置基线",
+    "sourceRemote": "远端热更新",
+    "sourceValue": "同步来源：{{source}}",
+    "builtinVersionValue": "内置基线 v{{version}}",
+    "lastCheckedValue": "上次检查：{{time}}",
+    "neverChecked": "尚未检查",
+    "lastUpdatedValue": "上次同步：{{time}}",
+    "notesValue": "更新说明：{{notes}}",
+    "lastErrorValue": "最近同步错误：{{error}}",
+    "sourceUrlValue": "清单地址：{{url}}",
+    "refresh": "刷新预设",
+    "refreshing": "正在刷新…",
+    "autoSync": "自动同步预设清单",
+    "autoSyncHelp": "启动后延迟 20 秒发起首次检查，之后每 6 小时在后台检查一次；关闭后仅保留手动刷新，不中断正在运行的代理。",
+    "updated": "已更新到预设版本 v{{version}}",
+    "upToDate": "当前已是最新预设（v{{version}}）",
+    "refreshFailed": "刷新预设失败"
+  },
   "autoUpdate": {
     "toggle": "自动下载更新",
     "toggleHelp": "在后台下载新版本，下载完成后询问是否安装，不会未经确认就安装。",

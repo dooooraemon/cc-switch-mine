@@ -432,7 +432,11 @@ describe("ProviderPresetSelector", () => {
     // 自定义配置固定第一行；其余按分类分段（账号登录 → 模型厂商 → 第三方平台 → 云服务商 → 本地），段内按名称
     const rows = within(host)
       .getAllByRole("button")
-      .filter((button) => !button.hasAttribute("aria-pressed"));
+      .filter(
+        (button) =>
+          !button.hasAttribute("aria-pressed") &&
+          button.getAttribute("data-testid") !== "preset-refresh-button",
+      );
     expect(rows[0]).toHaveTextContent("providerPreset.custom");
     expect(
       within(host)
