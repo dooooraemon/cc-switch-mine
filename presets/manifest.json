@@ -1,19 +1,281 @@
 {
   "schemaVersion": 1,
-  "manifestVersion": "2026.12.13.1",
+  "manifestVersion": "2026.12.13.2",
   "minAppVersion": "4.0.59",
-  "updatedAt": "2026-12-13T03:00:00+08:00",
-  "notes": "初始基线清单：后续新增或调整预设时，在对应应用下追加 upsert / hide，并按需更新 searchAliases、sortWeights 与 commonProbeModels，同时递增 manifestVersion。",
+  "updatedAt": "2026-12-13T12:08:00+08:00",
+  "notes": "热更新测试：从 Claude Code、Codex、Claude Desktop 的 Flexem 预设中移除 gemini-3.8-flash 模型",
   "claude": {
-    "upsert": [],
+    "upsert": [
+      {
+        "name": "Flexem-Claude/Gemini/DS",
+        "websiteUrl": "https://chat.fbox360.com/",
+        "apiKeyUrl": "https://chat.fbox360.com/",
+        "settingsConfig": {
+          "env": {
+            "ANTHROPIC_BASE_URL": "https://ag.fbox360.com/v1/code/completion",
+            "ANTHROPIC_AUTH_TOKEN": "",
+            "CLAUDE_CODE_AUTO_MODE_SERVER": "0",
+            "ANTHROPIC_MODEL": "claude-opus-5-5[1m]",
+            "CLAUDE_CODE_AUTO_COMPACT_WINDOW": "1000000",
+            "ANTHROPIC_DEFAULT_HAIKU_MODEL": "claude-opus-5-5[1m]",
+            "ANTHROPIC_DEFAULT_SONNET_MODEL": "claude-opus-5-5[1m]",
+            "ANTHROPIC_DEFAULT_OPUS_MODEL": "claude-opus-5-5[1m]"
+          }
+        },
+        "category": "third_party",
+        "theme": {
+          "icon": "generic"
+        },
+        "stackModels": [
+          {
+            "model": "claude-opus-5-5",
+            "displayName": "claude-opus-5-5",
+            "oneM": true,
+            "autoCompactWindow": 850000
+          },
+          {
+            "model": "claude-fable-5-2",
+            "displayName": "claude-fable-5-2",
+            "oneM": true,
+            "autoCompactWindow": 850000
+          },
+          {
+            "model": "claude-sonnet-5-5",
+            "displayName": "claude-sonnet-5-5",
+            "oneM": true,
+            "autoCompactWindow": 850000
+          },
+          {
+            "model": "gemini-4-hydrogen",
+            "displayName": "gemini-4-hydrogen",
+            "oneM": true,
+            "autoCompactWindow": 850000
+          },
+          {
+            "model": "gemini-4-neon",
+            "displayName": "gemini-4-neon",
+            "oneM": true,
+            "autoCompactWindow": 850000
+          },
+          {
+            "model": "gemini-4-carbon",
+            "displayName": "gemini-4-carbon",
+            "oneM": true,
+            "autoCompactWindow": 850000
+          },
+          {
+            "model": "gemini-4-argon",
+            "displayName": "gemini-4-argon",
+            "oneM": true,
+            "autoCompactWindow": 850000
+          },
+          {
+            "model": "deepseek-flash",
+            "displayName": "deepseek-flash",
+            "oneM": true,
+            "autoCompactWindow": 850000
+          },
+          {
+            "model": "deepseek-v4-pro",
+            "displayName": "deepseek-v4-pro",
+            "oneM": true,
+            "autoCompactWindow": 850000
+          }
+        ]
+      }
+    ],
     "hide": []
   },
   "codex": {
-    "upsert": [],
+    "upsert": [
+      {
+        "name": "Flexem-GPT/Gemini/DS(codex)",
+        "websiteUrl": "https://chat.fbox360.com/",
+        "apiKeyUrl": "https://chat.fbox360.com/",
+        "auth": {
+          "OPENAI_API_KEY": ""
+        },
+        "config": "model_provider = \"custom\"\nmodel = \"gpt-6-astra\"\nmodel_reasoning_effort = \"ultra\"\nmodel_context_window = 1000000\nmodel_auto_compact_token_limit = 900000\n\n[model_providers.custom]\nname = \"Flexem-GPT/Gemini/DS\"\nbase_url = \"https://ag.fbox360.com/v1/codex\"\nwire_api = \"responses\"\nrequires_openai_auth = true",
+        "category": "third_party",
+        "apiFormat": "openai_responses",
+        "theme": {
+          "icon": "generic"
+        },
+        "modelCatalog": [
+          {
+            "model": "gpt-6.2-astra",
+            "displayName": "gpt-6.2-astra",
+            "contextWindow": 1050000,
+            "inputModalities": ["text", "image"],
+            "reasoningLevels": [
+              "low",
+              "medium",
+              "high",
+              "xhigh",
+              "max",
+              "ultra"
+            ],
+            "defaultReasoningLevel": "max"
+          },
+          {
+            "model": "gpt-6.2-sol",
+            "displayName": "gpt-6.2-sol",
+            "contextWindow": 1050000,
+            "reasoningLevels": [
+              "low",
+              "medium",
+              "high",
+              "xhigh",
+              "max",
+              "ultra"
+            ],
+            "defaultReasoningLevel": "max"
+          },
+          {
+            "model": "gpt-6-luna",
+            "displayName": "gpt-6-luna",
+            "contextWindow": 1050000,
+            "reasoningLevels": [
+              "low",
+              "medium",
+              "high",
+              "xhigh",
+              "max",
+              "ultra"
+            ],
+            "defaultReasoningLevel": "max"
+          },
+          {
+            "model": "gemini-4-hydrogen",
+            "displayName": "gemini-4-hydrogen",
+            "contextWindow": 1048576,
+            "inputModalities": ["text", "image"],
+            "reasoningLevels": ["low", "medium", "high", "xhigh"]
+          },
+          {
+            "model": "gemini-4-neon",
+            "displayName": "gemini-4-neon",
+            "contextWindow": 1048576,
+            "inputModalities": ["text", "image"],
+            "reasoningLevels": ["low", "medium", "high", "xhigh"]
+          },
+          {
+            "model": "gemini-4-carbon",
+            "displayName": "gemini-4-carbon",
+            "contextWindow": 1048576,
+            "inputModalities": ["text", "image"],
+            "reasoningLevels": ["low", "medium", "high"]
+          },
+          {
+            "model": "gemini-4-argon",
+            "displayName": "gemini-4-argon",
+            "contextWindow": 1048576,
+            "inputModalities": ["text", "image"],
+            "reasoningLevels": ["low", "medium", "high"]
+          },
+          {
+            "model": "deepseek-flash",
+            "displayName": "deepseek-flash",
+            "contextWindow": 1000000,
+            "inputModalities": ["text", "image"],
+            "reasoningLevels": ["none", "low", "high", "max"],
+            "defaultReasoningLevel": "max"
+          },
+          {
+            "model": "deepseek-v4-pro",
+            "displayName": "deepseek-v4-pro",
+            "contextWindow": 1000000,
+            "inputModalities": ["text", "image"],
+            "reasoningLevels": ["none", "low", "high", "max"]
+          },
+          {
+            "model": "gpt-6.3-astra",
+            "displayName": "gpt-6.3-astra",
+            "contextWindow": 1050000,
+            "inputModalities": ["text", "image"],
+            "reasoningLevels": [
+              "low",
+              "medium",
+              "high",
+              "xhigh",
+              "max",
+              "ultra"
+            ],
+            "defaultReasoningLevel": "max"
+          }
+        ]
+      }
+    ],
     "hide": []
   },
   "claudeDesktop": {
-    "upsert": [],
+    "upsert": [
+      {
+        "name": "Flexem-Claude/Gemini/DS",
+        "websiteUrl": "https://chat.fbox360.com/",
+        "apiKeyUrl": "https://chat.fbox360.com/",
+        "category": "third_party",
+        "baseUrl": "https://ag.fbox360.com/v1/code/completion",
+        "mode": "proxy",
+        "apiFormat": "anthropic",
+        "theme": {
+          "icon": "generic"
+        },
+        "modelRoutes": [
+          {
+            "routeId": "claude-opus-5-5",
+            "upstreamModel": "claude-opus-5-5",
+            "supports1m": true
+          },
+          {
+            "routeId": "claude-opus-5-r2",
+            "upstreamModel": "gemini-4-hydrogen",
+            "labelOverride": "gemini-4-hydrogen",
+            "supports1m": true
+          },
+          {
+            "routeId": "claude-opus-5-r3",
+            "upstreamModel": "gemini-4-neon",
+            "labelOverride": "gemini-4-neon",
+            "supports1m": true
+          },
+          {
+            "routeId": "claude-opus-5-r4",
+            "upstreamModel": "gemini-4-carbon",
+            "labelOverride": "gemini-4-carbon",
+            "supports1m": true
+          },
+          {
+            "routeId": "claude-opus-5-r5",
+            "upstreamModel": "gemini-4-argon",
+            "labelOverride": "gemini-4-argon",
+            "supports1m": true
+          },
+          {
+            "routeId": "claude-opus-5-r7",
+            "upstreamModel": "deepseek-v4-pro",
+            "labelOverride": "deepseek-v4-pro",
+            "supports1m": true
+          },
+          {
+            "routeId": "claude-fable-5-2",
+            "upstreamModel": "claude-fable-5-2",
+            "supports1m": true
+          },
+          {
+            "routeId": "claude-sonnet-5-5",
+            "upstreamModel": "claude-sonnet-5-5",
+            "supports1m": true
+          },
+          {
+            "routeId": "claude-haiku-5-5",
+            "upstreamModel": "deepseek-flash",
+            "labelOverride": "deepseek-flash",
+            "supports1m": true
+          }
+        ]
+      }
+    ],
     "hide": []
   },
   "gemini": {
