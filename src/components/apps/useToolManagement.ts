@@ -992,10 +992,14 @@ export function useToolManagement() {
                   r.installs.find((i) => i.is_path_default) ?? r.installs[0];
                 return defaultInstall?.source === "desktop"
                   ? t("settings.toolUpgradeDesktopManagedDetail")
-                  : t("settings.toolUpgradeUnmanagedDetail", {
-                      tool: toolDisplayName(r.tool),
-                      path: defaultInstall?.path ?? "",
-                    });
+                  : defaultInstall?.source === "vscode"
+                    ? t("settings.toolUpgradeVscodeManagedDetail", {
+                        tool: toolDisplayName(r.tool),
+                      })
+                    : t("settings.toolUpgradeUnmanagedDetail", {
+                        tool: toolDisplayName(r.tool),
+                        path: defaultInstall?.path ?? "",
+                      });
               })
               .join("\n"),
             closeButton: true,

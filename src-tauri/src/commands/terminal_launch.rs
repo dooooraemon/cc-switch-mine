@@ -227,6 +227,36 @@ pub async fn open_provider_terminal(
         return Err(e);
     }
 
+    let cli_tool = match app_type {
+        AppType::Claude => Some("claude"),
+        AppType::Codex => Some("codex"),
+        AppType::Copilot => Some("copilot"),
+        _ => None,
+    };
+    if let Some(tool) = cli_tool {
+        let resolution = tokio::task::spawn_blocking(move || resolve_terminal_executable(tool))
+            .await
+            .map_err(|e| {
+                for file in &launch.cleanup {
+                    let _ = std::fs::remove_file(file);
+                }
+                format!("解析终端命令失败: {e}")
+            })?;
+        match resolution {
+            TerminalExecutableResolution::Resolved(path) => {
+                launch.apply_resolved_executable(&path);
+            }
+            TerminalExecutableResolution::CopilotHeadlessRuntimeOnly => {
+                for file in &launch.cleanup {
+                    let _ = std::fs::remove_file(file);
+                }
+                return Err(COPILOT_HEADLESS_TERMINAL_ERROR.to_string());
+            }
+            TerminalExecutableResolution::UsePathDefault
+            | TerminalExecutableResolution::NotFound => {}
+        }
+    }
+
     launch_provider_terminal(&launch, launch_cwd.as_deref())
         .map_err(|e| format!("启动终端失败: {e}"))?;
 
@@ -310,6 +340,9 @@ struct ProviderLaunch {
     #[cfg_attr(windows, allow(dead_code))]
     detail: Option<PathBuf>,
     program: &'static str,
+    /// PATH 无独立 CLI 时，覆盖为实际解析到的可执行文件绝对路径（如 VS Code 插件附带二进制）
+    #[cfg_attr(windows, allow(dead_code))]
+    program_override: Option<PathBuf>,
     /// macOS / Linux 的参数，交给用户 shell 执行前逐个加引号
     #[cfg_attr(windows, allow(dead_code))]
     args: Vec<String>,
@@ -363,6 +396,99 @@ impl ProviderLaunch {
             self.args.push(arg);
         }
         Ok(())
+    }
+
+    /// 当系统 PATH 中没有独立 CLI、但已定位到具体可执行文件（非 PATH 独立安装、桌面版或
+    /// VS Code 扩展 CLI）时，将启动目标改写为该绝对路径：
+    /// - Unix：通过 `program_override` 经 `user_shell_word` 安全转义后执行；
+    /// - Windows：经 `CLI_BIN_BATCH_VAR` 走 `build_windows_launch_env`（兼顾纯 ASCII 与
+    ///   非 ASCII 用户名），`.cmd`/`.bat` 保留 `call`、`.exe` 直接 `"%CC_SWITCH_CLI_BIN%"` 执行。
+    fn apply_resolved_executable(&mut self, executable: &Path) {
+        #[cfg(target_os = "windows")]
+        let shell_path = windows_shell_compatible_path(executable);
+        #[cfg(not(target_os = "windows"))]
+        let shell_path = executable.to_path_buf();
+
+        self.program_override = Some(shell_path.clone());
+
+        let is_batch_script = shell_path
+            .extension()
+            .is_some_and(|ext| ext.eq_ignore_ascii_case("cmd") || ext.eq_ignore_ascii_case("bat"));
+        let replacement = if is_batch_script {
+            format!("call \"%{CLI_BIN_BATCH_VAR}%\"")
+        } else {
+            format!("\"%{CLI_BIN_BATCH_VAR}%\"")
+        };
+        let call_prefix = format!("call {}", self.program);
+        let rest = self
+            .batch_command
+            .strip_prefix(&call_prefix)
+            .filter(|tail| tail.is_empty() || tail.starts_with(' '))
+            .or_else(|| {
+                self.batch_command
+                    .strip_prefix(self.program)
+                    .filter(|tail| tail.is_empty() || tail.starts_with(' '))
+            });
+        if let Some(tail) = rest {
+            let shell_path_str = shell_path.to_string_lossy().into_owned();
+            self.batch_command = format!("{replacement}{tail}");
+            if let Some((_, existing)) = self
+                .batch_vars
+                .iter_mut()
+                .find(|(key, _)| *key == CLI_BIN_BATCH_VAR)
+            {
+                *existing = shell_path_str;
+            } else {
+                self.batch_vars.push((CLI_BIN_BATCH_VAR, shell_path_str));
+            }
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+enum TerminalExecutableResolution {
+    /// 系统 PATH 已有独立 CLI（保留裸命令，兼容 shell alias/函数及既有行为）
+    UsePathDefault,
+    /// PATH 无独立 CLI，但定位到可运行二进制（非 PATH 独立安装、Codex 桌面版或 VS Code 扩展 CLI）
+    Resolved(PathBuf),
+    /// Copilot 仅检测到 VS Code 内置无头运行时（不可在交互终端运行）
+    CopilotHeadlessRuntimeOnly,
+    /// 未找到任何安装（保持既有行为）
+    NotFound,
+}
+
+const COPILOT_HEADLESS_TERMINAL_ERROR: &str = "当前仅检测到 VS Code 内置的 Copilot 无头运行时（不支持交互式终端）。请先在「应用」页或终端安装独立版 GitHub Copilot CLI（npm i -g @github/copilot@latest）后再打开终端。";
+
+fn resolve_terminal_executable(tool: &str) -> TerminalExecutableResolution {
+    if super::misc::tool_discovery::has_path_default_tool(tool) {
+        return TerminalExecutableResolution::UsePathDefault;
+    }
+    let non_path = super::misc::tool_discovery::locate_non_path_default_tool(tool);
+    let has_headless_copilot = tool == "copilot"
+        && matches!(non_path, Ok(None))
+        && crate::vscode_cli::has_vscode_headless_copilot_runtime();
+    resolve_terminal_executable_with(tool, false, non_path, has_headless_copilot)
+}
+
+fn resolve_terminal_executable_with(
+    tool: &str,
+    has_path_default: bool,
+    non_path: Result<Option<PathBuf>, String>,
+    has_headless_copilot: bool,
+) -> TerminalExecutableResolution {
+    if has_path_default {
+        return TerminalExecutableResolution::UsePathDefault;
+    }
+    match non_path {
+        Ok(Some(path)) => TerminalExecutableResolution::Resolved(path),
+        Ok(None) => {
+            if tool == "copilot" && has_headless_copilot {
+                TerminalExecutableResolution::CopilotHeadlessRuntimeOnly
+            } else {
+                TerminalExecutableResolution::NotFound
+            }
+        }
+        Err(_) => TerminalExecutableResolution::NotFound,
     }
 }
 
@@ -520,6 +646,7 @@ fn codex_launch(
         },
         detail: None,
         program: "codex",
+        program_override: None,
         args,
         batch_command,
         env,
@@ -548,6 +675,7 @@ fn claude_terminal_launch(
         title: "Using provider-specific claude config:",
         detail: Some(config_file.clone()),
         program: "claude",
+        program_override: None,
         args: vec![
             "--settings".to_string(),
             config_file.to_string_lossy().into_owned(),
@@ -590,6 +718,7 @@ fn claude_account_terminal_launch(config_dir: Option<PathBuf>) -> ProviderLaunch
         },
         detail: config_dir,
         program: "claude",
+        program_override: None,
         args: Vec::new(),
         batch_command: "claude".to_string(),
         env,
@@ -632,6 +761,7 @@ fn agy_terminal_launch(provider: &crate::provider::Provider) -> Result<ProviderL
         title,
         detail,
         program: "agy",
+        program_override: None,
         args,
         batch_command: batch_parts.join(" "),
         env: launch.env,
@@ -821,6 +951,7 @@ fn copilot_launch_command(
         },
         detail: None,
         program: "copilot",
+        program_override: None,
         args,
         batch_command,
         env,
@@ -829,6 +960,8 @@ fn copilot_launch_command(
         proxy_env: Vec::new(),
     })
 }
+
+const CLI_BIN_BATCH_VAR: &str = "CC_SWITCH_CLI_BIN";
 
 #[cfg_attr(not(target_os = "windows"), allow(dead_code))]
 const COPILOT_MODEL_BATCH_VAR: &str = "CC_SWITCH_COPILOT_MODEL";
@@ -963,7 +1096,11 @@ fn unix_launch_command_in(launch: &ProviderLaunch, shell: &str) -> String {
             }
         }
     }
-    words.push(launch.program.to_string());
+    let program_word = match &launch.program_override {
+        Some(path) => user_shell_word(shell, &path.to_string_lossy()),
+        None => launch.program.to_string(),
+    };
+    words.push(program_word);
     words.extend(launch.args.iter().map(|arg| user_shell_word(shell, arg)));
     words.join(" ")
 }
@@ -2862,6 +2999,7 @@ mod tests {
             title: "Using a private Antigravity profile for this provider:",
             detail: Some(PathBuf::from("/home/me/.cc-switch/agy/relay")),
             program: "agy",
+            program_override: None,
             args: vec!["--gemini_dir=/home/me/.cc-switch/agy/relay".to_string()],
             batch_command: format!("agy \"--gemini_dir=%{AGY_DIR_BATCH_VAR}%\""),
             env: vec![
@@ -3053,6 +3191,7 @@ mod tests {
             title: "",
             detail: None,
             program: "claude",
+            program_override: None,
             args: Vec::new(),
             batch_command: String::new(),
             env,
@@ -3715,5 +3854,212 @@ mod tests {
         assert!(key_launch.detail.is_some());
 
         crate::settings::update_settings(prev).unwrap();
+    }
+
+    #[test]
+    fn apply_resolved_executable_rewrites_windows_and_unix_commands_safely() {
+        // 1. Claude `.exe` in path with spaces, parentheses, and `\\?\` prefix.
+        let mut claude = claude_terminal_launch(
+            &[],
+            "p1",
+            "Test Provider",
+            &crate::services::provider::SwitchDrops::default(),
+        )
+        .unwrap();
+        claude.skip_permissions();
+        claude
+            .append_user_args(vec!["--verbose".to_string()])
+            .unwrap();
+        let claude_exe = PathBuf::from(
+            r"\\?\D:\Program Files (x86)\Users\demo\.vscode\extensions\anthropic.claude-code-2.1.346-win32-x64\resources\native-binary\claude.exe",
+        );
+        claude.apply_resolved_executable(&claude_exe);
+        assert!(
+            claude
+                .batch_command
+                .starts_with("\"%CC_SWITCH_CLI_BIN%\" --settings \"%~dp0"),
+            "{}",
+            claude.batch_command
+        );
+        assert!(claude
+            .batch_command
+            .contains("--dangerously-skip-permissions"));
+        assert!(claude.batch_command.contains("\"%CC_SWITCH_ARG0%\""));
+        let (env_lines, carried) = build_windows_launch_env(&claude);
+        assert!(
+            env_lines.contains("set \"CC_SWITCH_CLI_BIN="),
+            "{env_lines}"
+        );
+        assert!(carried.is_empty());
+        #[cfg(target_os = "windows")]
+        assert!(
+            !env_lines.contains(r"\\?\"),
+            "Windows shell path must strip verbatim prefix: {env_lines}"
+        );
+        for file in &claude.cleanup {
+            let _ = std::fs::remove_file(file);
+        }
+
+        // 2. Claude account launch with non-ASCII username uses Unicode env carrier on Windows.
+        let mut claude_acct = claude_account_terminal_launch(None);
+        let non_ascii_exe = PathBuf::from(
+            r"C:\Users\张三\.vscode\extensions\anthropic.claude-code-2.1.346-win32-x64\resources\native-binary\claude.exe",
+        );
+        claude_acct.apply_resolved_executable(&non_ascii_exe);
+        assert_eq!(claude_acct.batch_command, "\"%CC_SWITCH_CLI_BIN%\"");
+        let (non_ascii_lines, non_ascii_carried) = build_windows_launch_env(&claude_acct);
+        assert!(
+            non_ascii_lines.contains("set \"CC_SWITCH_CLI_BIN=%CC_SWITCH_INTERNAL_ENV_"),
+            "{non_ascii_lines}"
+        );
+        assert!(
+            non_ascii_carried
+                .iter()
+                .any(|(_, val)| val.contains("张三") && val.ends_with("claude.exe")),
+            "{non_ascii_carried:?}"
+        );
+
+        // 3. Codex: `.exe` drops leading `call`, `.cmd` keeps `call`, preserving `-c` overrides.
+        let mut codex_exe_launch = ProviderLaunch {
+            title: "",
+            detail: None,
+            program: "codex",
+            program_override: None,
+            args: vec!["-c".into(), "model=\"gpt-5\"".into()],
+            batch_command: "call codex -c \"%CC_SWITCH_CODEX_0%\"".into(),
+            env: Vec::new(),
+            batch_vars: vec![("CC_SWITCH_CODEX_0", "model=\"gpt-5\"".into())],
+            cleanup: Vec::new(),
+            proxy_env: Vec::new(),
+        };
+        codex_exe_launch.apply_resolved_executable(Path::new(
+            r"C:\Users\me\.vscode\extensions\openai.chatgpt-26.1201.41126-win32-x64\bin\windows-x86_64\codex.exe",
+        ));
+        assert_eq!(
+            codex_exe_launch.batch_command,
+            "\"%CC_SWITCH_CLI_BIN%\" -c \"%CC_SWITCH_CODEX_0%\""
+        );
+
+        let mut codex_cmd_launch = ProviderLaunch {
+            title: "",
+            detail: None,
+            program: "codex",
+            program_override: None,
+            args: vec!["-c".into(), "model=\"gpt-5\"".into()],
+            batch_command: "call codex -c \"%CC_SWITCH_CODEX_0%\"".into(),
+            env: Vec::new(),
+            batch_vars: vec![("CC_SWITCH_CODEX_0", "model=\"gpt-5\"".into())],
+            cleanup: Vec::new(),
+            proxy_env: Vec::new(),
+        };
+        codex_cmd_launch.apply_resolved_executable(Path::new(r"C:\npm-global\codex.cmd"));
+        assert_eq!(
+            codex_cmd_launch.batch_command,
+            "call \"%CC_SWITCH_CLI_BIN%\" -c \"%CC_SWITCH_CODEX_0%\""
+        );
+
+        // 4. Copilot `.exe` strips `call` and preserves `--model` and `--reasoning-effort`.
+        let mut copilot_launch = ProviderLaunch {
+            title: "",
+            detail: None,
+            program: "copilot",
+            program_override: None,
+            args: vec!["--model=gpt-5".into(), "--reasoning-effort=high".into()],
+            batch_command:
+                "call copilot \"--model=%CC_SWITCH_COPILOT_MODEL%\" --reasoning-effort=high".into(),
+            env: Vec::new(),
+            batch_vars: vec![(COPILOT_MODEL_BATCH_VAR, "gpt-5".into())],
+            cleanup: Vec::new(),
+            proxy_env: Vec::new(),
+        };
+        copilot_launch.apply_resolved_executable(Path::new(
+            "/Users/my user/.vscode/extensions/github.copilot-chat-1.0.0/bin/copilot",
+        ));
+        assert_eq!(
+            copilot_launch.batch_command,
+            "\"%CC_SWITCH_CLI_BIN%\" \"--model=%CC_SWITCH_COPILOT_MODEL%\" --reasoning-effort=high"
+        );
+        assert_eq!(
+            unix_launch_command_in(&copilot_launch, "/bin/zsh"),
+            "'/Users/my user/.vscode/extensions/github.copilot-chat-1.0.0/bin/copilot' --model=gpt-5 --reasoning-effort=high"
+        );
+        assert_eq!(
+            unix_launch_command_in(&copilot_launch, "/usr/bin/fish"),
+            "'/Users/my user/.vscode/extensions/github.copilot-chat-1.0.0/bin/copilot' --model=gpt-5 --reasoning-effort=high"
+        );
+    }
+
+    #[test]
+    #[serial_test::serial]
+    fn resolve_terminal_executable_handles_path_vscode_and_headless_copilot() {
+        let path = PathBuf::from("/vscode/ext/claude");
+        assert_eq!(
+            resolve_terminal_executable_with("claude", true, Ok(Some(path.clone())), false),
+            TerminalExecutableResolution::UsePathDefault
+        );
+        assert_eq!(
+            resolve_terminal_executable_with("claude", false, Ok(Some(path.clone())), false),
+            TerminalExecutableResolution::Resolved(path)
+        );
+        assert_eq!(
+            resolve_terminal_executable_with("copilot", false, Ok(None), true),
+            TerminalExecutableResolution::CopilotHeadlessRuntimeOnly
+        );
+        assert_eq!(
+            resolve_terminal_executable_with("copilot", false, Err("ambiguous".to_string()), true),
+            TerminalExecutableResolution::NotFound
+        );
+        assert_eq!(
+            resolve_terminal_executable_with("claude", false, Ok(None), true),
+            TerminalExecutableResolution::NotFound
+        );
+
+        // Isolated TestHome + CC_SWITCH_TEST_VSCODE_DIRS end-to-end check for headless runtime.
+        let home = crate::test_support::TestHome::new();
+        let vs_root = home.path().join("Microsoft VS Code");
+        let app_dir = vs_root.join("c1c08d4bc3").join("resources").join("app");
+        std::fs::create_dir_all(&app_dir).unwrap();
+        std::fs::write(
+            app_dir.join("product.json"),
+            r#"{"nameShort":"Code","nameLong":"Visual Studio Code","applicationName":"code"}"#,
+        )
+        .unwrap();
+        let platform = if cfg!(target_os = "windows") {
+            if cfg!(target_arch = "aarch64") {
+                "win32-arm64"
+            } else {
+                "win32-x64"
+            }
+        } else if cfg!(target_os = "macos") {
+            if cfg!(target_arch = "aarch64") {
+                "darwin-arm64"
+            } else {
+                "darwin-x64"
+            }
+        } else if cfg!(target_arch = "aarch64") {
+            "linux-arm64"
+        } else {
+            "linux-x64"
+        };
+        let bin_name = if cfg!(target_os = "windows") {
+            "copilot-runtime.exe"
+        } else {
+            "copilot-runtime"
+        };
+        let runtime = app_dir
+            .join("node_modules.asar.unpacked")
+            .join("@microsoft")
+            .join(format!("copilot-sdk-{platform}"))
+            .join("prebuilds")
+            .join(platform)
+            .join(bin_name);
+        std::fs::create_dir_all(runtime.parent().unwrap()).unwrap();
+        std::fs::write(&runtime, b"runtime").unwrap();
+
+        let _env = crate::test_support::EnvVars::new().set("CC_SWITCH_TEST_VSCODE_DIRS", &vs_root);
+        assert!(crate::vscode_cli::has_vscode_headless_copilot_runtime());
+        assert!(crate::vscode_cli::discover_runnable_vscode_cli("copilot").is_none());
+        assert!(COPILOT_HEADLESS_TERMINAL_ERROR.contains("VS Code"));
+        assert!(COPILOT_HEADLESS_TERMINAL_ERROR.contains("@github/copilot@latest"));
     }
 }

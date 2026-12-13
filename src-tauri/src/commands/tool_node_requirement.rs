@@ -66,7 +66,10 @@ fn update_node_version(tool: &str) -> Option<String> {
     let installs = enumerate_tool_installations(tool);
     let inst = default_install(&installs)?;
     let real = inst.real.to_string_lossy();
-    if !real.replace('\\', "/").contains("/node_modules/") || inst.source == "bun" {
+    if !real.replace('\\', "/").contains("/node_modules/")
+        || inst.source == "bun"
+        || inst.source == "vscode"
+    {
         return None;
     }
     #[cfg(not(target_os = "windows"))]

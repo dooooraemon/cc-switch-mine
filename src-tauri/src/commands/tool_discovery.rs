@@ -172,13 +172,19 @@ pub(super) fn tool_executable_candidates(tool: &str, dir: &Path) -> Vec<std::pat
     let tool = super::tool_executable(tool);
     #[cfg(target_os = "windows")]
     {
+        let cmd = dir.join(format!("{tool}.cmd"));
         let extensionless = dir.join(tool);
         let exe = dir.join(format!("{tool}.exe"));
-        let mut candidates = vec![dir.join(format!("{tool}.cmd"))];
+        let mut candidates = Vec::new();
+        if !is_vscode_copilot_shim_launcher(tool, &cmd) {
+            candidates.push(cmd);
+        }
         if let Some(exe) = windows_preferred_tool_executable(tool, &exe) {
             candidates.push(exe);
         }
-        if windows_runnable_sibling_for_extensionless_tool(&extensionless).is_none() {
+        if !is_vscode_copilot_shim_launcher(tool, &extensionless)
+            && windows_runnable_sibling_for_extensionless_tool(&extensionless).is_none()
+        {
             candidates.push(extensionless);
         }
         candidates
@@ -525,23 +531,25 @@ fn windows_runnable_sibling_for_extensionless_tool(path: &Path) -> Option<std::p
         .find(|candidate| candidate.is_file())
 }
 
-/// VS Code's `bin\copilot-shim\copilot.exe` is a placeholder that only prints
-/// "GitHub Copilot CLI was not found" when the real CLI is missing. It sits on PATH under
-/// the tool's own name but is never the CLI, so probing it reports "installed but broken"
-/// instead of "not installed". Matched by its directory, which covers `.exe` and `.cmd`.
+/// VS Code's `bin\copilot-shim\copilot.exe` and its published copy under
+/// `globalStorage/github.copilot-chat/copilotCli/` are placeholders that only print
+/// "GitHub Copilot CLI was not found" when the real CLI is missing. They sit under
+/// the tool's own name but are never the real CLI, so probing them reports
+/// "installed but broken" instead of "not installed".
 fn is_vscode_copilot_shim(tool: &str, path: &Path) -> bool {
-    tool == "copilot"
-        && path
-            .to_string_lossy()
-            .replace('\\', "/")
-            .to_ascii_lowercase()
-            .contains("/copilot-shim/")
+    if tool != "copilot" {
+        return false;
+    }
+    let normalized = path
+        .to_string_lossy()
+        .replace('\\', "/")
+        .to_ascii_lowercase();
+    normalized.contains("/copilot-shim/") || normalized.contains("/github.copilot-chat/copilotcli/")
 }
 
-/// On Linux the VS Code package links `/usr/bin/copilot` to its
+/// On Linux (and symlinked setups elsewhere) VS Code may link `copilot` to its
 /// `bin/copilot-shim/copilot` placeholder (#10228), so the launcher path alone does not
 /// show it: follow the link and match the target as well.
-#[cfg(not(target_os = "windows"))]
 fn is_vscode_copilot_shim_launcher(tool: &str, path: &Path) -> bool {
     tool == "copilot"
         && (is_vscode_copilot_shim(tool, path)
@@ -550,7 +558,7 @@ fn is_vscode_copilot_shim_launcher(tool: &str, path: &Path) -> bool {
 
 #[cfg(target_os = "windows")]
 fn windows_preferred_tool_executable(tool: &str, path: &Path) -> Option<std::path::PathBuf> {
-    if is_vscode_copilot_shim(tool, path) {
+    if is_vscode_copilot_shim_launcher(tool, path) {
         return None;
     }
 
@@ -637,7 +645,7 @@ fn run_windows_tool_command(
 }
 
 #[cfg(target_os = "windows")]
-fn run_windows_tool_version_command(
+pub(super) fn run_windows_tool_version_command(
     tool_path: &Path,
     new_path: &str,
 ) -> std::io::Result<std::process::Output> {
@@ -805,8 +813,11 @@ pub struct ToolInstallation {
 }
 
 /// 由可执行文件路径前缀推断安装来源。纯字符串匹配、无副作用。
-/// 顺序敏感：Homebrew 的 Cellar / Caskroom 真身要先于通用规则命中。
+/// 顺序敏感：VS Code 插件/内置路径与 Homebrew 的 Cellar / Caskroom 真身要先于通用规则命中。
 pub(super) fn infer_install_source(path: &Path) -> &'static str {
+    if crate::vscode_cli::is_vscode_managed_path(path) {
+        return "vscode";
+    }
     let s = path
         .to_string_lossy()
         .replace('\\', "/")
@@ -841,12 +852,17 @@ pub(super) fn infer_install_source(path: &Path) -> &'static str {
     }
 }
 
-/// 安装来源：Homebrew 看 canonicalize 真身，node 管理器仍看 launcher。
+/// 安装来源：VS Code 托管路径优先看入口与真身，Homebrew 看 canonicalize 真身，node 管理器仍看 launcher。
 ///
 /// Intel Cask 入口是 `/usr/local/bin/codex`，不含 `/homebrew/` / `/caskroom/`，
 /// 真身才在 `/usr/local/Caskroom/...`。只看 launcher 会把徽章标成 `system`。
 /// nvm/volta/fnm 的分类在 shim 路径上，必须继续用未解析的入口。
 fn infer_install_source_for_install(launcher: &Path, real: &Path) -> &'static str {
+    if crate::vscode_cli::is_vscode_managed_path(launcher)
+        || crate::vscode_cli::is_vscode_managed_path(real)
+    {
+        return "vscode";
+    }
     let real_s = real
         .to_string_lossy()
         .replace('\\', "/")
@@ -1215,12 +1231,17 @@ pub(super) struct LocatedInstall {
     pub(super) real: std::path::PathBuf,
     pub(super) source: &'static str,
     pub(super) is_path_default: bool,
+    /// 是否为 VS Code 内置无头运行时（如 `copilot-runtime.exe`，不支持 `--version`）
+    pub(super) headless_runtime: bool,
+    /// 仅无头运行时预填的元数据版本号
+    pub(super) metadata_version: Option<String>,
 }
 
 /// 定位工具的所有安装（不短路、不跑 `--version`）：搜索目录与 `scan_cli_version` 共用
 /// `build_tool_search_paths`，按真身去重，并做和诊断 / 升级预检一样的校正——Windows 上
 /// Hermes 被 PATHEXT 遮住的旧入口不算（#8839）、mise shim 换成真身（#9515）、命令行默认
-/// 那处（登录 shell `command -v` / Windows `where`）标出来并排最前。
+/// 那处（登录 shell `command -v` / Windows `where`）标出来并排最前，独立安装后追加
+/// VS Code / Insiders 插件或内置运行时候选。
 ///
 /// 第二个返回值是解析到的命令行默认入口真身（可能不在搜索目录里，例如只在登录 shell
 /// PATH 里的 asdf、pnpm 全局安装）。
@@ -1267,8 +1288,31 @@ pub(super) fn locate_tool_installations(
                 source,
                 // 循环结束后统一标：默认入口可能在后面才被 mise shim 换成真身。
                 is_path_default: false,
+                headless_runtime: false,
+                metadata_version: None,
             });
         }
+    }
+
+    // 独立安装扫描完成后，追加 VS Code / Insiders 插件与内置 Copilot 运行时候选，
+    // 保证顺序恒为：PATH 默认 → 其余独立安装 → VS Code 插件/内置运行时。
+    for candidate in crate::vscode_cli::discover_vscode_cli_candidates(tool) {
+        if !candidate.path.is_file() {
+            continue;
+        }
+        let real =
+            std::fs::canonicalize(&candidate.path).unwrap_or_else(|_| candidate.path.clone());
+        if !seen.insert(real.clone()) {
+            continue;
+        }
+        installs.push(LocatedInstall {
+            path: candidate.path,
+            real,
+            source: "vscode",
+            is_path_default: false,
+            headless_runtime: candidate.kind == crate::vscode_cli::VsCodeCliKind::HeadlessRuntime,
+            metadata_version: candidate.metadata_version,
+        });
     }
 
     for install in &mut installs {
@@ -1298,6 +1342,23 @@ pub(super) fn enumerate_tool_installations(tool: &str) -> Vec<ToolInstallation> 
     located
         .into_iter()
         .map(|install| {
+            if install.headless_runtime {
+                let version = install
+                    .metadata_version
+                    .filter(|v| !v.trim().is_empty())
+                    .or_else(|| Some("built-in".to_string()));
+                return ToolInstallation {
+                    path: install.path.display().to_string(),
+                    version,
+                    runnable: true,
+                    error: None,
+                    exited_with_error: false,
+                    source: install.source.to_string(),
+                    is_path_default: install.is_path_default,
+                    real: install.real,
+                };
+            }
+
             // 探测时把入口所在目录前置到 PATH（mise shim 换成真身后就是真身的 bin 目录：
             // `#!/usr/bin/env node` 入口若仍走 shims 目录里的 node，会在 GUI 的工作目录下
             // 重新选版本，可能找不到或选错 Node）。
@@ -1415,19 +1476,24 @@ fn resolve_mise_shim_install(
 ) -> (std::path::PathBuf, std::path::PathBuf) {
     (tool_path, real)
 }
-/// 从枚举结果里取"命令行实际命中的那处"：优先 `is_path_default`；否则（解析不到
-/// PATH 默认、但只有一处）取唯一那处；多处且无默认标记 → None（无从锚定）。
+/// 从枚举结果里取"命令行实际命中的那处"：
+/// 1. 优先 `is_path_default == true`；
+/// 2. 否则在非 `"vscode"` 的独立安装中：恰有 1 处时返回该独立安装（独立优先于 VS Code），
+///    有 ≥2 处独立安装时返回 `None`（保持多处独立安装的歧义语义）；
+/// 3. 否则（仅剩 `"vscode"` 安装）返回优先级最高的首处，确保托管保护稳定命中 `Unmanaged`。
 ///
 /// 全平台共用——POSIX 和 Windows 版的 `anchored_command_from_paths` 都通过
 /// `installs_anchored_command` 调它,取默认那处再 canonicalize 拿真身。
 pub(super) fn default_install(installs: &[ToolInstallation]) -> Option<&ToolInstallation> {
-    installs.iter().find(|i| i.is_path_default).or_else(|| {
-        if installs.len() == 1 {
-            installs.first()
-        } else {
-            None
-        }
-    })
+    if let Some(path_default) = installs.iter().find(|i| i.is_path_default) {
+        return Some(path_default);
+    }
+    let mut standalone = installs.iter().filter(|i| i.source != "vscode");
+    match (standalone.next(), standalone.next()) {
+        (Some(only), None) => Some(only),
+        (Some(_), Some(_)) => None,
+        (None, _) => installs.first(),
+    }
 }
 
 pub(super) fn locate_default_tool(
@@ -1438,12 +1504,62 @@ pub(super) fn locate_default_tool(
     locate_default_tool_in(tool, path_default, &build_tool_search_paths(tool), deadline)
 }
 
+/// 供 `terminal_launch` 检查系统 PATH 是否已存在默认 CLI（与探测共用同一套逻辑与超时）。
+pub(in crate::commands) fn has_path_default_tool(tool: &str) -> bool {
+    resolve_path_default_entry(
+        tool,
+        CommandDeadline::from_timeout(Some(INSTALL_PROBE_TIMEOUT)),
+    )
+    .ok()
+    .flatten()
+    .is_some()
+}
+
+/// 供 `terminal_launch` 在 PATH 无默认 CLI 时定位唯一非 PATH 独立安装、桌面版或 VS Code 扩展
+/// 可运行 CLI：
+/// - `Ok(Some(path))`：定位到单个可运行二进制；
+/// - `Ok(None)`：确实未找到可运行 CLI（调用方可据此区分“Copilot 仅无头运行时”）；
+/// - `Err(_)`：存在多处非 PATH 独立安装而产生歧义。
+pub(in crate::commands) fn locate_non_path_default_tool(
+    tool: &str,
+) -> Result<Option<std::path::PathBuf>, String> {
+    let deadline = CommandDeadline::from_timeout(Some(INSTALL_PROBE_TIMEOUT));
+    match locate_default_tool_in_outcome(tool, None, &build_tool_search_paths(tool), deadline) {
+        LocateToolOutcome::Found(path) => Ok(Some(path)),
+        LocateToolOutcome::NotInstalled => Ok(None),
+        LocateToolOutcome::Ambiguous => Err(format!(
+            "{tool} is installed but its default installation is ambiguous"
+        )),
+    }
+}
+
+enum LocateToolOutcome {
+    Found(std::path::PathBuf),
+    NotInstalled,
+    Ambiguous,
+}
+
 fn locate_default_tool_in(
     tool: &str,
     path_default: Option<ResolvedPathDefault>,
     search_paths: &[std::path::PathBuf],
-    #[cfg_attr(target_os = "windows", allow(unused_variables))] deadline: Option<CommandDeadline>,
+    deadline: Option<CommandDeadline>,
 ) -> Result<std::path::PathBuf, String> {
+    match locate_default_tool_in_outcome(tool, path_default, search_paths, deadline) {
+        LocateToolOutcome::Found(path) => Ok(path),
+        LocateToolOutcome::NotInstalled => Err(format!("{tool} is not installed")),
+        LocateToolOutcome::Ambiguous => Err(format!(
+            "{tool} is installed but its default installation is ambiguous"
+        )),
+    }
+}
+
+fn locate_default_tool_in_outcome(
+    tool: &str,
+    path_default: Option<ResolvedPathDefault>,
+    search_paths: &[std::path::PathBuf],
+    #[cfg_attr(target_os = "windows", allow(unused_variables))] deadline: Option<CommandDeadline>,
+) -> LocateToolOutcome {
     let mut seen = std::collections::HashSet::new();
     let mut candidates = Vec::new();
     for dir in search_paths {
@@ -1456,7 +1572,7 @@ fn locate_default_tool_in(
                 .as_ref()
                 .is_some_and(|default| default.real == real)
             {
-                return Ok(candidate);
+                return LocateToolOutcome::Found(candidate);
             }
             if seen.insert(real.clone()) {
                 candidates.push((candidate, real));
@@ -1467,7 +1583,7 @@ fn locate_default_tool_in(
     if let Some(default) = path_default {
         // 保留原始入口路径而非 canonicalize 后的真身：指向 multicall 二进制（如 pnpm/mise/volta）
         // 的软链如果展开后直接执行，会丢失 `argv[0]` 身份导致跑成宿主工具本身（#9960）。
-        return Ok(default.launcher);
+        return LocateToolOutcome::Found(default.launcher);
     }
 
     #[cfg(not(target_os = "windows"))]
@@ -1476,27 +1592,31 @@ fn locate_default_tool_in(
             .iter()
             .find_map(|(candidate, real)| mise_shim_target(tool, candidate, real, deadline))
         {
-            return Ok(target);
+            return LocateToolOutcome::Found(target);
         }
     }
 
     match candidates.as_slice() {
-        [(only, _)] => Ok(only.clone()),
-        [] => desktop_bundled_tool(tool).ok_or_else(|| format!("{tool} is not installed")),
-        _ => Err(format!(
-            "{tool} is installed but its default installation is ambiguous"
-        )),
+        [(only, _)] => LocateToolOutcome::Found(only.clone()),
+        [] => match desktop_bundled_tool(tool) {
+            Some(path) => LocateToolOutcome::Found(path),
+            None => LocateToolOutcome::NotInstalled,
+        },
+        _ => LocateToolOutcome::Ambiguous,
     }
 }
 
-/// 只装了 Codex 桌面版的人没有独立 CLI：运行时命令（插件页、守护进程重启）退到桌面版自带的
-/// 那个（#9850），与模型目录探测用的是同一份候选。只在这里兜底、不进安装枚举：应用页的检测、
-/// 升级、卸载仍只管独立安装的 CLI（#8468）。
+/// 没有独立 CLI 时的附带可执行文件兜底：
+/// - `codex`：优先 Codex 桌面版自带 CLI（#9850，仅在此兜底、不进安装枚举 #8468），
+///   不存在时再回退 VS Code / Insiders 扩展自带可运行 `codex`；
+/// - `claude` / `copilot`：回退 VS Code / Insiders 扩展自带可运行 CLI（不含 Copilot 无头运行时）。
 fn desktop_bundled_tool(tool: &str) -> Option<std::path::PathBuf> {
-    if tool == "codex" {
-        crate::codex_config::codex_desktop_cli()
-    } else {
-        None
+    match tool {
+        "codex" => crate::codex_config::codex_desktop_cli()
+            .or_else(|| crate::vscode_cli::discover_runnable_vscode_cli("codex")),
+        "claude" => crate::vscode_cli::discover_runnable_vscode_cli("claude"),
+        "copilot" => crate::vscode_cli::discover_runnable_vscode_cli("copilot"),
+        _ => None,
     }
 }
 

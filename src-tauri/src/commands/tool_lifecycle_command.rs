@@ -958,6 +958,9 @@ pub(super) fn installs_anchored_command(
     installs: &[ToolInstallation],
 ) -> Option<String> {
     let inst = default_install(installs)?;
+    if inst.source == "vscode" {
+        return None;
+    }
     let real = inst.real.to_string_lossy();
     // Codex 平台分发包损坏自愈：主包在但平台二进制缺失时 codex 跑不起来
     // （runnable=false），此时正常锚定的 `npm i -g @latest` 是 no-op 修不好——改用
@@ -1003,10 +1006,14 @@ pub(super) enum UpdateCommand {
 }
 
 pub(super) fn resolve_update_command(tool: &str, installs: &[ToolInstallation]) -> UpdateCommand {
+    let default = default_install(installs);
+    if default.is_some_and(|inst| inst.source == "vscode") {
+        return UpdateCommand::Unmanaged;
+    }
     if let Some(command) = installs_anchored_command(tool, installs) {
         return UpdateCommand::Anchored(command);
     }
-    if default_install(installs).is_some_and(is_unmanaged_native_install) {
+    if default.is_some_and(is_unmanaged_native_install) {
         return UpdateCommand::Unmanaged;
     }
     UpdateCommand::Static(static_fallback_command(tool))
@@ -1050,6 +1057,12 @@ pub(super) fn is_native_executable(path: &Path) -> bool {
 fn unmanaged_update_error(tool: &str, installs: &[ToolInstallation]) -> String {
     let default = default_install(installs);
     let path = default.map(|inst| inst.path.as_str()).unwrap_or_default();
+    if default.is_some_and(|inst| inst.source == "vscode") {
+        return format!(
+            "{} at {path} is bundled with VS Code; update the VS Code extension or VS Code itself instead",
+            tool_spec(tool).display_name
+        );
+    }
     format!(
         "{} at {path} was not installed by npm or a recognized installer; update it the way it was installed",
         tool_spec(tool).display_name
@@ -1110,6 +1123,15 @@ fn install_command_for(tool: &str) -> String {
 ///   None(无默认 / sibling 不存在等)→ 静态兜底、`anchored=false`,
 ///   前端据此给"默认入口无法确定"诚实文案;默认那处是认不出渠道的原生可执行文件
 ///   → `Unmanaged`,前端跳过并提示用原安装方式升级。
+/// 会参与命令行 PATH 竞争的安装集合：排除非 PATH 默认的 VS Code 插件/内置安装，
+/// 避免“独立 CLI + VS Code 插件并存”触发误报冲突或冗余升级确认弹窗。
+fn competing_installs(installs: &[ToolInstallation]) -> Vec<&ToolInstallation> {
+    installs
+        .iter()
+        .filter(|i| i.source != "vscode" || i.is_path_default)
+        .collect()
+}
+
 pub(super) fn plan_command_for(tool: &str, installs: &[ToolInstallation]) -> (UpdateCommand, bool) {
     #[cfg(target_os = "windows")]
     {
@@ -1119,19 +1141,21 @@ pub(super) fn plan_command_for(tool: &str, installs: &[ToolInstallation]) -> (Up
             return (UpdateCommand::Static(cmd), false);
         }
     }
-    (resolve_update_command(tool, installs), installs.len() >= 2)
+    let needs_confirmation = competing_installs(installs).len() >= 2;
+    (resolve_update_command(tool, installs), needs_confirmation)
 }
 
-/// 多处安装是否构成"真冲突"：≥2 处，且(版本分歧 或 有的能跑有的跑不起来)。
+/// 多处安装是否构成"真冲突"：≥2 处会竞争命令行的安装，且(版本分歧 或 有的能跑有的跑不起来)。
 /// 同版本装两份且都能跑不算冲突（不打扰用户）。诊断展示据此判定。
 pub(super) fn is_conflicting(installs: &[ToolInstallation]) -> bool {
-    if installs.len() < 2 {
+    let competing = competing_installs(installs);
+    if competing.len() < 2 {
         return false;
     }
     let distinct_versions: std::collections::HashSet<&Option<String>> =
-        installs.iter().map(|i| &i.version).collect();
+        competing.iter().map(|i| &i.version).collect();
     let runnable_mixed =
-        installs.iter().any(|i| i.runnable) && installs.iter().any(|i| !i.runnable);
+        competing.iter().any(|i| i.runnable) && competing.iter().any(|i| !i.runnable);
     distinct_versions.len() > 1 || runnable_mixed
 }
 
@@ -1304,6 +1328,22 @@ mod tests {
         ] {
             assert_eq!(codex_standalone_install(bin, real), None, "{bin}");
         }
+    }
+
+    #[test]
+    fn unmanaged_update_error_reports_vscode_managed_guidance() {
+        let vscode_install = ToolInstallation {
+            path: r"C:\Users\me\.vscode\extensions\anthropic.claude-code-2.1.346-win32-x64\resources\native-binary\claude.exe".into(),
+            version: Some("2.1.346".into()),
+            runnable: true,
+            error: None,
+            exited_with_error: false,
+            source: "vscode".into(),
+            is_path_default: false,
+            real: PathBuf::from(r"C:\Users\me\.vscode\extensions\anthropic.claude-code-2.1.346-win32-x64\resources\native-binary\claude.exe"),
+        };
+        let err = unmanaged_update_error("claude", &[vscode_install]);
+        assert!(err.contains("bundled with VS Code"), "{err}");
     }
 
     #[cfg(target_os = "windows")]

@@ -67,10 +67,7 @@ mod unmanaged_native_update {
             &MACH_O_64,
             true,
         );
-        assert_eq!(
-            resolve_update_command("codex", &[bundled]),
-            expected_static
-        );
+        assert_eq!(resolve_update_command("codex", &[bundled]), expected_static);
 
         let a = installed(&dir, "a/bin/codex", &MACH_O_64, false);
         let b = installed(&dir, "b/bin/codex", &MACH_O_64, false);
@@ -1075,4 +1072,198 @@ fn run_windows_tool_version_command_accepts_canonicalized_cmd_path() {
         decode_command_output(&output.stdout).trim(),
         "codex-cli 0.144.3"
     );
+}
+
+#[test]
+fn vscode_source_classification_and_copilot_shim_filtering() {
+    assert_eq!(
+        infer_install_source(Path::new(
+            r"C:\Users\me\.vscode\extensions\anthropic.claude-code-2.1.346-win32-x64\resources\native-binary\claude.exe"
+        )),
+        "vscode"
+    );
+    assert_eq!(
+        infer_install_source(Path::new(
+            "/Users/me/.vscode-insiders/extensions/openai.chatgpt-26.1201.41126-darwin-arm64/bin/macos-aarch64/codex"
+        )),
+        "vscode"
+    );
+    assert_eq!(
+        infer_install_source(Path::new(
+            r"D:\Program Files (x86)\Microsoft VS Code\c1c08d4bc3\resources\app\node_modules.asar.unpacked\@microsoft\copilot-sdk-win32-x64\prebuilds\win32-x64\copilot-runtime.exe"
+        )),
+        "vscode"
+    );
+    assert_eq!(
+        infer_install_source_for_install(
+            Path::new("/usr/local/bin/claude"),
+            Path::new(
+                "/Users/me/.vscode/extensions/anthropic.claude-code-2.1.346-darwin-arm64/resources/native-binary/claude"
+            ),
+        ),
+        "vscode"
+    );
+
+    // Both `bin/copilot-shim/` and `globalStorage/github.copilot-chat/copilotCli/` must be rejected.
+    assert!(is_vscode_copilot_shim(
+        "copilot",
+        Path::new(
+            r"C:\Users\me\AppData\Roaming\Code\User\globalStorage\github.copilot-chat\copilotCli\copilot.exe"
+        )
+    ));
+    assert!(is_vscode_copilot_shim(
+        "copilot",
+        Path::new(
+            "/Users/me/Library/Application Support/Code/User/globalStorage/github.copilot-chat/copilotCli/copilot"
+        )
+    ));
+    assert!(!is_vscode_copilot_shim(
+        "codex",
+        Path::new(
+            r"C:\Users\me\AppData\Roaming\Code\User\globalStorage\github.copilot-chat\copilotCli\codex.exe"
+        )
+    ));
+
+    #[cfg(target_os = "windows")]
+    {
+        assert!(tool_executable_candidates(
+            "copilot",
+            Path::new(r"D:\Program Files (x86)\Microsoft VS Code\bin\copilot-shim")
+        )
+        .is_empty());
+        assert!(tool_executable_candidates(
+            "copilot",
+            Path::new(
+                r"C:\Users\me\AppData\Roaming\Code\User\globalStorage\github.copilot-chat\copilotCli"
+            )
+        )
+        .is_empty());
+    }
+}
+
+#[test]
+fn vscode_default_install_priority_conflict_and_unmanaged_update_protection() {
+    let make_install =
+        |path: &str, version: &str, source: &str, is_path_default: bool| ToolInstallation {
+            path: path.to_string(),
+            version: Some(version.to_string()),
+            runnable: true,
+            error: None,
+            exited_with_error: false,
+            source: source.to_string(),
+            is_path_default,
+            real: PathBuf::from(path),
+        };
+
+    let vscode_claude_stable = || {
+        make_install(
+            r"C:\Users\me\.vscode\extensions\anthropic.claude-code-2.1.346-win32-x64\resources\native-binary\claude.exe",
+            "2.1.346",
+            "vscode",
+            false,
+        )
+    };
+    let vscode_claude_insiders = || {
+        make_install(
+            r"C:\Users\me\.vscode-insiders\extensions\anthropic.claude-code-2.1.340-win32-x64\resources\native-binary\claude.exe",
+            "2.1.340",
+            "vscode",
+            false,
+        )
+    };
+    let standalone_claude_a = || {
+        make_install(
+            r"C:\Users\me\AppData\Roaming\npm\claude.cmd",
+            "2.1.300",
+            "system",
+            false,
+        )
+    };
+    let standalone_claude_b = || {
+        make_install(
+            r"C:\Users\me\.volta\bin\claude.cmd",
+            "2.1.310",
+            "volta",
+            false,
+        )
+    };
+
+    // 1. Standalone (even non-PATH) takes precedence over VS Code.
+    let mixed = vec![standalone_claude_a(), vscode_claude_stable()];
+    assert_eq!(
+        default_install(&mixed).map(|i| i.path.as_str()),
+        Some(r"C:\Users\me\AppData\Roaming\npm\claude.cmd")
+    );
+    assert!(!is_conflicting(&mixed));
+    let (mixed_cmd, mixed_confirm) = plan_command_for("claude", &mixed);
+    assert!(!mixed_confirm);
+    assert_ne!(mixed_cmd, UpdateCommand::Unmanaged);
+
+    // 2. Two standalone + VS Code remains ambiguous and requires confirmation.
+    let two_standalone = vec![
+        standalone_claude_a(),
+        standalone_claude_b(),
+        vscode_claude_stable(),
+    ];
+    assert!(default_install(&two_standalone).is_none());
+    assert!(is_conflicting(&two_standalone));
+    let (_, two_confirm) = plan_command_for("claude", &two_standalone);
+    assert!(two_confirm);
+
+    // 3. Pure VS Code (single or Stable + Insiders) selects first VS Code install,
+    // returns Unmanaged (NEVER `claude.exe update` or `npm i -g`), and does not false-conflict.
+    let pure_vscode_cases: Vec<(&str, Vec<ToolInstallation>)> = vec![
+        ("claude", vec![vscode_claude_stable()]),
+        (
+            "claude",
+            vec![vscode_claude_stable(), vscode_claude_insiders()],
+        ),
+        (
+            "codex",
+            vec![make_install(
+                r"C:\Users\me\.vscode\extensions\openai.chatgpt-26.1201.41126-win32-x64\bin\windows-x86_64\codex.exe",
+                "0.174.0-alpha.17",
+                "vscode",
+                false,
+            )],
+        ),
+        (
+            "copilot",
+            vec![make_install(
+                r"D:\Program Files (x86)\Microsoft VS Code\c1c08d4bc3\resources\app\node_modules.asar.unpacked\@microsoft\copilot-sdk-win32-x64\prebuilds\win32-x64\copilot-runtime.exe",
+                "1.0.122",
+                "vscode",
+                false,
+            )],
+        ),
+    ];
+    for (tool, installs) in pure_vscode_cases {
+        assert_eq!(
+            default_install(&installs).map(|i| i.source.as_str()),
+            Some("vscode"),
+            "{tool}"
+        );
+        assert!(
+            installs_anchored_command(tool, &installs).is_none(),
+            "{tool}"
+        );
+        assert_eq!(
+            resolve_update_command(tool, &installs),
+            UpdateCommand::Unmanaged,
+            "{tool}"
+        );
+        assert!(!is_conflicting(&installs), "{tool}");
+        let (cmd, confirm) = plan_command_for(tool, &installs);
+        assert_eq!(cmd, UpdateCommand::Unmanaged, "{tool}");
+        assert!(!confirm, "{tool}");
+    }
+
+    // 4. A VS Code install explicitly put on PATH competes with standalone installs.
+    let mut vscode_on_path = vscode_claude_stable();
+    vscode_on_path.is_path_default = true;
+    let shadowed = vec![vscode_on_path, standalone_claude_a()];
+    assert!(is_conflicting(&shadowed));
+    let (shadowed_cmd, shadowed_confirm) = plan_command_for("claude", &shadowed);
+    assert_eq!(shadowed_cmd, UpdateCommand::Unmanaged);
+    assert!(shadowed_confirm);
 }

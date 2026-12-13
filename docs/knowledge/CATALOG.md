@@ -44,6 +44,7 @@ invalidated_by:
 | `FEATURE-PROVIDER-PRESET-EDIT-SYNC` | [provider-preset-and-edit-sync.md](./features/provider-preset-and-edit-sync.md) | Flexem 预设、`gpt-6.3-astra`、编辑页按预设同步、`ApplyPresetToEditDialog`、`presetRegistry` | 通用 | `draft` | 2026-12-13 |
 | `FEATURE-PRESET-MANIFEST-HOT-UPDATE` | [preset-manifest-hot-update.md](./features/preset-manifest-hot-update.md) | 预设清单热更新、`presets/manifest.json`、`preset_sync`、ETag/304、版本仲裁、`presetRegistry`、`presets-updated` | 通用 | `draft` | 2026-12-13 |
 | `FEATURE-SKILLS-SYNC-RESYNC-CONFLICT` | [skills-sync-and-resync-conflict.md](./features/skills-sync-and-resync-conflict.md) | Skills 按应用同步方式、`skillSyncMethodByApp`、`get_skill_sync_method_for_app`、重新同步同名冲突、`SkillsResyncConflictDialog`、`overwrite_resync_skill_conflicts` | 通用 | `draft` | 2026-12-13 |
+| `FEATURE-VSCODE-CLI-DISCOVERY` | [vscode-cli-discovery-and-terminal-launch.md](./features/vscode-cli-discovery-and-terminal-launch.md) | VS Code / Insiders 插件 CLI 识别、`vscode_cli`、`copilot-runtime`、`copilot-shim` 过滤、托管保护（`Unmanaged`/禁止卸载）、终端自动定位（`CC_SWITCH_CLI_BIN`） | 通用 | `draft` | 2026-12-13 |
 
 ## 3. 计划补充路由（planned）
 

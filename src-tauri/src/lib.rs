@@ -57,6 +57,7 @@ mod tray_compat;
 mod tray_panel;
 mod usage_events;
 mod usage_script;
+mod vscode_cli;
 mod window_fit;
 
 use crate::sync_utils::MutexExt;

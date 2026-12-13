@@ -4033,6 +4033,42 @@ fn bundled_models_prefer_highest_cli_version_and_fall_back_if_newest_fails() {
 }
 
 #[test]
+#[serial]
+fn codex_cli_candidates_appends_vscode_extension_after_standalone_and_desktop() {
+    let test_home = crate::test_support::TestHome::new();
+    let home = test_home.path();
+
+    let standalone = home.join(".volta/bin/codex");
+    let desktop = desktop_cli(
+        &home.join("Applications"),
+        "ChatGPT.app",
+        CODEX_DESKTOP_CLI_IN_BUNDLE[0],
+    );
+    let vscode_bin = if cfg!(windows) { "codex.exe" } else { "codex" };
+    let vscode = home
+        .join(".vscode")
+        .join("extensions")
+        .join("openai.chatgpt-26.1201.41126-win32-x64")
+        .join("bin")
+        .join(vscode_bin);
+
+    create_cli_candidate(&standalone);
+    create_cli_candidate(&desktop);
+    create_cli_candidate(&vscode);
+
+    let candidates = codex_cli_candidates();
+    let position = |path: &Path| {
+        candidates
+            .iter()
+            .position(|candidate| candidate == path)
+            .unwrap_or_else(|| panic!("missing candidate {}", path.display()))
+    };
+
+    assert!(position(&standalone) < position(&desktop));
+    assert!(position(&desktop) < position(&vscode));
+}
+
+#[test]
 fn classic_tool_template_keeps_the_classic_tool_contract() {
     let template = load_codex_classic_tool_template();
     assert_eq!(template["slug"], "gpt-5.5");

@@ -853,4 +853,35 @@ describe("AppsPage concurrent CLI upgrades", () => {
       expect.anything(),
     );
   });
+
+  it("shows VS Code managed upgrade guidance instead of running update for vscode-sourced installs", async () => {
+    mocks.probeToolInstallations.mockImplementationOnce(async () => [
+      report("claude", {
+        unmanaged: true,
+        installs: [
+          {
+            path: "C:/Users/me/.vscode/extensions/anthropic.claude-code-2.1.346-win32-x64/resources/native-binary/claude.exe",
+            version: "1.0.0",
+            runnable: true,
+            error: null,
+            source: "vscode",
+            is_path_default: false,
+          },
+        ],
+      }),
+    ]);
+    await renderApps();
+    fireEvent.click(updateButton("Claude Code"));
+    await waitFor(() =>
+      expect(mocks.warning).toHaveBeenCalledWith(
+        "settings.toolUpgradeUnmanagedTitle",
+        {
+          description: "settings.toolUpgradeVscodeManagedDetail",
+          closeButton: true,
+        },
+      ),
+    );
+    expect(mocks.runToolLifecycleAction).not.toHaveBeenCalled();
+    expect(updateButton("Claude Code")).toBeEnabled();
+  });
 });

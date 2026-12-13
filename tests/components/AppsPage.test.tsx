@@ -777,4 +777,102 @@ describe("AppsPage visibility column", () => {
       ),
     );
   });
+
+  it("shows VS Code source badge and standalone install menu entry only for VS Code-only tools", async () => {
+    vi.resetModules();
+    missing.clear();
+    mocks.listToolInstallations.mockImplementation(async (tools: string[]) =>
+      tools.map((tool) => {
+        if (tool === "claude") {
+          return {
+            tool,
+            installs: [
+              {
+                path: "C:/Users/me/.vscode/extensions/anthropic.claude-code-2.1.346-win32-x64/resources/native-binary/claude.exe",
+                source: "vscode",
+                is_path_default: false,
+              },
+            ],
+            is_wsl: false,
+          };
+        }
+        if (tool === "codex") {
+          return {
+            tool,
+            installs: [
+              {
+                path: "C:/npm/codex.cmd",
+                source: "system",
+                is_path_default: true,
+              },
+              {
+                path: "C:/Users/me/.vscode/extensions/openai.chatgpt-26.1201.41126-win32-x64/bin/windows-x86_64/codex.exe",
+                source: "vscode",
+                is_path_default: false,
+              },
+            ],
+            is_wsl: false,
+          };
+        }
+        if (tool === "copilot") {
+          return {
+            tool,
+            installs: [
+              {
+                path: "D:/Program Files (x86)/Microsoft VS Code/c1c08d4bc3/resources/app/node_modules.asar.unpacked/@microsoft/copilot-sdk-win32-x64/prebuilds/win32-x64/copilot-runtime.exe",
+                source: "vscode",
+                is_path_default: false,
+              },
+            ],
+            is_wsl: false,
+          };
+        }
+        return { tool, installs: [], is_wsl: false };
+      }),
+    );
+
+    await renderApps();
+    const user = userEvent.setup();
+
+    // VS Code-only rows display the "VS Code" Pill badge.
+    expect(card("Claude Code").getByText("VS Code")).toBeInTheDocument();
+    expect(card("GitHub Copilot CLI").getByText("VS Code")).toBeInTheDocument();
+
+    // Standalone + VS Code row keeps standalone as default (no VS Code Pill),
+    // and expanding the install list renders "VS Code" via ToolInstallRow.
+    expect(card("Codex").queryByText("VS Code")).toBeNull();
+    await user.click(
+      card("Codex").getByRole("button", { name: "appsPage.otherInstalls" }),
+    );
+    expect(card("Codex").getByText("VS Code")).toBeInTheDocument();
+
+    // Mixed row (standalone + VS Code) must NOT show "Install standalone CLI" in `⋯` menu.
+    await user.click(
+      card("Codex").getByRole("button", { name: "appPage.moreActions" }),
+    );
+    expect(
+      screen.queryByRole("menuitem", {
+        name: "settings.toolInstallStandalone",
+      }),
+    ).toBeNull();
+    await user.keyboard("{Escape}");
+
+    // VS Code-only row shows "Install standalone CLI" in `⋯` menu and triggers install.
+    await user.click(
+      card("GitHub Copilot CLI").getByRole("button", {
+        name: "appPage.moreActions",
+      }),
+    );
+    const installStandalone = await screen.findByRole("menuitem", {
+      name: "settings.toolInstallStandalone",
+    });
+    await user.click(installStandalone);
+    await waitFor(() =>
+      expect(mocks.runToolLifecycleAction).toHaveBeenCalledWith(
+        ["copilot"],
+        "install",
+        {},
+      ),
+    );
+  });
 });

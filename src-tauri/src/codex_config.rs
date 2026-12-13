@@ -2033,8 +2033,17 @@ fn codex_cli_candidates() -> Vec<PathBuf> {
     push_env_codex_cli_candidates(&mut candidates, &mut seen);
     push_home_codex_cli_candidates(&mut candidates, &mut seen, &home);
     push_desktop_codex_cli_candidates(&mut candidates, &mut seen, &home);
+    push_vscode_codex_cli_candidates(&mut candidates, &mut seen);
 
     candidates
+}
+
+fn push_vscode_codex_cli_candidates(candidates: &mut Vec<PathBuf>, seen: &mut HashSet<String>) {
+    for candidate in crate::vscode_cli::discover_vscode_cli_candidates("codex") {
+        if candidate.kind == crate::vscode_cli::VsCodeCliKind::Cli {
+            push_codex_cli_candidate(candidates, seen, candidate.path);
+        }
+    }
 }
 
 /// 桌面版自带的 Codex CLI 里先用的那个（macOS 新 bundle 优先，Windows 取最新的版本目录），

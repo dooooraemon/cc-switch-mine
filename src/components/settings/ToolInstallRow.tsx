@@ -18,10 +18,11 @@ export function ToolInstallRow({
   const { t } = useTranslation();
   // `"runnable" in inst` 兼作判别器：诊断结果带它，概览条目没有。
   const notRunnable = "runnable" in inst && !inst.runnable;
+  const sourceText = inst.source === "vscode" ? "VS Code" : inst.source;
   return (
     <div className="flex items-center gap-1.5 text-badge">
       <span className="shrink-0 rounded bg-surface px-1 py-0.5 font-mono text-fg-2">
-        {inst.source}
+        {sourceText}
       </span>
       <span
         className="min-w-0 flex-1 truncate font-mono text-fg-2"

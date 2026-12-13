@@ -987,7 +987,9 @@
     "latestVersion": "最新版本",
     "updateAvailableShort": "可升级",
     "toolInstall": "安装",
+    "toolInstallStandalone": "安装独立 CLI",
     "toolUninstall": "卸载",
+    "toolUninstallVscodeManagedDetail": "{{tool}} 由 VS Code 插件或内置组件托管，请在 VS Code 中卸载对应扩展或客户端，CC Switch Mine 不会修改或删除 VS Code 目录中的文件。",
     "toolUninstallConfirmTitle": "卸载 {{tool}}？",
     "toolUninstallConfirmHint": "选择要卸载的那处安装。配置和会话数据会保留，其他安装不受影响。",
     "toolUninstallPreparing": "正在检查安装…",
@@ -1031,6 +1033,7 @@
     "toolUpgradeUnmanagedTitle": "以下工具已跳过升级",
     "toolUpgradeUnmanagedDetail": "{{tool}}（{{path}}）不是通过 npm 或可识别的安装器安装的，CC Switch Mine 无法判断如何升级它。请用你原来的安装方式升级（例如 winget、Scoop 或重新运行官方安装脚本）。",
     "toolUpgradeDesktopManagedDetail": "这个 OpenCode CLI 由 OpenCode Desktop 捆绑提供，并随 Desktop 应用更新。",
+    "toolUpgradeVscodeManagedDetail": "{{tool}} 当前由 VS Code 插件或内置组件托管，请在 VS Code 中更新扩展/客户端，或在「⋯」菜单中另行安装独立 CLI。",
     "envBadge": {
       "wsl": "WSL",
       "windows": "Win",

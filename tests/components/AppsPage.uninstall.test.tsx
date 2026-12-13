@@ -512,4 +512,75 @@ describe("AppsPage uninstall flows", () => {
     ).toBeEnabled();
     expect(mocks.warning).not.toHaveBeenCalled();
   });
+
+  it("disables VS Code managed candidates with localized guidance while keeping standalone installs selectable", async () => {
+    const vscodeClaudePath =
+      "C:/Users/me/.vscode/extensions/anthropic.claude-code-2.1.346-win32-x64/resources/native-binary/claude.exe";
+    mocks.prepareToolUninstall.mockResolvedValueOnce([
+      candidate(null, {
+        path: vscodeClaudePath,
+        source: "vscode",
+        is_path_default: false,
+        unavailable_reason: `Claude Code at ${vscodeClaudePath} is bundled with VS Code.`,
+      }),
+    ]);
+    await renderApps();
+    await openUninstall("Claude Code");
+    const claudeDialog = within(screen.getByRole("dialog"));
+    const vscodeRadio = await claudeDialog.findByRole("radio", {
+      name: vscodeClaudePath,
+    });
+    expect(vscodeRadio).toBeDisabled();
+    expect(claudeDialog.getByText("VS Code")).toBeInTheDocument();
+    expect(
+      claudeDialog.getByText("settings.toolUninstallVscodeManagedDetail"),
+    ).toBeInTheDocument();
+    expect(
+      claudeDialog.queryByRole("button", { name: "settings.toolUninstall" }),
+    ).toBeNull();
+    fireEvent.click(
+      claudeDialog.getByRole("button", { name: "common.cancel" }),
+    );
+    await waitForOverlayTransition();
+
+    // When standalone + VS Code coexist, VS Code stays disabled while standalone can be uninstalled.
+    const standalonePlan = uninstallPlan("codex");
+    const vscodeCodexPath =
+      "C:/Users/me/.vscode/extensions/openai.chatgpt-26.1201.41126-win32-x64/bin/windows-x86_64/codex.exe";
+    mocks.prepareToolUninstall.mockResolvedValueOnce([
+      candidate(standalonePlan, { source: "system", is_path_default: true }),
+      candidate(null, {
+        path: vscodeCodexPath,
+        source: "vscode",
+        is_path_default: false,
+        unavailable_reason: `Codex at ${vscodeCodexPath} is bundled with VS Code.`,
+      }),
+    ]);
+    await openUninstall("Codex");
+    const codexDialog = within(screen.getByRole("dialog"));
+    const codexVscodeRadio = await codexDialog.findByRole("radio", {
+      name: vscodeCodexPath,
+    });
+    const codexStandaloneRadio = codexDialog.getByRole("radio", {
+      name: standalonePlan.path,
+    });
+    expect(codexVscodeRadio).toBeDisabled();
+    expect(codexStandaloneRadio).toBeEnabled();
+    expect(
+      codexDialog.getByText("settings.toolUninstallVscodeManagedDetail"),
+    ).toBeInTheDocument();
+
+    fireEvent.click(codexStandaloneRadio);
+    fireEvent.click(
+      codexDialog.getByRole("button", { name: "settings.toolUninstall" }),
+    );
+    await waitFor(() =>
+      expect(mocks.runToolLifecycleAction).toHaveBeenCalledWith(
+        ["codex"],
+        "uninstall",
+        {},
+        standalonePlan,
+      ),
+    );
+  });
 });

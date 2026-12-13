@@ -110,6 +110,7 @@ const SOURCE_LABEL: Record<string, string> = {
   pnpm: "pnpm",
   scoop: "Scoop",
   pip: "pip",
+  vscode: "VS Code",
 };
 
 type Row = { kind: "tool"; tool: ToolName } | { kind: "desktop" };
@@ -848,6 +849,9 @@ function ToolRow({
   const otherInstalls = (report?.installs.length ?? 0) - 1;
   // 「诊断安装冲突」的结果优先（升级后会重新诊断），否则用打开页面时探测到的安装分布
   const installs = tools.toolDiagnostics[tool] ?? report?.installs;
+  const isVscodeOnly =
+    Boolean(installs?.length) &&
+    installs!.every((install) => install.source === "vscode");
 
   const isVersionLoading =
     Boolean(tools.loadingTools[tool]) ||
@@ -1097,6 +1101,16 @@ function ToolRow({
               </DropdownMenuTrigger>
             </HoverTip>
             <DropdownMenuContent align="end" className="min-w-[160px]">
+              {isVscodeOnly && (
+                <DropdownMenuItem
+                  onSelect={() =>
+                    void tools.handleRunToolAction([tool], "install")
+                  }
+                >
+                  <Download className="h-3.5 w-3.5" />
+                  {t("settings.toolInstallStandalone")}
+                </DropdownMenuItem>
+              )}
               <DropdownMenuItem
                 onSelect={onUninstall}
                 className="text-danger-text focus:text-danger-text"

@@ -11,34 +11,128 @@ fn probe_local_version(
     if let Some(distro) = wsl_distro {
         try_get_version_wsl(tool, distro, wsl_shell, wsl_shell_flag)
     } else {
-        #[cfg(target_os = "windows")]
-        {
-            // Probe the PATH-default entry (what `tool` resolves to in a
-            // terminal) first, and only fall back to the directory scan when it
-            // is genuinely absent (NotFound). Two goals:
-            // 1. Keep the displayed "current version" aligned with the version
-            //    the user actually runs — a stale shim in a hardcoded fallback
-            //    dir (e.g. an old `%APPDATA%\npm`) must not override a newer
-            //    PATH install (#4701: "updated but still shows the old version").
-            // 2. Mirror the non-Windows structure (`try_get_version` →
-            //    `scan_cli_version`).
-            // `probe_path_default_version` executes only the real executable
-            //    resolved by `where` (App Execution Aliases filtered out), so
-            //    it never `cmd /C tool` into a protocol handler.
-            match probe_path_default_version(tool) {
-                ShellProbe::NotFound(_) => scan_cli_version(tool),
-                found => found,
+        let primary = {
+            #[cfg(target_os = "windows")]
+            {
+                // Probe the PATH-default entry (what `tool` resolves to in a
+                // terminal) first, and only fall back to the directory scan when it
+                // is genuinely absent (NotFound). Two goals:
+                // 1. Keep the displayed "current version" aligned with the version
+                //    the user actually runs — a stale shim in a hardcoded fallback
+                //    dir (e.g. an old `%APPDATA%\npm`) must not override a newer
+                //    PATH install (#4701: "updated but still shows the old version").
+                // 2. Mirror the non-Windows structure (`try_get_version` →
+                //    `scan_cli_version`).
+                // `probe_path_default_version` executes only the real executable
+                //    resolved by `where` (App Execution Aliases filtered out), so
+                //    it never `cmd /C tool` into a protocol handler.
+                match probe_path_default_version(tool) {
+                    ShellProbe::NotFound(_) => scan_cli_version(tool),
+                    found => found,
+                }
             }
+
+            #[cfg(not(target_os = "windows"))]
+            {
+                // PATH 第一个命令优先；只有它确实没装(NotFound)才去常见目录兜底扫描。
+                match try_get_version(tool) {
+                    ShellProbe::NotFound(_) => scan_cli_version(tool),
+                    found => found,
+                }
+            }
+        };
+
+        // 独立安装均未命中时，兜底探测 VS Code / Insiders 插件或内置运行时（独立安装 Found / FoundButFailed 绝不覆盖）。
+        match primary {
+            ShellProbe::NotFound(_) => match probe_vscode_tool_version(tool) {
+                ShellProbe::NotFound(_) => primary,
+                found => found,
+            },
+            found => found,
+        }
+    }
+}
+
+fn probe_vscode_tool_version(tool: &str) -> ShellProbe {
+    let candidates = crate::vscode_cli::discover_vscode_cli_candidates(tool);
+    probe_vscode_candidates_version(&candidates)
+}
+
+fn probe_vscode_candidates_version(
+    candidates: &[crate::vscode_cli::VsCodeCliCandidate],
+) -> ShellProbe {
+    if candidates.is_empty() {
+        return ShellProbe::NotFound(NOT_INSTALLED.to_string());
+    }
+
+    #[cfg(not(target_os = "windows"))]
+    use std::process::Command;
+
+    #[cfg(target_os = "windows")]
+    let current_path = effective_path_string();
+    #[cfg(not(target_os = "windows"))]
+    let current_path = effective_path_os().unwrap_or_default();
+
+    let mut exec_diagnostic: Option<String> = None;
+    let mut silent_diagnostic: Option<String> = None;
+
+    for candidate in candidates {
+        if candidate.kind == crate::vscode_cli::VsCodeCliKind::HeadlessRuntime {
+            let version = candidate
+                .metadata_version
+                .clone()
+                .filter(|v| !v.trim().is_empty())
+                .unwrap_or_else(|| "built-in".to_string());
+            return ShellProbe::Found(version);
         }
 
+        if !candidate.path.is_file() {
+            continue;
+        }
+
+        let dir = candidate.path.parent().unwrap_or(Path::new(""));
+        #[cfg(target_os = "windows")]
+        let new_path = format!("{};{}", dir.display(), current_path);
         #[cfg(not(target_os = "windows"))]
-        {
-            // PATH 第一个命令优先；只有它确实没装(NotFound)才去常见目录兜底扫描。
-            match try_get_version(tool) {
-                ShellProbe::NotFound(_) => scan_cli_version(tool),
-                found => found,
+        let new_path = prepend_search_dir_to_path(dir, &current_path);
+
+        #[cfg(target_os = "windows")]
+        let output = run_windows_tool_version_command(&candidate.path, &new_path);
+        #[cfg(not(target_os = "windows"))]
+        let output = Command::new(&candidate.path)
+            .arg("--version")
+            .env("PATH", &new_path)
+            .output();
+
+        let out = match output {
+            Ok(out) => out,
+            Err(e) => {
+                silent_diagnostic.get_or_insert_with(|| launch_failure_detail(&candidate.path, &e));
+                continue;
+            }
+        };
+        let stdout = decode_command_output(&out.stdout).trim().to_string();
+        let stderr = decode_command_output(&out.stderr).trim().to_string();
+        if out.status.success() {
+            let raw = if stdout.is_empty() { &stderr } else { &stdout };
+            if !raw.is_empty() {
+                return ShellProbe::Found(extract_version(raw));
+            }
+            silent_diagnostic.get_or_insert_with(|| silent_version_probe_detail(out.status));
+        } else {
+            let detail = if stderr.is_empty() { stdout } else { stderr };
+            let detail = detail.trim();
+            if detail.is_empty() {
+                silent_diagnostic.get_or_insert_with(|| silent_version_probe_detail(out.status));
+            } else if exec_diagnostic.is_none() {
+                exec_diagnostic = Some(last_lines(detail, 4));
             }
         }
+    }
+
+    match exec_diagnostic.or(silent_diagnostic) {
+        Some(detail) => ShellProbe::FoundButFailed(detail),
+        None => ShellProbe::NotFound(NOT_INSTALLED.to_string()),
     }
 }
 
@@ -854,6 +948,75 @@ mod tests {
         assert!(matches!(
             scan_cli_version_in("kimi", &[empty, same_name_dir]),
             ShellProbe::NotFound(_)
+        ));
+    }
+
+    #[test]
+    fn probe_vscode_candidates_version_handles_headless_and_cli_candidates() {
+        use crate::vscode_cli::{VsCodeCliCandidate, VsCodeCliKind, VsCodeEdition};
+
+        // Empty list reports NotFound.
+        assert!(matches!(
+            probe_vscode_candidates_version(&[]),
+            ShellProbe::NotFound(msg) if msg == NOT_INSTALLED
+        ));
+
+        let temp = tempfile::tempdir().unwrap();
+
+        // HeadlessRuntime returns metadata version without spawning.
+        let dummy_runtime = temp.path().join("copilot-runtime.exe");
+        std::fs::write(&dummy_runtime, b"not executable").unwrap();
+        let headless = VsCodeCliCandidate {
+            path: dummy_runtime,
+            edition: VsCodeEdition::Stable,
+            kind: VsCodeCliKind::HeadlessRuntime,
+            metadata_version: Some("1.0.122".to_string()),
+        };
+        assert!(matches!(
+            probe_vscode_candidates_version(&[headless]),
+            ShellProbe::Found(v) if v == "1.0.122"
+        ));
+
+        // Runnable CLI candidate executes `--version` and extracts semver.
+        #[cfg(target_os = "windows")]
+        let (ok_cli, fail_cli) = {
+            let ok = temp.path().join("claude.cmd");
+            std::fs::write(&ok, "@echo off\r\necho 2.1.346 (Claude Code)\r\n").unwrap();
+            let fail = temp.path().join("broken.cmd");
+            std::fs::write(&fail, "@echo off\r\necho boom 1>&2\r\nexit /b 1\r\n").unwrap();
+            (ok, fail)
+        };
+        #[cfg(not(target_os = "windows"))]
+        let (ok_cli, fail_cli) = {
+            use std::os::unix::fs::PermissionsExt;
+            let ok = temp.path().join("claude");
+            std::fs::write(&ok, "#!/bin/sh\necho '2.1.346 (Claude Code)'\n").unwrap();
+            std::fs::set_permissions(&ok, std::fs::Permissions::from_mode(0o755)).unwrap();
+            let fail = temp.path().join("broken");
+            std::fs::write(&fail, "#!/bin/sh\necho boom >&2\nexit 1\n").unwrap();
+            std::fs::set_permissions(&fail, std::fs::Permissions::from_mode(0o755)).unwrap();
+            (ok, fail)
+        };
+
+        let ok_candidate = VsCodeCliCandidate {
+            path: ok_cli,
+            edition: VsCodeEdition::Stable,
+            kind: VsCodeCliKind::Cli,
+            metadata_version: None,
+        };
+        let fail_candidate = VsCodeCliCandidate {
+            path: fail_cli,
+            edition: VsCodeEdition::Insiders,
+            kind: VsCodeCliKind::Cli,
+            metadata_version: None,
+        };
+        assert!(matches!(
+            probe_vscode_candidates_version(&[ok_candidate]),
+            ShellProbe::Found(v) if v == "2.1.346"
+        ));
+        assert!(matches!(
+            probe_vscode_candidates_version(&[fail_candidate]),
+            ShellProbe::FoundButFailed(detail) if detail.contains("boom")
         ));
     }
 }

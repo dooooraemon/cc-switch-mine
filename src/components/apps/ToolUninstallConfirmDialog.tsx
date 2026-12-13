@@ -120,9 +120,14 @@ export function ToolUninstallConfirmDialog({
                     />
                     <div className="min-w-0 flex-1 space-y-1">
                       <ToolInstallRow inst={candidate} />
-                      {candidate.unavailable_reason && (
+                      {(candidate.unavailable_reason ||
+                        (!candidate.plan && candidate.source === "vscode")) && (
                         <p className="break-words text-caption text-fg-2">
-                          {candidate.unavailable_reason}
+                          {candidate.source === "vscode"
+                            ? t("settings.toolUninstallVscodeManagedDetail", {
+                                tool: toolDisplayName(tool),
+                              })
+                            : candidate.unavailable_reason}
                         </p>
                       )}
                       {candidate.reinstalled_by_updater && (

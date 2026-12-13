@@ -62,6 +62,16 @@ fn plan_and_removals(
     tool: &str,
     inst: &ToolInstallation,
 ) -> Result<(ToolUninstallPlan, Vec<PathBuf>), String> {
+    if inst.source == "vscode"
+        || crate::vscode_cli::is_vscode_managed_path(Path::new(&inst.path))
+        || crate::vscode_cli::is_vscode_managed_path(&inst.real)
+    {
+        return Err(format!(
+            "{} at {} is bundled with VS Code. Uninstall the extension or VS Code from VS Code itself; CC Switch will not modify or delete files inside VS Code.",
+            tool_spec(tool).display_name,
+            inst.path
+        ));
+    }
     let mut removals = Vec::new();
     let (command, native) = if let Some(command) = package_uninstall_command(tool, inst)? {
         (command, false)
@@ -1233,5 +1243,45 @@ mod tests {
         assert!(verify_removed("codex", &entry.to_string_lossy()).is_err());
         std::fs::remove_file(&entry).unwrap();
         assert!(verify_removed("codex", &entry.to_string_lossy()).is_ok());
+    }
+
+    #[test]
+    fn vscode_managed_installs_never_produce_uninstall_plan() {
+        let temp = tempfile::tempdir().unwrap();
+        let claude_ext = temp.path().join(
+            ".vscode/extensions/anthropic.claude-code-2.1.346-win32-x64/resources/native-binary/claude.exe",
+        );
+        let codex_ext = temp
+            .path()
+            .join(".vscode-insiders/extensions/openai.chatgpt-26.1201.41126-win32-x64/bin/windows-x86_64/codex.exe");
+        let copilot_runtime = temp.path().join(
+            "Microsoft VS Code/c1c08d4bc3/resources/app/node_modules.asar.unpacked/@microsoft/copilot-sdk-win32-x64/prebuilds/win32-x64/copilot-runtime.exe",
+        );
+        for path in [&claude_ext, &codex_ext, &copilot_runtime] {
+            std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+            std::fs::write(path, "MZ").unwrap();
+        }
+
+        for (tool, path) in [
+            ("claude", &claude_ext),
+            ("codex", &codex_ext),
+            ("copilot", &copilot_runtime),
+        ] {
+            let vscode_inst = ToolInstallation {
+                source: "vscode".into(),
+                ..installation(path)
+            };
+            let err = plan_for_install(tool, &vscode_inst).unwrap_err();
+            assert!(err.contains("VS Code"), "{tool}: {err}");
+
+            // Even if `source` were misclassified, the VS Code path guard still refuses deletion.
+            let spoofed_inst = ToolInstallation {
+                source: "system".into(),
+                ..installation(path)
+            };
+            let spoofed_err = plan_for_install(tool, &spoofed_inst).unwrap_err();
+            assert!(spoofed_err.contains("VS Code"), "{tool}: {spoofed_err}");
+            assert!(path.exists(), "VS Code file must never be modified");
+        }
     }
 }
