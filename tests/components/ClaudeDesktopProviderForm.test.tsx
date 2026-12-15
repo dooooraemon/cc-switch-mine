@@ -1,4 +1,5 @@
 import {
+  cleanup,
   fireEvent,
   render,
   screen,
@@ -8,9 +9,11 @@ import {
 import userEvent from "@testing-library/user-event";
 import { QueryClientProvider } from "@tanstack/react-query";
 import type { ComponentProps } from "react";
-import { beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { ClaudeDesktopProviderForm } from "@/components/providers/forms/ClaudeDesktopProviderForm";
+import { resetRemotePresetsStore } from "@/lib/presetRegistry";
 import type { ClaudeDesktopModelRoute, ProviderMeta } from "@/types";
+import { installRepoPresetManifest } from "../utils/presetManifestFixture";
 import { createTestQueryClient } from "../utils/testQueryClient";
 
 // 与本机 `公司账号-Claude/Gemini/DS` 卡片一致：4 条 Claude 路由 + 6 条别名路由。
@@ -1258,20 +1261,36 @@ describe("ClaudeDesktopProviderForm", () => {
   });
 
   describe("Flexem Claude Desktop 预设", () => {
+    const FLEXEM_MIXED_ROUTES = Object.fromEntries(
+      Object.entries(MIXED_ROUTES).filter(
+        ([routeId]) => routeId !== "claude-opus-5-r6",
+      ),
+    );
+
+    beforeEach(() => {
+      installRepoPresetManifest();
+    });
+
+    afterEach(() => {
+      // 先卸载组件再重置外部 store：避免组件仍订阅时触发未包裹 act(...) 告警。
+      cleanup();
+      resetRemotePresetsStore();
+    });
+
     const fillApiKey = () => {
       fireEvent.change(screen.getByLabelText("API Key"), {
         target: { value: "sk-flexem-test" },
       });
     };
 
-    it("Flexem-Claude/Gemini/DS 预设渲染 10 条路由并填 Key 即可保存", async () => {
+    it("Flexem-Claude/Gemini/DS 预设渲染 9 条路由并填 Key 即可保存", async () => {
       const onSubmit = vi.fn();
       renderForm(undefined, onSubmit);
 
       fireEvent.click(
         screen.getByRole("button", { name: "Flexem-Claude/Gemini/DS" }),
       );
-      expect(screen.getAllByLabelText("菜单显示名")).toHaveLength(10);
+      expect(screen.getAllByLabelText("菜单显示名")).toHaveLength(9);
 
       fillApiKey();
       fireEvent.click(screen.getByRole("button", { name: "保存" }));
@@ -1282,7 +1301,7 @@ describe("ClaudeDesktopProviderForm", () => {
       expect(values.meta.claudeDesktopMode).toBe("proxy");
       expect(values.meta.apiFormat).toBe("anthropic");
       expect(values.meta.isFullUrl).toBeUndefined();
-      expect(values.meta.claudeDesktopModelRoutes).toEqual(MIXED_ROUTES);
+      expect(values.meta.claudeDesktopModelRoutes).toEqual(FLEXEM_MIXED_ROUTES);
       expect(JSON.parse(values.settingsConfig).env).toMatchObject({
         ANTHROPIC_BASE_URL: "https://ag.fbox360.com/v1/code/completion",
         ANTHROPIC_AUTH_TOKEN: "sk-flexem-test",
@@ -1294,7 +1313,7 @@ describe("ClaudeDesktopProviderForm", () => {
       renderForm(undefined, onSubmit);
 
       fireEvent.click(screen.getByRole("button", { name: "Flexem-GPT" }));
-      expect(screen.getAllByLabelText("菜单显示名")).toHaveLength(5);
+      expect(screen.getAllByLabelText("菜单显示名")).toHaveLength(4);
 
       fillApiKey();
       fireEvent.click(screen.getByRole("button", { name: "保存" }));
@@ -1311,8 +1330,8 @@ describe("ClaudeDesktopProviderForm", () => {
           supports1m: true,
         },
         "claude-opus-5": {
-          model: "gpt-6.2-astra",
-          labelOverride: "gpt-6.2-astra",
+          model: "gpt-6.3-astra",
+          labelOverride: "gpt-6.3-astra",
           supports1m: true,
         },
         "claude-fable-5": {
@@ -1325,12 +1344,10 @@ describe("ClaudeDesktopProviderForm", () => {
           labelOverride: "gpt-6-luna",
           supports1m: true,
         },
-        "claude-opus-5-r2": {
-          model: "gpt-6.3-astra",
-          labelOverride: "gpt-6.3-astra",
-          supports1m: true,
-        },
       });
+      expect(
+        values.meta.claudeDesktopModelRoutes["claude-opus-5-r2"],
+      ).toBeUndefined();
       expect(JSON.parse(values.settingsConfig).env).toMatchObject({
         ANTHROPIC_BASE_URL: "https://ag.fbox360.com/v1/codex/responses",
       });

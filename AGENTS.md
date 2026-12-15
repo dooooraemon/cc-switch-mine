@@ -23,8 +23,17 @@
 - 包管理器：`pnpm`。
 - 常用校验命令：
   - `pnpm typecheck`：TypeScript 类型检查
-  - `pnpm test:unit`：运行单元测试
-  - `pnpm format:check`：检查代码格式
+  - `pnpm test:unit`：运行前端单元测试
+  - `pnpm format:check`：检查前端代码格式
+  - `cargo test --manifest-path src-tauri/Cargo.toml`：运行 Rust 后端单元测试与集成测试
+
+## 单元测试处理规范
+
+- **同步维护，不累积测试债**：开发新功能、调整产品语义或修复缺陷时，同步更新受影响的既有单测并补充必要回归用例，在任务验收阶段保证前后端全量单测（`cargo test --manifest-path src-tauri/Cargo.toml`、`pnpm test:unit`）与 `pnpm typecheck` 通过（与下方“编译 MSI 时默认跳过编译前检查”分属不同阶段，互不冲突）。
+- **逐项甄别失败，禁止预设“全是测试过期”**：遇到既有单测失败时，必须结合源码、Git 提交历史与产品语义逐项定性为**实现回归（改实现）**、**测试过期（改测试）**或**环境/隔离问题（修夹具）**并给出依据；若存在产品语义分歧，先向用户确认再改实现或改测试。
+- **禁止掩盖失败与削弱覆盖**：严禁使用 `#[ignore]`、`it.skip`、`test.skip` 或直接删断言的方式换取通过。因语义演进而过期的断言必须替换为等价强度的新断言，并保留对用户自有配置保护（如 Codex 注释/`[projects]`/`[mcp_servers]`、Antigravity `plugins`/`sidecars`/`userSettings` 等）及既有通过用例的覆盖。唯一允许跳过的情形是平台底层能力确实缺失（如无开发者模式/管理员权限的 Windows 建符号链接报 `os error 1314`），此时须输出明确说明且仅跳过该平台分支。
+- **目录与设置隔离（严禁污染真实用户目录）**：本仓库应用配置目录为 `.cc-switch-mine`（勿使用遗留路径 `.cc-switch`）。凡涉及目录解析、磁盘读写或全局设置（`SETTINGS_STORE`、`agyConfigDir`、`~/.gemini` 等）的 Rust 单测，必须使用 `crate::test_support::TestHome`（自动设置 `CC_SWITCH_TEST_HOME` 并在构造/销毁时调用 `reload_settings()`）进行隔离；修改进程级环境变量或全局状态的用例必须标注 `#[serial]`。
+- **回环请求直连与偶发根治**：本机环境可能开启系统代理，并行测试也可能临时写入 `HTTP_PROXY`；访问本机回环（`127.0.0.1` / `localhost`）的测试客户端必须绕过代理直连（使用 `reqwest::Client::builder().no_proxy()` 或 `crate::proxy::http_client::get_for_url`）。遇到全量并行下偶发失败的用例不得归因“偶发忽略”，须至少重复验证 3 次取证并定位真实隔离根因后根治。
 
 ## 本地编译与分发规范
 

@@ -8,43 +8,63 @@ targets:
 keywords:
   - "Flexem"
   - "gpt-6.3-astra"
+  - "presets/manifest.json"
   - "按预设更新"
   - "ApplyPresetToEditDialog"
   - "applyPresetToDraft"
   - "mergeClaudePresetDraft"
+  - "mergeCodexPresetDraft"
+  - "mergeClaudeDesktopPresetDraft"
   - "预设热更新"
   - "presetRegistry"
   - "useRefreshRemotePresets"
 source_files:
+  - "presets/manifest.json"
   - "src/config/claudeProviderPresets.ts"
   - "src/config/codexProviderPresets.ts"
   - "src/config/claudeDesktopProviderPresets.ts"
+  - "src/config/presetSearchAliases.ts"
+  - "src/config/presetSortOrder.ts"
   - "src/components/providers/forms/ApplyPresetToEditDialog.tsx"
   - "src/components/providers/forms/helpers/applyPresetToDraft.ts"
   - "src/components/providers/forms/ProviderForm.tsx"
   - "src/components/providers/forms/ClaudeDesktopProviderForm.tsx"
   - "src/lib/presetRegistry.ts"
   - "src/lib/api/preset-sync.ts"
+  - "tests/utils/presetManifestFixture.ts"
+  - "vitest.workspace.ts"
 entry_symbols:
   - "ApplyPresetToEditDialog"
   - "PresetApplyFields"
   - "DEFAULT_PRESET_APPLY_FIELDS"
   - "mergeClaudePresetDraft"
+  - "mergeCodexPresetDraft"
+  - "mergeGeminiPresetDraft"
+  - "mergeClaudeDesktopPresetDraft"
   - "resolvePresetById"
+  - "useEffectiveClaudePresets"
+  - "useEffectiveCodexPresets"
+  - "useEffectiveClaudeDesktopPresets"
+  - "useEffectiveGeminiPresets"
   - "useRefreshRemotePresets"
   - "useEffectivePresetMeta"
+  - "PRESET_SEARCH_ALIASES"
+  - "PRESET_SORT_WEIGHTS"
 related_documents:
   - "../CATALOG.md"
   - "./model-connectivity-probe.md"
   - "./preset-manifest-hot-update.md"
-last_verified: "2026-12-13"
+last_verified: "2026-12-15"
 source_revision: "unavailable"
 verified_by: "project-docs 后台增量同步"
 verification_scope: "仅静态源码核对"
 invalidated_by:
+  - "presets/manifest.json"
   - "src/config/claudeProviderPresets.ts"
   - "src/config/codexProviderPresets.ts"
   - "src/config/claudeDesktopProviderPresets.ts"
+  - "src/config/presetSearchAliases.ts"
+  - "src/config/presetSortOrder.ts"
   - "src/components/providers/forms/helpers/applyPresetToDraft.ts"
   - "src/lib/presetRegistry.ts"
   - "src/lib/api/preset-sync.ts"
@@ -54,19 +74,24 @@ invalidated_by:
 
 ## 1. 一句话结论
 
-统一管理 Claude Code、Codex 与 Claude Desktop 的供应商预设（含 Flexem GPT 预设中的 `gpt-6.3-astra`），并在卡片编辑页提供「从预设更新配置」能力，允许用户按字段粒度将最新预设同步到当前编辑草稿而保留个人凭据。静态预设现作为「预设清单热更新」的内置基线，编辑页弹窗读取内置基线 + 远端增量合并后的有效预设，并可展示版本、手动刷新。
+内置源码（`src/config/*ProviderPresets.ts`）仅保留官方与托管 OAuth 基础预设作为合并基线，不再包含任何 Flexem 预设与 Flexem 模型工厂；全部 7 条 Flexem 预设已迁入热更新清单 `presets/manifest.json` 统一维护与下发（搜索别名与排序权重按预设名保留在内置配置中），并在 Flexem GPT 通道统一移除 `gpt-6.2-astra`、主推 `gpt-6.3-astra`。卡片编辑页提供「从预设更新配置」能力，读取内置基线 + 热更新清单合并后的有效预设，允许用户按字段粒度同步到当前编辑草稿并保留个人凭据，同时支持展示当前清单版本与手动刷新。
 
 ## 2. 目标与边界
 
 ### 2.1 功能目标
-- 在 Claude Code、Codex、Claude Desktop 三应用的 Flexem GPT 预设中收录 `gpt-6.3-astra`，同时保持现有默认模型不变。
-- 在卡片编辑模式提供 `ApplyPresetToEditDialog`，支持选择非官方、非 OAuth 的预设条目，并逐项勾选要覆盖的字段组。
-- 编辑页弹窗展示当前生效预设版本并提供「刷新预设」入口；可选项来自内置基线 + 远端增量合并后的有效预设，搜索同步匹配热更新别名。
+- **内置与热更新预设分层**：`src/config/claudeProviderPresets.ts`、`src/config/codexProviderPresets.ts`、`src/config/claudeDesktopProviderPresets.ts` 仅保留官方与 OAuth 预设；全部 7 条 Flexem 预设（Claude Code 2 条、Codex 2 条、Claude Desktop 3 条）统一由 `presets/manifest.json` 提供并在同步后按既定相对顺序追加到各应用列表末尾。
+- **Flexem 预设模型收口（已移除 `gpt-6.2-astra` 与 `gemini-3.8-flash`）**：
+  - Claude Code `Flexem-GPT`：`stackModels` 依次为 `gpt-6.3-astra`、`gpt-6.2-sol`、`gpt-6-luna`，默认模型 `ANTHROPIC_MODEL = "gpt-6.3-astra[1m]"`；`Flexem-Claude/Gemini/DS` 保留 9 模型（无 `gemini-3.8-flash`）。
+  - Codex `Flexem-GPT/Gemini/DS(codex)`：`modelCatalog` 移除 `gpt-6.2-astra` 后保留 9 项，默认 `model = "gpt-6-astra"` 不变；`Flexem-Claude` 保留 3 个 Claude 模型。
+  - Claude Desktop `Flexem-GPT`：4 条角色路由映射 3 个 GPT 模型（`claude-opus-5 → gpt-6.3-astra`、`claude-fable-5` / `claude-sonnet-5 → gpt-6.2-sol`、`claude-haiku-4-5 → gpt-6-luna`，已删除冗余 `claude-opus-5-r2`）；`Flexem-Claude` 保留直连 3 条同名路由，`Flexem-Claude/Gemini/DS` 保留 9 条路由（无 `claude-opus-5-r6`）。
+- 在卡片编辑模式提供 `ApplyPresetToEditDialog`，支持选择非官方、非 OAuth 的有效预设条目，并逐项勾选要覆盖的字段组。
+- 编辑页弹窗展示当前生效预设版本并提供「刷新预设」入口；可选项来自内置基线 + 远端增量合并后的有效预设，搜索同步匹配 `PRESET_SEARCH_ALIASES` 与热更新别名。
 
 ### 2.2 非目标（不负责内容）
 - 不在新建模式改变原有 `ProviderPresetSelector` 的行为。
 - 不静默覆盖用户的 API Key、备注、用量查询脚本与自定义请求头。
-- 不在点击「应用预设」时直接落盘数据库或 Live 配置，仅更新表单草稿，由用户确认后点击保存生效。
+- 不在点击「应用预设」时直接落盘数据库或 Live 配置，仅更新表单草稿，由用户确认后点击保存生效；也不自动改写用户已保存的旧卡片。
+- 不处理预制供应商模型列表之外的 `gpt-6.2-astra` 引用（如 `src/config/commonProbeModels.ts` 探针候选、`src-tauri/src/database/schema.rs` 模型定价、`src-tauri/src/proxy/providers/transform_responses.rs`、`src-tauri/src/services/codex_oauth_models.rs` 等仍保留）。
 - 不负责远端清单的拉取、安全校验、版本仲裁与缓存维护；这些由「预设清单热更新」链路负责，见 [preset-manifest-hot-update.md](./preset-manifest-hot-update.md)。
 
 ## 3. 适用范围与合并字段契约
@@ -80,25 +105,29 @@ invalidated_by:
 
 ## 4. 端到端执行链路
 
-1. **入口呈现**：`ProviderForm`（与 `ClaudeDesktopProviderForm`）在编辑态且存在可选非官方/非 OAuth 预设时，渲染 `ApplyPresetToEditDialog`；表单与弹窗通过 `useEffective*Presets` 消费当前有效预设快照。
-2. **版本展示与刷新**：`ApplyPresetToEditDialog` 读取 `useEffectivePresetMeta` 展示当前预设版本，并可通过 `useRefreshRemotePresets` 拉取最新增量；预设回查统一经 `resolvePresetById` 兼容稳定名称键与旧下标 ID。
+1. **入口呈现**：`ProviderForm`（与 `ClaudeDesktopProviderForm`）在编辑态且存在可选非官方/非 OAuth 预设时，渲染 `ApplyPresetToEditDialog`；表单与弹窗通过 `useEffectiveClaudePresets` / `useEffectiveCodexPresets` / `useEffectiveGeminiPresets` / `useEffectiveClaudeDesktopPresets` 消费当前有效预设快照（其中 7 条 Flexem 预设在热更新清单生效后由 `mergeAppPresets` 按迁移前相对顺序追加到各应用末尾）。
+2. **版本展示与刷新**：`ApplyPresetToEditDialog` 读取 `useEffectivePresetMeta` 展示当前预设版本，并可通过 `useRefreshRemotePresets` 拉取最新增量；预设回查统一经 `resolvePresetById` 兼容稳定名称键（`<prefix>:<name>`）与旧下标 ID（`<prefix>-<index>`）。
 3. **预设筛选与勾选**：`ApplyPresetToEditDialog` 通过 `isSelectablePreset` 过滤官方及 OAuth 预设，默认使用 `DEFAULT_PRESET_APPLY_FIELDS`（勾选 `models`、`endpoint`、`identity`，不勾选 `name`）；搜索同时匹配预设显示名、内部名称与热更新 `searchAliases`。
-4. **纯函数草稿合并**：用户确认后，调用 `src/components/providers/forms/helpers/applyPresetToDraft.ts` 中对应的草稿合并函数，生成新快照并回填表单草稿状态。
+4. **纯函数草稿合并**：用户确认后，调用 `src/components/providers/forms/helpers/applyPresetToDraft.ts` 中对应的草稿合并函数（`mergeClaudePresetDraft` / `mergeCodexPresetDraft` / `mergeGeminiPresetDraft` / `mergeClaudeDesktopPresetDraft`），生成新快照并回填表单草稿状态。
 5. **手动保存落盘**：用户继续检查或微调后点击表单保存按钮才写入数据库。
 
 ## 5. 异常路径与关键约束
 
-- **官方与 OAuth 预设隔离**：`isSelectablePreset` 排除 `category === "official"`、`isOfficial`、`requiresOAuth` 及 `github_copilot` / `codex_oauth` 类型预设；若无可用预设则组件不渲染。
-- **凭据不丢失不变量**：合并函数在克隆 `settingsConfig` 后仅按勾选字段覆盖目标键，原有 API Key、备注与本地代理自定义请求头必须保持不变。
+- **官方与 OAuth 预设隔离**：`isSelectablePreset` 排除 `category === "official"`、`isOfficial`、`requiresOAuth` 及 `github_copilot` / `codex_oauth` 类型预设；若无可用预设则组件不渲染。由于内置静态基线仅保留官方与托管 OAuth 预设，首次安装且完全离线、本地无缓存时，可选预设列表为空（不显示 Flexem 预设及编辑页按预设更新横幅），成功同步清单后恢复。
+- **凭据不丢失不变量**：合并函数在克隆 `settingsConfig` / `auth` 后仅按勾选字段覆盖目标键，原有 API Key、备注与本地代理自定义请求头必须保持不变。
 - **预设来源边界**：弹窗只消费有效预设快照，不直接读取或写入远端清单缓存；远端增量是否生效由 `preset-manifest-hot-update.md` 描述的安全校验与版本仲裁决定。
 
 ## 6. 验证方法与待确认项
 
 ### 6.1 验证方法
-- 运行预设规范与合并逻辑相关单元测试：`pnpm test:unit`
-- 运行 TypeScript 类型检查：`pnpm typecheck`
-- 热更新联动回归：`tests/components/PresetHotUpdate.integration.test.tsx`（编辑弹窗应用新预设后保留 API Key）
+- 运行全量前端检查与单测：`pnpm typecheck`、`pnpm test:unit`
+- 预设规范与迁移回归：
+  - `tests/config/flexemPresets.test.ts`：通过 `tests/utils/presetManifestFixture.ts`（`installRepoPresetManifest()` / `REPO_PRESET_MANIFEST`）注入仓库清单后，验证内置数组无 Flexem、清单合并后 7 条顺序与模型/路由、无 `gpt-6.2-astra` 与 `gemini-3.8-flash`。
+  - `tests/config/claudeProviderPresets.test.ts`：验证 Claude Code 内置静态数组仅保留 3 条官方/OAuth 预设且不含 Flexem。
+  - `tests/config/presetModelMetadata.test.ts`：因写入 `presetRegistry` 外部 store，在 `vitest.workspace.ts` 中运行于 `NODE_ISOLATED_INCLUDE`，注入仓库清单后校验 `ag.fbox360.com` 1.05M 窗口豁免。
+  - `tests/components/ProviderForm.flexemPresets.test.tsx`、`tests/components/ClaudeDesktopProviderForm.test.tsx`、`tests/components/applyPresetToDraft.test.ts`、`tests/components/PresetHotUpdate.integration.test.tsx`：注入清单后分别验证预设表单接线、Desktop 路由行数（`Flexem-GPT` 为 4 条、`Flexem-Claude/Gemini/DS` 为 9 条）、草稿合并与编辑页应用预设时的 API Key 保留。
+- 清单校验：`tests/config/presetManifest.test.ts` 与后端 `cargo test --manifest-path src-tauri/Cargo.toml repository_manifest_passes_validation`。
 
 ### 6.2 待确认项与残余风险
-- 本文档基于源码静态核对撰写，Codex、Gemini 与 Claude Desktop 的合并函数细节及单测执行结果待按需补充实测核验。
-- 预设列表现为内置基线 + 远端增量合并结果；增量发布后的实际联动仍依赖「预设清单热更新」链路按预期工作。
+- 本文档本次仅完成静态源码与配置核对，未在本轮文档维护会话内直接重跑上述前端/Rust 测试或实机拉取远端清单。
+- 预设列表现为内置基线 + 远端增量合并结果；全新离线客户端在首次拉取清单前无 Flexem 预设，已安装旧客户端若保留旧缓存（如 `2026.12.13.2`），将在后台检查（最长约 20 秒）或手动刷新升级至 `2026.12.15.1` 前短暂保留旧预设条目。

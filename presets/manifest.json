@@ -1,9 +1,9 @@
 {
   "schemaVersion": 1,
-  "manifestVersion": "2026.12.13.2",
+  "manifestVersion": "2026.12.15.1",
   "minAppVersion": "4.0.59",
-  "updatedAt": "2026-12-13T12:08:00+08:00",
-  "notes": "热更新测试：从 Claude Code、Codex、Claude Desktop 的 Flexem 预设中移除 gemini-3.8-flash 模型",
+  "updatedAt": "2026-12-15T12:00:00+08:00",
+  "notes": "移除 Flexem 预设中的 gpt-6.2-astra，并将 Flexem 预设统一迁入热更新清单",
   "claude": {
     "upsert": [
       {
@@ -82,12 +82,116 @@
             "autoCompactWindow": 850000
           }
         ]
+      },
+      {
+        "name": "Flexem-GPT",
+        "websiteUrl": "https://chat.fbox360.com/",
+        "apiKeyUrl": "https://chat.fbox360.com/",
+        "settingsConfig": {
+          "env": {
+            "ANTHROPIC_BASE_URL": "https://ag.fbox360.com/v1/codex/responses",
+            "ANTHROPIC_AUTH_TOKEN": "",
+            "CLAUDE_CODE_AUTO_MODE_SERVER": "0",
+            "ANTHROPIC_MODEL": "gpt-6.3-astra[1m]",
+            "CLAUDE_CODE_AUTO_COMPACT_WINDOW": "1000000",
+            "CLAUDE_CODE_SUBAGENT_MODEL": "deepseek-flash[1m]",
+            "CLAUDE_CODE_SUBAGENT_MODEL_FORCE": "1"
+          }
+        },
+        "category": "third_party",
+        "apiFormat": "openai_responses",
+        "theme": {
+          "icon": "generic"
+        },
+        "stackModels": [
+          {
+            "model": "gpt-6.3-astra",
+            "displayName": "gpt-6.3-astra",
+            "oneM": true,
+            "autoCompactWindow": 850000
+          },
+          {
+            "model": "gpt-6.2-sol",
+            "displayName": "gpt-6.2-sol",
+            "oneM": true,
+            "autoCompactWindow": 850000
+          },
+          {
+            "model": "gpt-6-luna",
+            "displayName": "gpt-6-luna",
+            "oneM": true,
+            "autoCompactWindow": 850000
+          }
+        ],
+        "isFullUrl": true,
+        "claudeSubagentReasoningEffort": "max"
       }
     ],
     "hide": []
   },
   "codex": {
     "upsert": [
+      {
+        "name": "Flexem-Claude",
+        "websiteUrl": "https://chat.fbox360.com/",
+        "apiKeyUrl": "https://chat.fbox360.com/",
+        "auth": {
+          "OPENAI_API_KEY": ""
+        },
+        "config": "model_provider = \"custom\"\nmodel = \"claude-opus-5-5\"\nmodel_reasoning_effort = \"high\"\nmodel_context_window = 1000000\nmodel_auto_compact_token_limit = 900000\n\n[model_providers.custom]\nname = \"Flexem-Claude\"\nbase_url = \"https://ag.fbox360.com/v1/code/completion\"\nwire_api = \"responses\"\nrequires_openai_auth = true",
+        "category": "third_party",
+        "apiFormat": "anthropic",
+        "theme": {
+          "icon": "generic"
+        },
+        "modelCatalog": [
+          {
+            "model": "claude-opus-5-5",
+            "displayName": "claude-opus-5-5",
+            "contextWindow": 1000000,
+            "inputModalities": ["text", "image"],
+            "reasoningLevels": [
+              "low",
+              "medium",
+              "high",
+              "xhigh",
+              "max",
+              "ultra"
+            ],
+            "defaultReasoningLevel": "high"
+          },
+          {
+            "model": "claude-fable-5-2",
+            "displayName": "claude-fable-5-2",
+            "contextWindow": 1000000,
+            "inputModalities": ["text", "image"],
+            "reasoningLevels": [
+              "low",
+              "medium",
+              "high",
+              "xhigh",
+              "max",
+              "ultra"
+            ],
+            "defaultReasoningLevel": "high"
+          },
+          {
+            "model": "claude-sonnet-5-5",
+            "displayName": "claude-sonnet-5-5",
+            "contextWindow": 1000000,
+            "inputModalities": ["text", "image"],
+            "reasoningLevels": [
+              "low",
+              "medium",
+              "high",
+              "xhigh",
+              "max",
+              "ultra"
+            ],
+            "defaultReasoningLevel": "high"
+          }
+        ]
+      },
       {
         "name": "Flexem-GPT/Gemini/DS(codex)",
         "websiteUrl": "https://chat.fbox360.com/",
@@ -102,21 +206,6 @@
           "icon": "generic"
         },
         "modelCatalog": [
-          {
-            "model": "gpt-6.2-astra",
-            "displayName": "gpt-6.2-astra",
-            "contextWindow": 1050000,
-            "inputModalities": ["text", "image"],
-            "reasoningLevels": [
-              "low",
-              "medium",
-              "high",
-              "xhigh",
-              "max",
-              "ultra"
-            ],
-            "defaultReasoningLevel": "max"
-          },
           {
             "model": "gpt-6.2-sol",
             "displayName": "gpt-6.2-sol",
@@ -211,6 +300,35 @@
   "claudeDesktop": {
     "upsert": [
       {
+        "name": "Flexem-Claude",
+        "websiteUrl": "https://chat.fbox360.com/",
+        "apiKeyUrl": "https://chat.fbox360.com/",
+        "category": "third_party",
+        "baseUrl": "https://ag.fbox360.com/v1/code/completion",
+        "mode": "direct",
+        "apiFormat": "anthropic",
+        "theme": {
+          "icon": "generic"
+        },
+        "modelRoutes": [
+          {
+            "routeId": "claude-opus-5-5",
+            "upstreamModel": "claude-opus-5-5",
+            "supports1m": true
+          },
+          {
+            "routeId": "claude-fable-5-2",
+            "upstreamModel": "claude-fable-5-2",
+            "supports1m": true
+          },
+          {
+            "routeId": "claude-sonnet-5-5",
+            "upstreamModel": "claude-sonnet-5-5",
+            "supports1m": true
+          }
+        ]
+      },
+      {
         "name": "Flexem-Claude/Gemini/DS",
         "websiteUrl": "https://chat.fbox360.com/",
         "apiKeyUrl": "https://chat.fbox360.com/",
@@ -271,6 +389,45 @@
             "routeId": "claude-haiku-5-5",
             "upstreamModel": "deepseek-flash",
             "labelOverride": "deepseek-flash",
+            "supports1m": true
+          }
+        ]
+      },
+      {
+        "name": "Flexem-GPT",
+        "websiteUrl": "https://chat.fbox360.com/",
+        "apiKeyUrl": "https://chat.fbox360.com/",
+        "category": "third_party",
+        "baseUrl": "https://ag.fbox360.com/v1/codex/responses",
+        "mode": "proxy",
+        "apiFormat": "openai_responses",
+        "isFullUrl": true,
+        "theme": {
+          "icon": "generic"
+        },
+        "modelRoutes": [
+          {
+            "routeId": "claude-opus-5",
+            "upstreamModel": "gpt-6.3-astra",
+            "labelOverride": "gpt-6.3-astra",
+            "supports1m": true
+          },
+          {
+            "routeId": "claude-fable-5",
+            "upstreamModel": "gpt-6.2-sol",
+            "labelOverride": "gpt-6.2-sol",
+            "supports1m": true
+          },
+          {
+            "routeId": "claude-sonnet-5",
+            "upstreamModel": "gpt-6.2-sol",
+            "labelOverride": "gpt-6.2-sol",
+            "supports1m": true
+          },
+          {
+            "routeId": "claude-haiku-4-5",
+            "upstreamModel": "gpt-6-luna",
+            "labelOverride": "gpt-6-luna",
             "supports1m": true
           }
         ]

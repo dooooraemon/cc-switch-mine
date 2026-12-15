@@ -9,6 +9,8 @@ keywords:
   - "预设热更新"
   - "预设清单"
   - "presets/manifest.json"
+  - "Flexem"
+  - "BUILTIN_PRESET_MANIFEST_VERSION"
   - "preset_sync"
   - "presetRegistry"
   - "presets-updated"
@@ -33,6 +35,9 @@ source_files:
   - "src/lib/api/preset-sync.ts"
   - "src/lib/presetRegistry.ts"
   - "src/types.ts"
+  - "src/config/claudeProviderPresets.ts"
+  - "src/config/codexProviderPresets.ts"
+  - "src/config/claudeDesktopProviderPresets.ts"
   - "src/config/geminiProviderPresets.ts"
   - "src/config/presetSearchAliases.ts"
   - "src/config/presetSortOrder.ts"
@@ -44,7 +49,11 @@ source_files:
   - "src/components/settings/SettingsPage.tsx"
   - "src/App.tsx"
   - ".github/workflows/ci.yml"
+  - "vitest.workspace.ts"
+  - "tests/utils/presetManifestFixture.ts"
   - "tests/config/presetManifest.test.ts"
+  - "tests/config/flexemPresets.test.ts"
+  - "tests/config/presetModelMetadata.test.ts"
   - "tests/lib/presetRegistry.test.ts"
   - "tests/components/PresetHotUpdate.integration.test.tsx"
 entry_symbols:
@@ -60,6 +69,7 @@ entry_symbols:
   - "spawn_background_loop"
   - "presetSyncApi"
   - "setRemotePresetsPayload"
+  - "resetRemotePresetsStore"
   - "useRemotePresetsBootstrap"
   - "useRefreshRemotePresets"
   - "resolvePresetById"
@@ -71,7 +81,7 @@ related_documents:
   - "../CATALOG.md"
   - "./provider-preset-and-edit-sync.md"
   - "./model-connectivity-probe.md"
-last_verified: "2026-12-13"
+last_verified: "2026-12-15"
 source_revision: "unavailable"
 verified_by: "project-docs 后台增量同步"
 verification_scope: "仅静态源码核对"
@@ -88,6 +98,9 @@ invalidated_by:
   - "src/lib/api/preset-sync.ts"
   - "src/lib/presetRegistry.ts"
   - "src/types.ts"
+  - "src/config/claudeProviderPresets.ts"
+  - "src/config/codexProviderPresets.ts"
+  - "src/config/claudeDesktopProviderPresets.ts"
   - "src/config/geminiProviderPresets.ts"
   - "src/config/presetSearchAliases.ts"
   - "src/config/presetSortOrder.ts"
@@ -132,7 +145,7 @@ invalidated_by:
 
 ## 4. 端到端执行链路
 
-1. **仓库清单源**：`presets/manifest.json` 为 v1 权威增量清单，初始基线 `manifestVersion = "2026.12.13.1"`、`minAppVersion = "4.0.59"`，四个应用补丁与搜索别名/排序权重/探针模型均为空。
+1. **仓库清单源**：`presets/manifest.json` 为 v1 权威清单源（当前 `manifestVersion = "2026.12.15.1"`、`minAppVersion = "4.0.59"`），已承载全部 7 条 Flexem 预设的 `upsert` 定义（`claude` 2 条：`Flexem-Claude/Gemini/DS`、`Flexem-GPT`；`codex` 2 条：`Flexem-Claude`、`Flexem-GPT/Gemini/DS(codex)`；`claudeDesktop` 3 条：`Flexem-Claude`、`Flexem-Claude/Gemini/DS`、`Flexem-GPT`；`gemini` 与各应用 `hide` 列表为空；已统一移除 `gpt-6.2-astra` 并保持 `gemini-3.8-flash` 移除状态）；`searchAliases`、`sortWeights`、`commonProbeModels` 当前仍为空对象 `{}`（Flexem 预设的搜索别名与排序权重按预设名保留在 `src/config/presetSearchAliases.ts` 与 `src/config/presetSortOrder.ts`）。内置静态基线 `BUILTIN_PRESET_MANIFEST_VERSION` 维持 `"2026.12.13.1"`，`src/config/*ProviderPresets.ts` 仅保留官方与托管 OAuth 预设，不再保留 Flexem 预设副本。
 2. **后端拉取与校验**：`refresh_remote_presets` 使用 `crate::proxy::http_client::https_only()`（继承全局代理、禁止 HTTP 降级）发起 GET，超时 15 秒、响应体硬上限 1 MiB（流式接收与 gzip 解压后均限制）；携带缓存 ETag 作为 `If-None-Match`。
 3. **版本仲裁与缓存落盘**：`validate_manifest_for_app` 返回 `Active` / `Outdated` / `Incompatible`；只有 `Active` 清单写入 `presets-cache.json` 的 `manifest` 字段，`Outdated` 丢弃覆盖但保留 `etag` / `last_checked_at`，`Incompatible` 拒绝本次清单且不覆盖旧缓存。
 4. **前端加载与事件桥接**：`useRemotePresetsBootstrap` 先经 `presetSyncApi.getCachedRemotePresets()` 拉取本地有效载荷，再监听 `presets-updated` 事件；两者都调用 `setRemotePresetsPayload` 更新外部 store，并同步 TanStack Query 缓存。
@@ -147,7 +160,7 @@ invalidated_by:
 | 字段 | 类型 | 必填 | 说明 |
 |---|---|---|---|
 | `schemaVersion` | number | 是 | 当前客户端仅支持 `1`；不等于 1 返回 `Incompatible`。 |
-| `manifestVersion` | string | 是 | 点分数字版本（如 `2026.12.13.1`），按数值逐段比较，缺段按 0 处理。 |
+| `manifestVersion` | string | 是 | 点分数字版本（如 `2026.12.15.1`），按数值逐段比较，缺段按 0 处理。 |
 | `minAppVersion` | string | 否 | 语义化版本；当前应用版本低于它时返回 `Incompatible`。 |
 | `updatedAt` | string | 否 | 更新时间元数据，仅展示用途。 |
 | `notes` | string | 否 | 更新说明，展示在设置 → 关于。 |
@@ -208,6 +221,7 @@ invalidated_by:
 - **并发与磁盘安全**：缓存读写由 `PRESET_CACHE_LOCK` 串行化，网络刷新由 `REFRESH_IN_FLIGHT` 异步锁串行化；异步链路经 `spawn_blocking` 执行阻塞 I/O，写盘采用紧凑序列化 + `atomic_write` 原子替换。
 - **代理零中断红线**：全流程只读写预设缓存并发送 HTTPS GET，绝不接触 `ProxyService`、SQLite 数据库或应用 live 配置文件。
 - **远端回退**：远端清单从高版本回落到内置基线时，`PresetRefreshResult.updated` 为 `true`，前端会收到事件并刷新展示。
+- **首次离线与旧缓存过渡**：内置静态基线（`BUILTIN_PRESET_MANIFEST_VERSION = "2026.12.13.1"`）仅保留官方与托管 OAuth 预设，不包含 Flexem 预设；全新安装且从未联网同步（无 `presets-cache.json`）时预设列表暂不显示 Flexem（已保存卡片不受影响），联网拉取清单后追加显示。已安装旧客户端若保留 `2026.12.13.2` 等旧缓存，在首次后台检查（约 20 秒）或手动刷新升级至 `2026.12.15.1` 前仍沿用旧缓存条目。
 
 ## 8. 前端合并注册表与界面接入
 
@@ -240,16 +254,17 @@ invalidated_by:
 
 ### 9.1 验证方法
 
-- 后端单测：`cargo test --manifest-path src-tauri/Cargo.toml --lib preset_sync`、`cargo test --manifest-path src-tauri/Cargo.toml --lib settings`。
+- 后端单测：`cargo test --manifest-path src-tauri/Cargo.toml --lib preset_sync`（含 `repository_manifest_passes_validation`，校验仓库 `presets/manifest.json` 在携带非空增量时版本严格高于 `BUILTIN_PRESET_MANIFEST_VERSION`）、`cargo test --manifest-path src-tauri/Cargo.toml --lib settings`。
 - 前端类型检查与单测：`pnpm typecheck`、`pnpm test:unit`；重点关注：
-  - `tests/config/presetManifest.test.ts`：仓库清单 Schema/安全/白名单校验，并与 Rust 常量及 `deeplink::codex_link::TABLE_KEYS` 做镜像一致性断言；
+  - `tests/config/presetManifest.test.ts`：仓库清单 Schema/安全/白名单与版本严格递增校验，并与 Rust 常量及 `deeplink::codex_link::TABLE_KEYS` 做镜像一致性断言；
+  - `tests/config/flexemPresets.test.ts` 与 `tests/config/presetModelMetadata.test.ts`：通过 `tests/utils/presetManifestFixture.ts`（`installRepoPresetManifest()` / `REPO_PRESET_MANIFEST`）注入仓库清单后，验证 7 条 Flexem 预设及 `ag.fbox360.com` 元数据豁免；
   - `tests/lib/presetRegistry.test.ts`：合并策略、下标不变性、别名/权重、探针模型与 Codex 元数据；
   - `tests/components/PresetHotUpdate.integration.test.tsx`：编辑弹窗保留 API Key、预设选择器刷新、探针模型联动与设置页状态。
-- CI：`.github/workflows/ci.yml` 在 `backend` 与 `frontend` 的 `paths-filter` 中加入 `presets/**`；`frontend-contracts` 任务运行 `presetManifest.test.ts`；`vitest.workspace.ts` 将该测试纳入 `NODE_UNISOLATED_INCLUDE`。
+- CI 与测试隔离：`.github/workflows/ci.yml` 在 `backend` 与 `frontend` 的 `paths-filter` 中加入 `presets/**`；`frontend-contracts` 任务运行 `presetManifest.test.ts`；`vitest.workspace.ts` 将纯只读的 `presetManifest.test.ts` 保留在 `NODE_UNISOLATED_INCLUDE`，将写入模块级 `presetRegistry` store 的 `presetModelMetadata.test.ts` 放入 `NODE_ISOLATED_INCLUDE`。
 
 ### 9.2 待确认项与残余风险
 
-- 本文档本次仅完成静态源码核对，未实际执行上述 Rust/前端测试或真实网络热更新；测试断言与 CI 行为以源码/配置为准。
-- 仓库 `presets/manifest.json` 当前四个应用补丁与别名/权重/探针模型均为空，真实增量发布链路（含事件推送与 UI 即时联动）仍待首个实际增量清单验证。
+- 本文档本次仅完成静态源码与配置核对，未在本轮文档维护会话内实际执行上述 Rust/前端测试或真机网络热更新；测试断言与 CI 行为以源码/配置为准。
+- 仓库 `presets/manifest.json`（`2026.12.15.1`）已承载 `claude` / `codex` / `claudeDesktop` 共 7 条 Flexem 预设的 `upsert` 增量，`gemini`、`hide` 及 `searchAliases` / `sortWeights` / `commonProbeModels` 仍为空；从 `DEFAULT_PRESET_MANIFEST_URL` 真机联网拉取并触发端到端热更新的实机冒烟仍待验证。
 - 默认清单源指向 `dooooraemon/cc-switch-mine` 的 `main` 分支 Raw 地址；仓库迁移、分支或路径调整时必须同步更新 `DEFAULT_PRESET_MANIFEST_URL`。
-- `minAppVersion = "4.0.59"` 与 `BUILTIN_PRESET_MANIFEST_VERSION = "2026.12.13.1"` 须随安装包版本/基线更新同步维护，否则可能出现客户端拒绝或版本仲裁提前回退。
+- `minAppVersion = "4.0.59"` 与 `BUILTIN_PRESET_MANIFEST_VERSION = "2026.12.13.1"` 须随安装包版本/基线更新同步维护：当前有意保留内置基线为 `2026.12.13.1`，使 `2026.12.15.1` 清单在版本仲裁中始终判为 `Active`（同时避免破坏现有版本仲裁单测基准）；若后续将内置基线提升至更高版本，清单 `manifestVersion` 须继续严格大于基线，否则将触发 `Outdated` 回退。

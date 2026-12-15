@@ -1,18 +1,32 @@
-import { describe, expect, it } from "vitest";
+import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import {
   mergeClaudeDesktopPresetDraft,
   mergeClaudePresetDraft,
   mergeCodexPresetDraft,
   mergeGeminiPresetDraft,
 } from "@/components/providers/forms/helpers/applyPresetToDraft";
-import { providerPresets as claudePresets } from "@/config/claudeProviderPresets";
-import { codexProviderPresets } from "@/config/codexProviderPresets";
-import { claudeDesktopProviderPresets } from "@/config/claudeDesktopProviderPresets";
 import { geminiProviderPresets } from "@/config/geminiProviderPresets";
+import {
+  getEffectiveClaudeDesktopPresets,
+  getEffectiveClaudePresets,
+  getEffectiveCodexPresets,
+  resetRemotePresetsStore,
+} from "@/lib/presetRegistry";
+import { installRepoPresetManifest } from "../utils/presetManifestFixture";
 
 describe("applyPresetToDraft", () => {
+  beforeEach(() => {
+    installRepoPresetManifest();
+  });
+
+  afterEach(() => {
+    resetRemotePresetsStore();
+  });
+
   it("preserves Claude API key and card name when updating models & endpoint", () => {
-    const flexemGpt = claudePresets.find((p) => p.name === "Flexem-GPT")!;
+    const flexemGpt = getEffectiveClaudePresets().find(
+      (p) => p.name === "Flexem-GPT",
+    )!;
     const next = mergeClaudePresetDraft(
       {
         name: "My Custom Flexem Card",
@@ -39,19 +53,22 @@ describe("applyPresetToDraft", () => {
 
     expect(next.name).toBe("My Custom Flexem Card");
     expect(next.websiteUrl).toBe("https://old.example.com");
-    expect((next.settingsConfig.env as Record<string, unknown>).ANTHROPIC_AUTH_TOKEN).toBe(
-      "sk-user-secret-key",
-    );
-    expect((next.settingsConfig.env as Record<string, unknown>).ANTHROPIC_BASE_URL).toBe(
-      "https://ag.fbox360.com/v1/codex/responses",
-    );
+    expect(
+      (next.settingsConfig.env as Record<string, unknown>).ANTHROPIC_AUTH_TOKEN,
+    ).toBe("sk-user-secret-key");
+    expect(
+      (next.settingsConfig.env as Record<string, unknown>).ANTHROPIC_BASE_URL,
+    ).toBe("https://ag.fbox360.com/v1/codex/responses");
     expect(next.apiFormat).toBe("openai_responses");
     expect(next.isFullUrl).toBe(true);
     expect(next.stackModels?.map((m) => m.model)).toContain("gpt-6.3-astra");
+    expect(next.stackModels?.map((m) => m.model)).not.toContain(
+      "gpt-6.2-astra",
+    );
   });
 
   it("preserves Codex OPENAI_API_KEY and updates modelCatalog when models checked", () => {
-    const flexemCodex = codexProviderPresets.find(
+    const flexemCodex = getEffectiveCodexPresets().find(
       (p) => p.name === "Flexem-GPT/Gemini/DS(codex)",
     )!;
     const next = mergeCodexPresetDraft(
@@ -61,7 +78,8 @@ describe("applyPresetToDraft", () => {
         icon: "",
         iconColor: "",
         auth: { OPENAI_API_KEY: "sk-codex-secret" },
-        config: 'model = "old-model"\n[model_providers.custom]\nbase_url = "https://old"\n',
+        config:
+          'model = "old-model"\n[model_providers.custom]\nbase_url = "https://old"\n',
         modelCatalog: [{ model: "old-model" }],
         apiFormat: "openai_chat",
         codexChatReasoning: {},
@@ -75,6 +93,9 @@ describe("applyPresetToDraft", () => {
     expect(next.auth.OPENAI_API_KEY).toBe("sk-codex-secret");
     expect(next.apiFormat).toBe("openai_chat");
     expect(next.modelCatalog.map((m) => m.model)).toContain("gpt-6.3-astra");
+    expect(next.modelCatalog.map((m) => m.model)).not.toContain(
+      "gpt-6.2-astra",
+    );
     expect(next.config).toContain('model = "gpt-6-astra"');
     expect(next.config).toContain('base_url = "https://old"');
   });
@@ -102,7 +123,7 @@ describe("applyPresetToDraft", () => {
   });
 
   it("updates Claude Desktop proxy routes without overwriting name when name=false", () => {
-    const flexemDesktop = claudeDesktopProviderPresets.find(
+    const flexemDesktop = getEffectiveClaudeDesktopPresets().find(
       (p) => p.name === "Flexem-GPT",
     )!;
     const next = mergeClaudeDesktopPresetDraft(
@@ -128,5 +149,6 @@ describe("applyPresetToDraft", () => {
     expect(next.mode).toBe("proxy");
     expect(next.isFullUrl).toBe(true);
     expect(next.proxyRoutes.map((r) => r.model)).toContain("gpt-6.3-astra");
+    expect(next.proxyRoutes.map((r) => r.model)).not.toContain("gpt-6.2-astra");
   });
 });

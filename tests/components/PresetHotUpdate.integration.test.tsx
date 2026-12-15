@@ -9,7 +9,6 @@ import {
 } from "@/components/providers/forms/ProviderPresetSelector";
 import { ProbeModelsPicker } from "@/components/providers/forms/ProbeModelsPicker";
 import { AboutSection } from "@/components/settings/AboutSection";
-import { providerPresets } from "@/config/claudeProviderPresets";
 import type { ProviderPreset } from "@/config/claudeProviderPresets";
 import {
   BUILTIN_PRESET_MANIFEST_VERSION,
@@ -23,6 +22,7 @@ import type {
   RemotePresetManifest,
   RemotePresetsPayload,
 } from "@/lib/api/preset-sync";
+import { REPO_PRESET_MANIFEST } from "../utils/presetManifestFixture";
 import { createTestQueryClient } from "../utils/testQueryClient";
 import { useMemo } from "react";
 
@@ -171,7 +171,9 @@ const emptyManifest = (version: string): RemotePresetManifest => ({
 });
 
 const hotClaudePreset = ((): ProviderPreset => {
-  const flexem = providerPresets.find((preset) => preset.name === "Flexem-GPT");
+  const flexem = REPO_PRESET_MANIFEST.claude?.upsert?.find(
+    (preset) => preset.name === "Flexem-GPT",
+  );
   if (!flexem) throw new Error("Flexem-GPT preset missing");
   return {
     ...flexem,
@@ -217,9 +219,7 @@ describe("preset hot update integration", () => {
 
   it("applies a hot-updated preset to the edit draft and keeps the API key", async () => {
     const user = userEvent.setup();
-    setRemotePresetsPayload(
-      makePayload(BASE_VERSION, emptyManifest(BASE_VERSION)),
-    );
+    setRemotePresetsPayload(makePayload(BASE_VERSION, REPO_PRESET_MANIFEST));
 
     render(
       <QueryClientProvider client={createTestQueryClient()}>

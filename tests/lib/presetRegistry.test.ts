@@ -252,7 +252,7 @@ describe("codex preset model metadata", () => {
     expect(codexPresetModelSources()).toBe(initial);
 
     const target = codexProviderPresets.find(
-      (preset) => preset.name === "Flexem-GPT/Gemini/DS(codex)",
+      (preset) => preset.name === "GitHub Copilot",
     );
     expect(target).toBeDefined();
     const hotPreset = {

@@ -61,7 +61,6 @@ const NODE_UNISOLATED_INCLUDE = [
   "tests/config/localeParity.test.ts",
   "tests/config/presetManifest.test.ts",
   "tests/config/presetModelLists.test.ts",
-  "tests/config/presetModelMetadata.test.ts",
   "tests/config/presetPreferenceKeys.test.ts",
   "tests/config/readmeParity.test.ts",
   "tests/config/tools.test.ts",
@@ -106,6 +105,7 @@ const NODE_UNISOLATED_INCLUDE = [
 const NODE_ISOLATED_INCLUDE = [
   "src/lib/api/model-fetch.test.ts",
   "tests/components/sessionUtils.test.ts",
+  "tests/config/presetModelMetadata.test.ts",
   "tests/lib/modelsDevAutoSync.test.ts",
   "tests/lib/sessionsApi.test.ts",
   "tests/lib/toast.test.ts",

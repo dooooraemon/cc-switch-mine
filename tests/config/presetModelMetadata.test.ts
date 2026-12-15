@@ -1,9 +1,18 @@
-import { describe, expect, it } from "vitest";
+import { afterEach, beforeEach, describe, expect, it } from "vitest";
 
 import { codexPresetModelSources } from "@/config/presetModelMetadata";
 import { GPT_CONTEXT_WINDOW_CAP, isGptModelId } from "@/lib/modelMetadata";
+import { resetRemotePresetsStore } from "@/lib/presetRegistry";
+import { installRepoPresetManifest } from "../utils/presetManifestFixture";
 
 describe("preset model metadata sources", () => {
+  beforeEach(() => {
+    installRepoPresetManifest();
+  });
+
+  afterEach(() => {
+    resetRemotePresetsStore();
+  });
   it("collects reviewed model values from codex presets", () => {
     const list = codexPresetModelSources();
     expect(list.length).toBeGreaterThan(0);
