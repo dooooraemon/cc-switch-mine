@@ -29,6 +29,7 @@ source_files:
   - "src/components/providers/forms/helpers/applyPresetToDraft.ts"
   - "src/components/providers/forms/ProviderForm.tsx"
   - "src/components/providers/forms/ClaudeDesktopProviderForm.tsx"
+  - "src-tauri/src/mode/controller.rs"
   - "src/lib/presetRegistry.ts"
   - "src/lib/api/preset-sync.ts"
   - "tests/utils/presetManifestFixture.ts"
@@ -50,13 +51,15 @@ entry_symbols:
   - "useEffectivePresetMeta"
   - "PRESET_SEARCH_ALIASES"
   - "PRESET_SORT_WEIGHTS"
+  - "syncClaudeConfigFromStackRows"
+  - "claude_route_projection"
 related_documents:
   - "../CATALOG.md"
   - "./model-connectivity-probe.md"
   - "./preset-manifest-hot-update.md"
-last_verified: "2026-12-15"
+last_verified: "2026-12-18"
 source_revision: "unavailable"
-verified_by: "project-docs 后台增量同步"
+verified_by: "project-docs 增量同步（主代理）"
 verification_scope: "仅静态源码核对"
 invalidated_by:
   - "presets/manifest.json"
@@ -68,20 +71,22 @@ invalidated_by:
   - "src/components/providers/forms/helpers/applyPresetToDraft.ts"
   - "src/lib/presetRegistry.ts"
   - "src/lib/api/preset-sync.ts"
+  - "src/components/providers/forms/ProviderForm.tsx"
+  - "src-tauri/src/mode/controller.rs"
 ---
 
 # 供应商预设模型与编辑页按预设同步
 
 ## 1. 一句话结论
 
-内置源码（`src/config/*ProviderPresets.ts`）仅保留官方与托管 OAuth 基础预设作为合并基线，不再包含任何 Flexem 预设与 Flexem 模型工厂；全部 7 条 Flexem 预设已迁入热更新清单 `presets/manifest.json` 统一维护与下发（搜索别名与排序权重按预设名保留在内置配置中），并在 Flexem GPT 通道统一移除 `gpt-6.2-astra`、主推 `gpt-6.3-astra`。卡片编辑页提供「从预设更新配置」能力，读取内置基线 + 热更新清单合并后的有效预设，允许用户按字段粒度同步到当前编辑草稿并保留个人凭据，同时支持展示当前清单版本与手动刷新。
+内置源码（`src/config/*ProviderPresets.ts`）仅保留官方与托管 OAuth 基础预设作为合并基线，不再包含任何 Flexem 预设与 Flexem 模型工厂；全部 7 条 Flexem 预设已迁入热更新清单 `presets/manifest.json` 统一维护与下发（搜索别名与排序权重按预设名保留在内置配置中），并在 Flexem GPT 通道统一移除 `gpt-6.2-astra`、主推 `gpt-6.3-astra`；两条 Claude Code Flexem 预设自清单 `2026.12.17.1` 起不再声明 `env.ANTHROPIC_MODEL`，默认模型只由模型列表首行决定。卡片编辑页提供「从预设更新配置」能力，读取内置基线 + 热更新清单合并后的有效预设，允许用户按字段粒度同步到当前编辑草稿并保留个人凭据，同时支持展示当前清单版本与手动刷新。
 
 ## 2. 目标与边界
 
 ### 2.1 功能目标
 - **内置与热更新预设分层**：`src/config/claudeProviderPresets.ts`、`src/config/codexProviderPresets.ts`、`src/config/claudeDesktopProviderPresets.ts` 仅保留官方与 OAuth 预设；全部 7 条 Flexem 预设（Claude Code 2 条、Codex 2 条、Claude Desktop 3 条）统一由 `presets/manifest.json` 提供并在同步后按既定相对顺序追加到各应用列表末尾。
 - **Flexem 预设模型收口（已移除 `gpt-6.2-astra` 与 `gemini-3.8-flash`）**：
-  - Claude Code `Flexem-GPT`：`stackModels` 依次为 `gpt-6.3-astra`、`gpt-6.2-sol`、`gpt-6-luna`，默认模型 `ANTHROPIC_MODEL = "gpt-6.3-astra[1m]"`；`Flexem-Claude/Gemini/DS` 保留 9 模型（无 `gemini-3.8-flash`）。
+  - Claude Code `Flexem-GPT`：`stackModels` 依次为 `gpt-6.3-astra`、`gpt-6.2-sol`、`gpt-6-luna`，默认模型为列表首行 `gpt-6.3-astra[1m]`（清单 `2026.12.17.1` 起预设 `env` 不再声明 `ANTHROPIC_MODEL`）；`Flexem-Claude/Gemini/DS` 保留 9 模型（无 `gemini-3.8-flash`），`env` 同样不再声明 `ANTHROPIC_MODEL`，三档 `ANTHROPIC_DEFAULT_*_MODEL` 仍为 `claude-opus-5-5[1m]`。
   - Codex `Flexem-GPT/Gemini/DS(codex)`：`modelCatalog` 移除 `gpt-6.2-astra` 后保留 9 项，默认 `model = "gpt-6-astra"` 不变；`Flexem-Claude` 保留 3 个 Claude 模型。
   - Claude Desktop `Flexem-GPT`：4 条角色路由映射 3 个 GPT 模型（`claude-opus-5 → gpt-6.3-astra`、`claude-fable-5` / `claude-sonnet-5 → gpt-6.2-sol`、`claude-haiku-4-5 → gpt-6-luna`，已删除冗余 `claude-opus-5-r2`）；`Flexem-Claude` 保留直连 3 条同名路由，`Flexem-Claude/Gemini/DS` 保留 9 条路由（无 `claude-opus-5-r6`）。
 - 在卡片编辑模式提供 `ApplyPresetToEditDialog`，支持选择非官方、非 OAuth 的有效预设条目，并逐项勾选要覆盖的字段组。
@@ -108,7 +113,7 @@ invalidated_by:
 1. **入口呈现**：`ProviderForm`（与 `ClaudeDesktopProviderForm`）在编辑态且存在可选非官方/非 OAuth 预设时，渲染 `ApplyPresetToEditDialog`；表单与弹窗通过 `useEffectiveClaudePresets` / `useEffectiveCodexPresets` / `useEffectiveGeminiPresets` / `useEffectiveClaudeDesktopPresets` 消费当前有效预设快照（其中 7 条 Flexem 预设在热更新清单生效后由 `mergeAppPresets` 按迁移前相对顺序追加到各应用末尾）。
 2. **版本展示与刷新**：`ApplyPresetToEditDialog` 读取 `useEffectivePresetMeta` 展示当前预设版本，并可通过 `useRefreshRemotePresets` 拉取最新增量；预设回查统一经 `resolvePresetById` 兼容稳定名称键（`<prefix>:<name>`）与旧下标 ID（`<prefix>-<index>`）。
 3. **预设筛选与勾选**：`ApplyPresetToEditDialog` 通过 `isSelectablePreset` 过滤官方及 OAuth 预设，默认使用 `DEFAULT_PRESET_APPLY_FIELDS`（勾选 `models`、`endpoint`、`identity`，不勾选 `name`）；搜索同时匹配预设显示名、内部名称与热更新 `searchAliases`。
-4. **纯函数草稿合并**：用户确认后，调用 `src/components/providers/forms/helpers/applyPresetToDraft.ts` 中对应的草稿合并函数（`mergeClaudePresetDraft` / `mergeCodexPresetDraft` / `mergeGeminiPresetDraft` / `mergeClaudeDesktopPresetDraft`），生成新快照并回填表单草稿状态。
+4. **纯函数草稿合并**：用户确认后，调用 `src/components/providers/forms/helpers/applyPresetToDraft.ts` 中对应的草稿合并函数（`mergeClaudePresetDraft` / `mergeCodexPresetDraft` / `mergeGeminiPresetDraft` / `mergeClaudeDesktopPresetDraft`），生成新快照并回填表单草稿状态。Claude Code 在勾选 `models` 字段组时随后调用 `syncClaudeConfigFromStackRows(…, omitAnthropicModel = true)` 重建 `modelPicker` / `modelSettings`，不再把列表首行写回 `env.ANTHROPIC_MODEL`（新建卡片选择预设的 `handleSelectPreset` 同理；仅用户手动编辑模型列表时仍写回）。
 5. **手动保存落盘**：用户继续检查或微调后点击表单保存按钮才写入数据库。
 
 ## 5. 异常路径与关键约束
@@ -116,6 +121,7 @@ invalidated_by:
 - **官方与 OAuth 预设隔离**：`isSelectablePreset` 排除 `category === "official"`、`isOfficial`、`requiresOAuth` 及 `github_copilot` / `codex_oauth` 类型预设；若无可用预设则组件不渲染。由于内置静态基线仅保留官方与托管 OAuth 预设，首次安装且完全离线、本地无缓存时，可选预设列表为空（不显示 Flexem 预设及编辑页按预设更新横幅），成功同步清单后恢复。
 - **凭据不丢失不变量**：合并函数在克隆 `settingsConfig` / `auth` 后仅按勾选字段覆盖目标键，原有 API Key、备注与本地代理自定义请求头必须保持不变。
 - **预设来源边界**：弹窗只消费有效预设快照，不直接读取或写入远端清单缓存；远端增量是否生效由 `preset-manifest-hot-update.md` 描述的安全校验与版本仲裁决定。
+- **路由模式投影**：`src-tauri/src/mode/controller.rs` 的 `claude_route_projection` 在卡片带多模型配置（`meta.stackModels` 或 `modelPicker.options`）时，仅当路由卡片自身 `env` 含 `ANTHROPIC_MODEL` 才向 Claude Code `settings.json` 写入该键（值为列表首行模型）；四档别名 `ANTHROPIC_DEFAULT_{HAIKU,SONNET,OPUS,FABLE}_MODEL`（及 `_NAME`）仍指向列表首行。因此新建或应用预设后的 Flexem 卡片在路由模式下不再投影 `ANTHROPIC_MODEL`；已保存且自带该键的旧卡片行为不变。
 
 ## 6. 验证方法与待确认项
 
@@ -125,9 +131,11 @@ invalidated_by:
   - `tests/config/flexemPresets.test.ts`：通过 `tests/utils/presetManifestFixture.ts`（`installRepoPresetManifest()` / `REPO_PRESET_MANIFEST`）注入仓库清单后，验证内置数组无 Flexem、清单合并后 7 条顺序与模型/路由、无 `gpt-6.2-astra` 与 `gemini-3.8-flash`。
   - `tests/config/claudeProviderPresets.test.ts`：验证 Claude Code 内置静态数组仅保留 3 条官方/OAuth 预设且不含 Flexem。
   - `tests/config/presetModelMetadata.test.ts`：因写入 `presetRegistry` 外部 store，在 `vitest.workspace.ts` 中运行于 `NODE_ISOLATED_INCLUDE`，注入仓库清单后校验 `ag.fbox360.com` 1.05M 窗口豁免。
-  - `tests/components/ProviderForm.flexemPresets.test.tsx`、`tests/components/ClaudeDesktopProviderForm.test.tsx`、`tests/components/applyPresetToDraft.test.ts`、`tests/components/PresetHotUpdate.integration.test.tsx`：注入清单后分别验证预设表单接线、Desktop 路由行数（`Flexem-GPT` 为 4 条、`Flexem-Claude/Gemini/DS` 为 9 条）、草稿合并与编辑页应用预设时的 API Key 保留。
+  - `tests/components/ProviderForm.flexemPresets.test.tsx`、`tests/components/ClaudeDesktopProviderForm.test.tsx`、`tests/components/applyPresetToDraft.test.ts`、`tests/components/PresetHotUpdate.integration.test.tsx`：注入清单后分别验证预设表单接线、Desktop 路由行数（`Flexem-GPT` 为 4 条、`Flexem-Claude/Gemini/DS` 为 9 条）、草稿合并与编辑页应用预设时的 API Key 保留；其中 `ProviderForm.flexemPresets.test.tsx`、`applyPresetToDraft.test.ts`、`PresetHotUpdate.integration.test.tsx` 还断言新建卡片与编辑页应用 Flexem Claude Code 预设后 `env` 不含 `ANTHROPIC_MODEL`。
 - 清单校验：`tests/config/presetManifest.test.ts` 与后端 `cargo test --manifest-path src-tauri/Cargo.toml repository_manifest_passes_validation`。
+- 路由模式投影：`cargo test --manifest-path src-tauri/Cargo.toml mode::controller::mode_tests`，其中 `routing_mode_omits_anthropic_model_when_route_card_omits_it` 覆盖卡片 `env` 不含 `ANTHROPIC_MODEL` 时投影不注入该键、四档别名与 `modelPicker` 照常生成。
 
 ### 6.2 待确认项与残余风险
 - 本文档本次仅完成静态源码与配置核对，未在本轮文档维护会话内直接重跑上述前端/Rust 测试或实机拉取远端清单。
-- 预设列表现为内置基线 + 远端增量合并结果；全新离线客户端在首次拉取清单前无 Flexem 预设，已安装旧客户端若保留旧缓存（如 `2026.12.13.2`），将在后台检查（最长约 20 秒）或手动刷新升级至 `2026.12.15.1` 前短暂保留旧预设条目。
+- 预设列表现为内置基线 + 远端增量合并结果；全新离线客户端在首次拉取清单前无 Flexem 预设，已安装旧客户端若保留旧缓存（如 `2026.12.13.2`），将在后台检查（最长约 20 秒）或手动刷新升级至 `2026.12.17.1` 前短暂保留旧预设条目。
+- v4.0.63 的 `ANTHROPIC_MODEL` 删除改造：单测、类型检查与全量 `cargo test` 结果见任务归档 `TaskList/20261217-01-预制供应商热更新ANTHROPIC_MODEL删除改造/03_收尾汇报.md`；安装新版后卡片 JSON 与路由模式 `settings.json` 均不含该键的实机验证尚未执行。
