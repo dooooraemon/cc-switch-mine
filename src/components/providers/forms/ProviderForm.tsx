@@ -259,6 +259,8 @@ const syncClaudeConfigFromStackRows = (
   rawConfig: string,
   previousRows: ClaudeStackModelRow[],
   nextRows: ClaudeStackModelRow[],
+  // 从预设初始化或应用预设更新时不主动写入 env.ANTHROPIC_MODEL，让默认模型只由列表首行决定。
+  omitAnthropicModel = false,
 ): string => {
   let parsed: Record<string, unknown>;
   try {
@@ -344,7 +346,9 @@ const syncClaudeConfigFromStackRows = (
       ? { ...(parsed.env as Record<string, unknown>) }
       : {};
   if (normalized.length > 0) {
-    envObj.ANTHROPIC_MODEL = claudeModelWith1m(normalized[0]);
+    if (!omitAnthropicModel) {
+      envObj.ANTHROPIC_MODEL = claudeModelWith1m(normalized[0]);
+    }
     parsed.env = envObj;
   }
 
@@ -2156,9 +2160,9 @@ function ProviderFormFull({
       preset.claudeSubagentReasoningEffort ?? "",
     );
 
-    // 预设自带模型清单时，把 modelPicker / modelSettings / ANTHROPIC_MODEL 写进当前
-    // 显示中的配置（预设顶层只允许 env，这几项只能由表单生成）。空列表不算自带清单，
-    // 仍按模型映射走。
+    // 预设自带模型清单时，把 modelPicker / modelSettings 写进当前显示中的配置
+    // （预设顶层只允许 env，这几项只能由表单生成），并跳过自动写入 ANTHROPIC_MODEL。
+    // 空列表不算自带清单，仍按模型映射走。
     let settingsConfigJson = JSON.stringify(config, null, 2);
     if (preset.stackModels?.length) {
       const rows = initialClaudeStackRows(preset.stackModels) ?? [];
@@ -2167,6 +2171,7 @@ function ProviderFormFull({
         settingsConfigJson,
         [],
         rows,
+        true,
       );
     } else {
       // Stack 模型是这家自己的：换预设后回到跟着新预设的模型映射。
@@ -2331,6 +2336,7 @@ function ProviderFormFull({
           settingsConfigJson,
           [],
           rows,
+          true,
         );
       } else {
         setClaudeStackRows(null);

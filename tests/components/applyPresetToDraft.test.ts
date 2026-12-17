@@ -59,6 +59,9 @@ describe("applyPresetToDraft", () => {
     expect(
       (next.settingsConfig.env as Record<string, unknown>).ANTHROPIC_BASE_URL,
     ).toBe("https://ag.fbox360.com/v1/codex/responses");
+    expect(
+      (next.settingsConfig.env as Record<string, unknown>).ANTHROPIC_MODEL,
+    ).toBeUndefined();
     expect(next.apiFormat).toBe("openai_responses");
     expect(next.isFullUrl).toBe(true);
     expect(next.stackModels?.map((m) => m.model)).toContain("gpt-6.3-astra");

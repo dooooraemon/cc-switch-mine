@@ -279,6 +279,10 @@ describe("preset hot update integration", () => {
       const editor = screen.getByTestId("json-editor") as HTMLTextAreaElement;
       expect(editor.value).toContain("gpt-hot-model");
       expect(editor.value).toContain("sk-keep-me");
+      const parsed = JSON.parse(editor.value) as {
+        env?: Record<string, unknown>;
+      };
+      expect(parsed.env?.ANTHROPIC_MODEL).toBeUndefined();
     });
   });
 

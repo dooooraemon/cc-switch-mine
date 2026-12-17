@@ -1,9 +1,9 @@
 {
   "schemaVersion": 1,
-  "manifestVersion": "2026.12.15.1",
+  "manifestVersion": "2026.12.17.1",
   "minAppVersion": "4.0.59",
-  "updatedAt": "2026-12-15T12:00:00+08:00",
-  "notes": "移除 Flexem 预设中的 gpt-6.2-astra，并将 Flexem 预设统一迁入热更新清单",
+  "updatedAt": "2026-12-17T17:50:00Z",
+  "notes": "删除 2 条 Flexem Claude Code 预设的 ANTHROPIC_MODEL 键",
   "claude": {
     "upsert": [
       {
@@ -15,7 +15,6 @@
             "ANTHROPIC_BASE_URL": "https://ag.fbox360.com/v1/code/completion",
             "ANTHROPIC_AUTH_TOKEN": "",
             "CLAUDE_CODE_AUTO_MODE_SERVER": "0",
-            "ANTHROPIC_MODEL": "claude-opus-5-5[1m]",
             "CLAUDE_CODE_AUTO_COMPACT_WINDOW": "1000000",
             "ANTHROPIC_DEFAULT_HAIKU_MODEL": "claude-opus-5-5[1m]",
             "ANTHROPIC_DEFAULT_SONNET_MODEL": "claude-opus-5-5[1m]",
@@ -92,7 +91,6 @@
             "ANTHROPIC_BASE_URL": "https://ag.fbox360.com/v1/codex/responses",
             "ANTHROPIC_AUTH_TOKEN": "",
             "CLAUDE_CODE_AUTO_MODE_SERVER": "0",
-            "ANTHROPIC_MODEL": "gpt-6.3-astra[1m]",
             "CLAUDE_CODE_AUTO_COMPACT_WINDOW": "1000000",
             "CLAUDE_CODE_SUBAGENT_MODEL": "deepseek-flash[1m]",
             "CLAUDE_CODE_SUBAGENT_MODEL_FORCE": "1"

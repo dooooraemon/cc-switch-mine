@@ -180,7 +180,7 @@ describe("Flexem presets - Claude Code", () => {
     const env = (preset.settingsConfig as { env: Record<string, string> }).env;
     expect(env.ANTHROPIC_BASE_URL).toBe(CLAUDE_URL);
     expect(env.ANTHROPIC_AUTH_TOKEN).toBe("");
-    expect(env.ANTHROPIC_MODEL).toBe("claude-opus-5-5[1m]");
+    expect(env.ANTHROPIC_MODEL).toBeUndefined();
     expect(env.CLAUDE_CODE_AUTO_COMPACT_WINDOW).toBe("1000000");
     expect(preset.category).toBe("third_party");
     expect(preset.apiFormat).toBeUndefined();
@@ -208,7 +208,7 @@ describe("Flexem presets - Claude Code", () => {
     const env = (preset.settingsConfig as { env: Record<string, string> }).env;
     expect(env.ANTHROPIC_BASE_URL).toBe(MULTI_URL);
     expect(env.ANTHROPIC_AUTH_TOKEN).toBe("");
-    expect(env.ANTHROPIC_MODEL).toBe("gpt-6.3-astra[1m]");
+    expect(env.ANTHROPIC_MODEL).toBeUndefined();
     expect(env.CLAUDE_CODE_SUBAGENT_MODEL).toBe("deepseek-flash[1m]");
     expect(env.CLAUDE_CODE_SUBAGENT_MODEL_FORCE).toBe("1");
     expect(env.CLAUDE_CODE_FORK_SUBAGENT).toBeUndefined();

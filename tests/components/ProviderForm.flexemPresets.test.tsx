@@ -131,7 +131,7 @@ describe("Flexem 预设接线", () => {
       modelPicker?: { options: Array<{ model: string }> };
       modelSettings?: Record<string, { autoCompactWindow?: number }>;
     };
-    expect(config.env.ANTHROPIC_MODEL).toBe("gpt-6.3-astra[1m]");
+    expect(config.env.ANTHROPIC_MODEL).toBeUndefined();
     expect(config.modelPicker?.options).toHaveLength(3);
     expect(config.modelPicker?.options[0].model).toBe("gpt-6.3-astra[1m]");
     expect(config.modelSettings?.["gpt-6.3-astra[1m]"]).toEqual({
@@ -149,8 +149,10 @@ describe("Flexem 预设接线", () => {
     expect(values.meta?.isFullUrl).toBeUndefined();
     expect(values.meta?.claudeSubagentReasoningEffort).toBeUndefined();
     const config = JSON.parse(values.settingsConfig) as {
+      env?: Record<string, string>;
       modelPicker?: { options: Array<{ model: string }> };
     };
+    expect(config.env?.ANTHROPIC_MODEL).toBeUndefined();
     expect(config.modelPicker?.options.map((option) => option.model)).toEqual([
       "claude-opus-5-5[1m]",
       "claude-fable-5-2[1m]",
@@ -205,5 +207,53 @@ describe("Flexem 预设接线", () => {
     };
     expect(config.env?.ANTHROPIC_BASE_URL).toBe("https://custom.example.com");
     expect(config.modelPicker).toBeUndefined();
+  });
+
+  it("编辑页应用 Flexem 预设更新时删除旧的 ANTHROPIC_MODEL 且不再写入", async () => {
+    const onSubmit = vi.fn();
+    render(
+      <QueryClientProvider client={createTestQueryClient()}>
+        <ProviderForm
+          appId="claude"
+          providerId="flexem-gpt-existing"
+          submitLabel={SUBMIT_LABEL}
+          onSubmit={onSubmit}
+          onCancel={vi.fn()}
+          initialData={{
+            name: "Flexem-GPT",
+            websiteUrl: "https://chat.fbox360.com/",
+            category: "third_party",
+            settingsConfig: {
+              env: {
+                ANTHROPIC_BASE_URL: "https://ag.fbox360.com/v1/codex/responses",
+                ANTHROPIC_AUTH_TOKEN: TEST_API_KEY,
+                ANTHROPIC_MODEL: "gpt-6.2-astra[1m]",
+              },
+            },
+            meta: { apiFormat: "openai_responses", isFullUrl: true },
+          }}
+        />
+      </QueryClientProvider>,
+    );
+
+    fireEvent.click(screen.getByRole("button", { name: "选择预设更新" }));
+    fireEvent.click(await screen.findByRole("button", { name: /Flexem-GPT/ }));
+    fireEvent.click(screen.getByRole("button", { name: "应用到草稿" }));
+
+    fireEvent.click(screen.getByRole("button", { name: SUBMIT_LABEL }));
+    await waitFor(() => expect(onSubmit).toHaveBeenCalledTimes(1));
+
+    const values = onSubmit.mock.calls[0][0] as ProviderFormValues;
+    const config = JSON.parse(values.settingsConfig) as {
+      env: Record<string, string>;
+      modelPicker?: { options: Array<{ model: string }> };
+      modelSettings?: Record<string, { autoCompactWindow?: number }>;
+    };
+    expect(config.env.ANTHROPIC_AUTH_TOKEN).toBe(TEST_API_KEY);
+    expect(config.env.ANTHROPIC_MODEL).toBeUndefined();
+    expect(config.modelPicker?.options[0]?.model).toBe("gpt-6.3-astra[1m]");
+    expect(config.modelSettings?.["gpt-6.3-astra[1m]"]).toEqual({
+      autoCompactWindow: 850000,
+    });
   });
 });

@@ -4277,6 +4277,85 @@ async fn routing_mode_writes_the_route_cards_whole_config_and_multi_model_picker
 
 #[tokio::test]
 #[serial]
+async fn routing_mode_omits_anthropic_model_when_route_card_omits_it() {
+    let _home = Home::new();
+    seed_settings(USER_SETTINGS);
+
+    let mut route_card = Provider::with_id(
+        "flexem-no-model".to_string(),
+        "Flexem-GPT".to_string(),
+        json!({
+            "env": {
+                "ANTHROPIC_BASE_URL": "https://ag.fbox360.com/v1/codex/responses",
+                "ANTHROPIC_AUTH_TOKEN": "sk-flexem"
+            }
+        }),
+        None,
+    );
+    route_card.meta = Some(crate::provider::ProviderMeta {
+        stack_models: serde_json::from_value(json!([
+            { "model": "gpt-6.3-astra", "displayName": "gpt-6.3-astra", "oneM": true, "autoCompactWindow": 850000 },
+            { "model": "gpt-6.2-sol", "displayName": "gpt-6.2-sol", "oneM": true, "autoCompactWindow": 850000 }
+        ]))
+        .unwrap(),
+        ..Default::default()
+    });
+
+    let state = state_with(
+        AppType::Claude,
+        &[
+            claude("a", "https://a.example", json!({})),
+            multi_model_route_card("company"),
+            route_card,
+        ],
+        "a",
+    )
+    .await;
+
+    // 先以含 ANTHROPIC_MODEL 的多模型卡进入路由模式，确认 live 存在旧值；
+    // 再切换到不含 ANTHROPIC_MODEL 的卡片，验证路由模式既不注入也清除 live 遗留旧值。
+    ProviderService::switch(&state, AppType::Claude, "company").expect("direct company");
+    enter(&state, &AppType::Claude, false)
+        .await
+        .expect("routing company");
+    assert_eq!(settings()["env"]["ANTHROPIC_MODEL"], "gemini-3-pro");
+
+    {
+        let _guard = lock_settled(&state, &AppType::Claude).await.unwrap();
+        switch_route_for_failover_locked(&state, &AppType::Claude, "flexem-no-model")
+            .await
+            .expect("switch route to flexem-no-model");
+    }
+
+    let live = settings();
+    let env = live["env"].as_object().expect("env object");
+    assert!(
+        !env.contains_key("ANTHROPIC_MODEL"),
+        "card env omitted ANTHROPIC_MODEL, so route projection must not inject it or leave stale value: {live}"
+    );
+    for role in ["HAIKU", "SONNET", "OPUS", "FABLE"] {
+        assert_eq!(
+            env.get(&format!("ANTHROPIC_DEFAULT_{role}_MODEL")),
+            Some(&json!("gpt-6.3-astra[1m]"))
+        );
+        assert_eq!(
+            env.get(&format!("ANTHROPIC_DEFAULT_{role}_MODEL_NAME")),
+            Some(&json!("gpt-6.3-astra"))
+        );
+    }
+    assert_eq!(
+        live[CLAUDE_MODEL_PICKER]["options"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|row| row["model"].as_str().unwrap())
+            .collect::<Vec<_>>(),
+        vec!["gpt-6.3-astra[1m]", "gpt-6.2-sol[1m]"]
+    );
+}
+
+#[tokio::test]
+#[serial]
 async fn routing_mode_only_non_floor_changes_trigger_a_rewrite() {
     let _home = Home::new();
     seed_settings(USER_SETTINGS);
