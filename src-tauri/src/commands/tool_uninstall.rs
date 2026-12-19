@@ -145,18 +145,10 @@ pub(super) fn uninstall(
     if current.native {
         remove_native_files(inst, &removals)?;
     } else {
-        run_package_uninstall(&current.command, progress)?;
+        run_confirmed_tool_command(&current.command, "tool_uninstall", progress)?;
     }
     // Some managers return zero even if the selected package was not removed.
     verify_removed(tool, &current.path)
-}
-
-fn run_package_uninstall(command: &str, progress: &ToolLifecycleProgress) -> Result<(), String> {
-    #[cfg(target_os = "windows")]
-    let batch = format!("@chcp 65001>nul\r\n@echo off\r\ncall {command}\r\nexit /b %errorlevel%");
-    #[cfg(target_os = "windows")]
-    let command = batch.as_str();
-    run_tool_lifecycle_silently(command, "tool_uninstall", progress)
 }
 
 fn validate_confirmed_plan(
@@ -182,6 +174,14 @@ fn verify_removed(tool: &str, path: &str) -> Result<(), String> {
 }
 
 fn brew_uninstall_command(tool: &str, real: &str) -> Result<Option<String>, String> {
+    Ok(verified_brew(tool, real)?
+        .map(|(brew, flag, token)| format!("{} uninstall {flag} {}", quote(&brew), quote(token))))
+}
+
+pub(super) fn verified_brew<'a>(
+    tool: &str,
+    real: &'a str,
+) -> Result<Option<(String, &'static str, &'a str)>, String> {
     for (marker, flag) in [("/Caskroom/", "--cask"), ("/Cellar/", "--formula")] {
         if let Some((prefix, rest)) = real.split_once(marker) {
             let token = rest.split('/').next().unwrap_or_default();
@@ -202,11 +202,7 @@ fn brew_uninstall_command(tool: &str, real: &str) -> Result<Option<String>, Stri
             if !Path::new(&brew).is_file() {
                 return Err(format!("Cannot find the Homebrew executable at {brew}. Use the original package manager to uninstall this application."));
             }
-            return Ok(Some(format!(
-                "{} uninstall {flag} {}",
-                quote(&brew),
-                quote(token)
-            )));
+            return Ok(Some((brew, flag, token)));
         }
     }
     Ok(None)
@@ -225,7 +221,7 @@ fn package_uninstall_command(
     Ok(node_package_uninstall_command(tool, inst))
 }
 
-fn quote(value: &str) -> String {
+pub(super) fn quote(value: &str) -> String {
     #[cfg(target_os = "windows")]
     {
         win_quote_path_for_batch(value)
@@ -308,7 +304,10 @@ fn npm_prefix_for_package(
     (owns_target || owns_shim).then(|| prefix.to_path_buf())
 }
 
-fn node_package_uninstall_command(tool: &str, inst: &ToolInstallation) -> Option<String> {
+pub(super) fn verified_npm(
+    tool: &str,
+    inst: &ToolInstallation,
+) -> Option<(&'static str, PathBuf, String)> {
     // A source badge or a sibling manager is not proof of package ownership.
     // pnpm/Bun commands remain available manually for the clients that document
     // them; until their global roots are verified, do not guess or fall back to npm.
@@ -336,21 +335,30 @@ fn node_package_uninstall_command(tool: &str, inst: &ToolInstallation) -> Option
             path.to_string_lossy().into_owned()
         })
     })?;
+    Some((package, prefix, npm))
+}
+
+pub(super) fn npm_command(npm: &str, prefix: &Path, args: &str, package: &str) -> String {
     let command = format!(
-        "{} uninstall -g --prefix {} {package}",
-        quote(&npm),
+        "{} {args} -g --prefix {} {package}",
+        quote(npm),
         quote(&prefix.to_string_lossy())
     );
     #[cfg(not(target_os = "windows"))]
-    let command = if Path::new(&npm).is_absolute() {
-        format!("PATH={}:\"$PATH\" {command}", quote(&parent_dir(&npm)))
+    let command = if Path::new(npm).is_absolute() {
+        format!("PATH={}:\"$PATH\" {command}", quote(&parent_dir(npm)))
     } else {
         command
     };
-    Some(command)
+    command
 }
 
-fn known_native_install(tool: &str, inst: &ToolInstallation) -> bool {
+fn node_package_uninstall_command(tool: &str, inst: &ToolInstallation) -> Option<String> {
+    let (package, prefix, npm) = verified_npm(tool, inst)?;
+    Some(npm_command(&npm, &prefix, "uninstall", package))
+}
+
+pub(super) fn known_native_install(tool: &str, inst: &ToolInstallation) -> bool {
     if inst.source != "system" {
         return false;
     }
@@ -676,6 +684,95 @@ mod tests {
     }
 
     #[test]
+    #[serial_test::serial]
+    fn selected_update_only_calls_the_confirmed_npm_and_rechecks_ownership() {
+        let home = crate::test_support::TestHome::new();
+        let fixture = |name: &str, default| {
+            let root = home.path().join(name);
+            let (entry, package) = if cfg!(windows) {
+                (
+                    root.join("codex.cmd"),
+                    root.join("node_modules/@openai/codex"),
+                )
+            } else {
+                (
+                    root.join("bin/codex"),
+                    root.join("lib/node_modules/@openai/codex"),
+                )
+            };
+            std::fs::create_dir_all(&package).unwrap();
+            std::fs::create_dir_all(entry.parent().unwrap()).unwrap();
+            std::fs::write(package.join("package.json"), r#"{"name":"@openai/codex"}"#).unwrap();
+            #[cfg(windows)]
+            std::fs::write(
+                &entry,
+                r#"node "%~dp0\node_modules\@openai\codex\codex.js""#,
+            )
+            .unwrap();
+            #[cfg(unix)]
+            {
+                std::fs::write(package.join("codex.js"), "").unwrap();
+                std::os::unix::fs::symlink(package.join("codex.js"), &entry).unwrap();
+            }
+            let npm = write_fixture_npm(&entry);
+            #[cfg(windows)]
+            std::fs::write(&npm, "@echo %* > \"%~dp0args.txt\"\r\n").unwrap();
+            #[cfg(unix)]
+            {
+                use std::os::unix::fs::PermissionsExt;
+                std::fs::write(&npm, "#!/bin/sh\necho \"$@\" > \"${0%/*}/args.txt\"\n").unwrap();
+                std::fs::set_permissions(&npm, std::fs::Permissions::from_mode(0o755)).unwrap();
+            }
+            ToolInstallation {
+                is_path_default: default,
+                runnable: true,
+                version: Some("1.0.0".into()),
+                ..installation(&entry)
+            }
+        };
+        let mut installs = [fixture("first", true), fixture("second copy", false)];
+        let plan = plan_selected_tool_update("codex", &installs[1]).unwrap();
+        let current = matching_tool_update_plan("codex", &installs, &plan).unwrap();
+        let marker = |inst: &ToolInstallation| Path::new(&inst.path).with_file_name("args.txt");
+        let manager =
+            Path::new(&plan.path).with_file_name(if cfg!(windows) { "npm.cmd" } else { "npm" });
+        assert!(current.command.contains(&quote(&manager.to_string_lossy())));
+        run_confirmed_tool_command(
+            &current.command,
+            "tool_update",
+            &ToolLifecycleProgress::noop(),
+        )
+        .unwrap();
+        assert!(!marker(&installs[0]).exists());
+        let args = std::fs::read_to_string(marker(&installs[1])).unwrap();
+        assert_eq!(
+            args.trim().replace('"', ""),
+            format!(
+                "i -g --prefix {} @openai/codex@latest",
+                home.path().join("second copy").display()
+            )
+        );
+        assert!(matching_tool_update_plan("codex", &installs[..1], &plan).is_err());
+        for mutate in [
+            |p: &mut ToolUpdatePlan| p.command.push_str(" --force"),
+            |p: &mut ToolUpdatePlan| p.real_path.push_str("-other"),
+            |p: &mut ToolUpdatePlan| p.version = None,
+            |p: &mut ToolUpdatePlan| p.tool = "claude".into(),
+        ] {
+            let mut changed = plan.clone();
+            mutate(&mut changed);
+            assert!(matching_tool_update_plan("codex", &installs, &changed).is_err());
+        }
+        for source in ["vscode", "desktop", "wsl", "unknown"] {
+            installs[1].source = source.into();
+            assert!(matching_tool_update_plan("codex", &installs, &plan).is_err());
+        }
+        installs[1].source = "system".into();
+        installs[1].version = Some("1.1.0-beta.1".into());
+        assert!(plan_selected_tool_update("codex", &installs[1]).is_none());
+    }
+
+    #[test]
     fn npm_uninstall_uses_verified_package_and_exact_prefix() {
         let temp = tempfile::tempdir().unwrap();
         let prefix = temp.path().join("custom npm prefix");
@@ -772,8 +869,12 @@ mod tests {
             assert!(!plan.command.contains(r"\\?\"));
             assert!(!marker.exists(), "planning must not execute npm");
 
-            run_package_uninstall(&plan.command, &ToolLifecycleProgress::noop())
-                .expect("PATH npm.cmd should execute via batch call");
+            run_confirmed_tool_command(
+                &plan.command,
+                "tool_uninstall",
+                &ToolLifecycleProgress::noop(),
+            )
+            .expect("PATH npm.cmd should execute via batch call");
             assert_eq!(std::fs::read_to_string(marker).unwrap().trim(), arguments);
             return;
         }

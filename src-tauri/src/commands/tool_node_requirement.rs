@@ -20,13 +20,23 @@ pub(super) async fn update_node_gap(
     tool: &str,
     target: &str,
 ) -> Option<NodeRequirementGap> {
+    update_node_gap_for(client, tool, target, None).await
+}
+
+async fn update_node_gap_for(
+    client: &reqwest::Client,
+    tool: &str,
+    target: &str,
+    plan: Option<&ToolUpdatePlan>,
+) -> Option<NodeRequirementGap> {
     let package = npm_package_for_version(tool, Some(target))?.name;
     #[cfg(target_os = "windows")]
     if wsl_distro_for_tool(tool).is_some() {
         return None;
     }
     let owned = tool.to_string();
-    let current = tokio::task::spawn_blocking(move || update_node_version(&owned))
+    let plan = plan.cloned();
+    let current = tokio::task::spawn_blocking(move || update_node_version(&owned, plan.as_ref()))
         .await
         .ok()??;
     let required = fetch_engines_node(client, package, target).await?;
@@ -37,7 +47,13 @@ pub(super) async fn update_node_gap(
 }
 
 /// 执行升级前的检查：目标是 `latest`（`npm i -g <pkg>@latest` 与各家 self-update 的稳定通道）。
-pub(super) async fn ensure_update_node(tool: &str) -> Result<(), String> {
+pub(super) async fn ensure_update_node(
+    tool: &str,
+    plan: Option<&ToolUpdatePlan>,
+) -> Result<(), String> {
+    if plan.is_some_and(|plan| plan.source != "npm") {
+        return Ok(());
+    }
     let Some(package) = tool_spec(tool).npm_package else {
         return Ok(());
     };
@@ -48,7 +64,14 @@ pub(super) async fn ensure_update_node(tool: &str) -> Result<(), String> {
     else {
         return Ok(());
     };
-    match update_node_gap(&client, tool, &latest).await {
+    if let Some(version) = plan.and_then(|p| p.version.as_deref()) {
+        if compare_semver(version, &latest) == Some(std::cmp::Ordering::Greater) {
+            return Err(format!(
+                "所选副本 {version} 高于 npm 稳定版 {latest}，已取消升级以防降级。"
+            ));
+        }
+    }
+    match update_node_gap_for(&client, tool, &latest, plan).await {
         Some(gap) => {
             let name = tool_spec(tool).display_name;
             Err(format!(
@@ -62,8 +85,17 @@ pub(super) async fn ensure_update_node(tool: &str) -> Result<(), String> {
 
 /// 升级默认那处时用到的 node 版本：与锚定升级同源，先找安装旁边的 node，再按 PATH 找。
 /// 默认那处不由 node 运行（原生二进制、Homebrew 管、bun）时返回 None。
-fn update_node_version(tool: &str) -> Option<String> {
+fn update_node_version(tool: &str, plan: Option<&ToolUpdatePlan>) -> Option<String> {
     let installs = enumerate_tool_installations(tool);
+    if let Some(plan) = plan {
+        // 只从本次枚举和归属校验取得 npm 路径，不能从 IPC 参数启动 Node。
+        let inst = installs.iter().find(|inst| inst.path == plan.path)?;
+        if &plan_selected_tool_update(tool, inst)? != plan {
+            return None;
+        }
+        let (_, _, npm) = tool_uninstall::verified_npm(tool, inst)?;
+        return node_version_next_to(&npm);
+    }
     let inst = default_install(&installs)?;
     let real = inst.real.to_string_lossy();
     if !real.replace('\\', "/").contains("/node_modules/")
@@ -77,7 +109,11 @@ fn update_node_version(tool: &str) -> Option<String> {
         return None;
     }
 
-    let sibling = Path::new(&inst.path)
+    node_version_next_to(&inst.path)
+}
+
+fn node_version_next_to(entry: &str) -> Option<String> {
+    let sibling = Path::new(entry)
         .parent()
         .map(|dir| {
             dir.join(if cfg!(target_os = "windows") {

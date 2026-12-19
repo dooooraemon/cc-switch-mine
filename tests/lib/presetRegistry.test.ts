@@ -205,6 +205,22 @@ describe("effective preset registry", () => {
 });
 
 describe("common probe model groups", () => {
+  it("includes Helium without a remote manifest and deduplicates remote candidates", () => {
+    resetRemotePresetsStore();
+    const helium = () =>
+      getCommonProbeModelGroups()
+        .flatMap((group) => group.models)
+        .filter((model) => model === "gemini-helium");
+    expect(helium()).toEqual(["gemini-helium"]);
+    setRemotePresetsPayload(
+      makePayload({
+        schemaVersion: 1,
+        manifestVersion: "2026.12.19.1",
+        commonProbeModels: { gemini: ["gemini-helium", "gemini-helium"] },
+      }),
+    );
+    expect(helium()).toEqual(["gemini-helium"]);
+  });
   it("merges remote groups with aliases, auto-classification and dedupe", () => {
     setRemotePresetsPayload(
       makePayload({

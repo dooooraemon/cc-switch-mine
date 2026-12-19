@@ -142,10 +142,10 @@ describe("Flexem 预设接线", () => {
     });
   });
 
-  it("Flexem-Claude/Gemini/DS 不带完整 URL、无子代理思考强度，带 9 个模型", async () => {
+  it("Flexem-Claude/Gemini/DS 不带完整 URL、无子代理思考强度，带 10 个模型", async () => {
     const values = await submitPreset("Flexem-Claude/Gemini/DS");
 
-    expect(values.meta?.stackModels).toHaveLength(9);
+    expect(values.meta?.stackModels).toHaveLength(10);
     expect(values.meta?.isFullUrl).toBeUndefined();
     expect(values.meta?.claudeSubagentReasoningEffort).toBeUndefined();
     const config = JSON.parse(values.settingsConfig) as {
@@ -157,12 +157,13 @@ describe("Flexem 预设接线", () => {
       "claude-opus-5-5[1m]",
       "claude-fable-5-2[1m]",
       "claude-sonnet-5-5[1m]",
-      "gemini-4-hydrogen[1m]",
-      "gemini-4-neon[1m]",
-      "gemini-4-carbon[1m]",
       "gemini-4-argon[1m]",
-      "deepseek-flash[1m]",
+      "gemini-4-carbon[1m]",
+      "gemini-4-neon[1m]",
+      "gemini-helium[1m]",
+      "gemini-4-hydrogen[1m]",
       "deepseek-v4-pro[1m]",
+      "deepseek-flash[1m]",
     ]);
   });
 
@@ -209,7 +210,7 @@ describe("Flexem 预设接线", () => {
     expect(config.modelPicker).toBeUndefined();
   });
 
-  it("编辑页应用 Flexem 预设更新时删除旧的 ANTHROPIC_MODEL 且不再写入", async () => {
+  async function syncPreset(preset: RegExp) {
     const onSubmit = vi.fn();
     render(
       <QueryClientProvider client={createTestQueryClient()}>
@@ -237,7 +238,7 @@ describe("Flexem 预设接线", () => {
     );
 
     fireEvent.click(screen.getByRole("button", { name: "选择预设更新" }));
-    fireEvent.click(await screen.findByRole("button", { name: /Flexem-GPT/ }));
+    fireEvent.click(await screen.findByRole("button", { name: preset }));
     fireEvent.click(screen.getByRole("button", { name: "应用到草稿" }));
 
     fireEvent.click(screen.getByRole("button", { name: SUBMIT_LABEL }));
@@ -251,9 +252,21 @@ describe("Flexem 预设接线", () => {
     };
     expect(config.env.ANTHROPIC_AUTH_TOKEN).toBe(TEST_API_KEY);
     expect(config.env.ANTHROPIC_MODEL).toBeUndefined();
+    return config;
+  }
+
+  it("编辑页应用 Flexem 预设更新时删除旧的 ANTHROPIC_MODEL 且不再写入", async () => {
+    const config = await syncPreset(/Flexem-GPT/);
     expect(config.modelPicker?.options[0]?.model).toBe("gpt-6.3-astra[1m]");
     expect(config.modelSettings?.["gpt-6.3-astra[1m]"]).toEqual({
       autoCompactWindow: 850000,
     });
+  });
+
+  it("同步混合预设后 Opus 5.5 仍为首选，列表包含 Helium", async () => {
+    const config = await syncPreset(/Flexem-Claude\/Gemini\/DS/);
+    const models = config.modelPicker?.options.map(({ model }) => model);
+    expect(models?.[0]).toBe("claude-opus-5-5[1m]");
+    expect(models).toContain("gemini-helium[1m]");
   });
 });

@@ -76,19 +76,19 @@ fn direct_effort_levels(id: &str, openai: bool) -> &'static [&'static str] {
     }
 }
 
-/// [`DIRECT_EFFORT_MODELS`] 的模型选项，深链接导入时自动补上；其他模型返回 `None`。和前端选预设
+/// Gemini Helium 及 [`DIRECT_EFFORT_MODELS`] 的模型选项，深链接导入时自动补上；其他模型返回 `None`。和前端选预设
 /// 的 `src/utils/deepLinkConfigPreview.ts` 是同一份数据（`tests/config/agyGemini4Models.json`
 /// 比对）。
 pub fn gemini_4_model_options(id: &str) -> Option<Value> {
     let max_output = match id {
-        "gemini-4-hydrogen" | "gemini-4-neon" => 65536,
+        "gemini-helium" | "gemini-4-hydrogen" | "gemini-4-neon" => 65536,
         _ if DIRECT_EFFORT_MODELS.contains(&id) => 32768,
         _ => return None,
     };
     Some(json!({
         "maxTokens": 1048576,
         "maxOutputTokens": max_output,
-        "effortVariants": direct_effort_levels(id, false),
+        "effortVariants": if id == "gemini-helium" { &GENAI_EFFORT_LEVELS[..] } else { direct_effort_levels(id, false) },
         "supportsImages": true,
     }))
 }
@@ -877,6 +877,35 @@ mod tests {
     }
 
     #[test]
+    fn helium_efforts_are_route_only_and_explicit_options_win() {
+        assert!(direct_effort_levels("gemini-helium", false).is_empty());
+        for levels in [json!(["low", "medium", "high", "xhigh"]), json!(["xhigh"])] {
+            let mut options = gemini_4_model_options("gemini-helium").unwrap();
+            options["effortVariants"] = levels.clone();
+            let direct = AgyProjection::of(
+                &relay(json!({"wireProtocol": WIRE_GENAI,
+                "models": ["gemini-helium"], "modelOptions": {"gemini-helium": options}})),
+                false,
+            );
+            assert_eq!(direct.top["models"]["list"][0]["modelId"], "gemini-helium");
+            assert_eq!(direct.top["models"]["list"].as_array().unwrap().len(), 1);
+            let ids: Vec<_> = direct.route_models.as_ref().unwrap()["list"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .map(|m| m["modelId"].as_str().unwrap())
+                .collect();
+            let expected: Vec<_> = levels
+                .as_array()
+                .unwrap()
+                .iter()
+                .map(|l| format!("gemini-helium@effort-{}", l.as_str().unwrap()))
+                .collect();
+            assert_eq!(ids, expected);
+        }
+    }
+
+    #[test]
     fn gemini_4_publishes_suffixed_levels_when_direct() {
         let direct = |protocol: &str, gateway: Value| {
             let mut row = relay(gateway);
@@ -955,6 +984,7 @@ mod tests {
             Path::new(env!("CARGO_MANIFEST_DIR")).join("../tests/config/agyGemini4Models.json");
         let all: Map<String, Value> = DIRECT_EFFORT_MODELS
             .iter()
+            .chain(std::iter::once(&"gemini-helium"))
             .map(|id| (id.to_string(), gemini_4_model_options(id).unwrap()))
             .collect();
         let expected = serde_json::to_string_pretty(&all).unwrap() + "\n";

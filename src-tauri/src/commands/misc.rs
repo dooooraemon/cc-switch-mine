@@ -437,6 +437,17 @@ impl ToolLifecycleCoordinator {
 static TOOL_LIFECYCLE: LazyLock<ToolLifecycleCoordinator> =
     LazyLock::new(ToolLifecycleCoordinator::default);
 
+/// 指定副本的确认快照。前端回传的命令只用于比对。
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub struct ToolUpdatePlan {
+    tool: String,
+    path: String,
+    real_path: String,
+    version: Option<String>,
+    source: String,
+    command: String,
+}
+
 /// Display-only plan. Execution regenerates it under the lifecycle lock and rejects changes.
 #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct ToolUninstallPlan {
@@ -484,12 +495,22 @@ pub async fn run_tool_lifecycle_action(
     action: String,
     wsl_shell_by_tool: Option<HashMap<String, WslShellPreferenceInput>>,
     uninstall_plan: Option<ToolUninstallPlan>,
+    update_plan: Option<ToolUpdatePlan>,
 ) -> Result<(), String> {
     let requested = normalize_requested_tools(&tools);
     if requested.is_empty() {
         return Err("No supported tools selected".to_string());
     }
 
+    if let Some(plan) = &update_plan {
+        if action != "update"
+            || uninstall_plan.is_some()
+            || tools.len() != 1
+            || requested[0] != plan.tool
+        {
+            return Err("The update plan does not match the selected action or tool.".into());
+        }
+    }
     if action == "uninstall" {
         let plan = uninstall_plan.ok_or("Preview the uninstall plan before confirming.")?;
         if requested.len() != 1 || requested[0] != plan.tool {
@@ -517,7 +538,7 @@ pub async fn run_tool_lifecycle_action(
     let action = ToolLifecycleAction::from_str(&action)?;
     if matches!(action, ToolLifecycleAction::Update) {
         for tool in &requested {
-            tool_node_requirement::ensure_update_node(tool).await?;
+            tool_node_requirement::ensure_update_node(tool, update_plan.as_ref()).await?;
         }
     }
 
@@ -536,6 +557,12 @@ pub async fn run_tool_lifecycle_action(
             move || queued.queued(),
             move |tools| {
                 progress.running();
+                if let Some(plan) = &update_plan {
+                    let tool = tools[0];
+                    let current =
+                        matching_tool_update_plan(tool, &enumerate_tool_installations(tool), plan)?;
+                    return run_confirmed_tool_command(&current.command, label, &progress);
+                }
                 let command_line =
                     build_tool_lifecycle_command(tools, action, wsl_shell_by_tool.as_ref())?;
                 run_tool_lifecycle_silently(&command_line, label, &progress)
@@ -547,6 +574,19 @@ pub async fn run_tool_lifecycle_action(
         crate::services::provider::codex_official_models::recheck_bundled_after_upgrade();
     }
     result
+}
+
+/// 已核验的单条副本升级或卸载命令，保留批处理退出码。
+fn run_confirmed_tool_command(
+    command: &str,
+    label: &str,
+    progress: &ToolLifecycleProgress,
+) -> Result<(), String> {
+    #[cfg(target_os = "windows")]
+    let batch = format!("@chcp 65001>nul\r\n@echo off\r\ncall {command}\r\nexit /b %errorlevel%");
+    #[cfg(target_os = "windows")]
+    let command = batch.as_str();
+    run_tool_lifecycle_silently(command, label, progress)
 }
 
 /// 静默执行工具安装/更新脚本：直接捕获子进程输出并阻塞到命令真正结束，
@@ -936,6 +976,7 @@ pub(super) fn windows_shell_compatible_path(path: &Path) -> std::path::PathBuf {
 #[derive(Debug, serde::Serialize)]
 pub struct ToolInstallationReport {
     tool: String,
+    update_plans: Vec<ToolUpdatePlan>,
     /// 该工具枚举到的所有安装。
     installs: Vec<ToolInstallation>,
     /// 严阈值：≥2 且(版本分歧或运行态混合)。诊断按钮/自动补诊据此展示冲突。
@@ -977,6 +1018,10 @@ pub async fn probe_tool_installations(
                 let is_conflict = is_conflicting(&installs);
                 ToolInstallationReport {
                     tool: tool.to_string(),
+                    update_plans: installs
+                        .iter()
+                        .filter_map(|inst| plan_selected_tool_update(tool, inst))
+                        .collect(),
                     installs,
                     is_conflict,
                     needs_confirmation,

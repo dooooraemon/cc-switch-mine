@@ -692,6 +692,7 @@ export function AppsPage() {
       <ToolUpgradeConfirmDialog
         isOpen={tools.pendingUpgrade !== null}
         plans={tools.pendingUpgrade?.plans ?? []}
+        updatePlan={tools.pendingUpgrade?.updatePlan}
         displayName={toolDisplayName}
         onConfirm={tools.handleConfirmUpgrade}
         onCancel={tools.handleCancelUpgrade}
@@ -1020,8 +1021,30 @@ function ToolRow({
         </div>
         <ul className="space-y-1">
           {installs.map((install) => (
-            <li key={install.path}>
-              <ToolInstallRow inst={install} />
+            <li key={install.path} className="flex items-center gap-2">
+              <div className="min-w-0 flex-1">
+                <ToolInstallRow inst={install} />
+              </div>
+              <Button
+                size="sm"
+                variant="outline"
+                className="h-6 shrink-0 px-2 text-caption"
+                disabled={
+                  isBusy ||
+                  isVersionLoading ||
+                  info?.env_type === "wsl" ||
+                  report?.is_wsl === true ||
+                  ["vscode", "desktop"].includes(install.source)
+                }
+                aria-label={t("settings.toolUpdateCopy") + " " + install.path}
+                onClick={() =>
+                  void tools.handleRunToolAction([tool], "update", {
+                    updatePath: install.path,
+                  })
+                }
+              >
+                {t("settings.toolUpdateCopy")}
+              </Button>
             </li>
           ))}
         </ul>

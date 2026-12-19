@@ -71,7 +71,7 @@ related_documents:
 last_verified: "2026-12-19"
 source_revision: "unavailable"
 verified_by: "project-docs 后台增量同步"
-verification_scope: "仅静态源码核对；2026-12-19 增量核对升级目标、版本来源与托管保护，未重跑全篇验证"
+verification_scope: "2026-12-19 仅增量静态核对；测试结论引用任务归档，未重跑或进行实机验证"
 invalidated_by:
   - "src-tauri/src/vscode_cli.rs"
   - "src-tauri/src/commands/tool_discovery.rs"
@@ -190,8 +190,13 @@ invalidated_by:
 
 ## 7. 上游同步后的能力边界（2026-12-19，draft）
 
-- 本轮已接入 Scoop shim 对应 app 的升级命令与 Windows NVM 路径识别，但未移植上游完整安装管理链。build_tool_lifecycle_command 的升级分支仍重新枚举安装，再由 resolve_update_command / installs_anchored_command 选择 default_install；默认路径锚定不能表述为已支持用户指定副本或安装渠道升级。
+- 展开多处安装列表可选非默认副本。`probe_tool_installations` 在每份报告的 `update_plans` 中返回可用计划，确认路径、版本、来源和命令后，将所选 `ToolUpdatePlan` 传入 `run_tool_lifecycle_action`。指定副本缺少计划时停止。普通升级和批量升级沿用原逻辑。
+- 执行在生命周期队列锁内重新枚举，由 `matching_tool_update_plan` 重新生成并完整比对计划，不直接信任前端命令。npm 核验归属、精确 prefix 和对应 Node；Scoop 核对当前用户根、管理器、入口及实际目标，规范目标路径参与比对，拒绝残留、跨根和失效目标。
+- 无法确认归属、未知/预发布版本、不支持布局或托管副本不开放指定升级；目标消失或计划变化直接拒绝，不回退默认安装。完成后按所选路径复查，版本不变或降低不报成功。队列锁不锁定文件系统和外部进程，执行瞬间仍有外部变化风险。
 - tool_version.rs 的 prefetch_latest 对 npm 工具读取单一 registry dist-tags，Antigravity 读取自身发布清单；Claude 更新通道选择仍来自同一响应。已有请求超时及本地探测并行，但没有主源优先、延迟预取和多源回退完整链。
 - VS Code 保护仍有效：resolve_update_command 对默认来源 vscode 返回 Unmanaged；tool_uninstall.rs 的 plan_for_install 按来源及路径拒绝卸载。不得因接入部分上游工具改进而放开托管目录写入或删除。
 - 新增 WSL2 实机契约测试 wsl2_runs_tool_through_login_shell 带 ignore 属性，普通全测通过不能作为 WSL 实机已验收的依据。
-- 以上缺口及测试隔离问题使本轮 Standards / Spec 均未通过，详见 [本地上游增量同步能力与验收边界](./upstream-incremental-sync.md)。本文保持 draft；未在本次文档维护中执行安装、升级、卸载或实机测试。
+- 原上游同步任务的缺口及测试隔离问题使当时 Standards / Spec 均未通过；指定副本缺口现已局部补齐，详见 [本地上游增量同步能力与验收边界](./upstream-incremental-sync.md)。本文保持 draft；未在本次文档维护中执行安装、升级、卸载或实机测试。
+
+本节依据当前源码差异与 `TaskList/20261219-02-CLI副本与模型预设改造/03_收尾汇报.md` 增量维护；本次未重跑测试或构建，归档测试结果不代表真实升级或模型 API 实测，状态保持 `draft`。
+真实 Scoop junction 切换、管理器移除、跨平台和 WSL 实机仍未验证。

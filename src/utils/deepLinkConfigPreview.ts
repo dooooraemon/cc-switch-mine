@@ -5,6 +5,7 @@ import { isSensitiveConfigKey, maskSensitiveValue } from "@/utils/deeplinkRisk";
 
 function agyDefaultEffortLevels(id: string): readonly string[] {
   switch (id) {
+    case "gemini-helium":
     case "gemini-4-hydrogen":
     case "gemini-4-neon":
       return ["low", "medium", "high", "xhigh"];

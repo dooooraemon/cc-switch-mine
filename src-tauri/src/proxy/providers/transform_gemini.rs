@@ -393,8 +393,12 @@ enum RequestedThinking {
 pub(crate) enum GeminiThinkingControl {
     /// Gemini 2.5：`thinkingBudget`。`off` 是关思考时发的值。
     Budget { off: i64 },
-    /// Gemini 3 及以后：`thinkingLevel`。`minimal` / `medium` 表示是否收这一档。
-    Level { minimal: bool, medium: bool },
+    /// Gemini 3 及以后与 Helium：`thinkingLevel`。各标记表示是否接受该档。
+    Level {
+        minimal: bool,
+        medium: bool,
+        xhigh: bool,
+    },
 }
 
 /// 把 Claude 的 `thinking` / `output_config.effort` 换成 Gemini 的 `thinkingConfig`。
@@ -426,7 +430,7 @@ pub(crate) enum GeminiThinkingControl {
 /// 不发 `includeThoughts`：响应转换会丢掉 `thought` 部分，要了也送不到客户端。
 fn build_thinking_config(body: &Value) -> Option<Value> {
     let control = gemini_thinking_control(body.get("model").and_then(Value::as_str)?)?;
-    let requested = requested_thinking(body)?;
+    let requested = requested_thinking(body, control)?;
     Some(match control {
         GeminiThinkingControl::Budget { off } => {
             let budget = match requested {
@@ -437,9 +441,14 @@ fn build_thinking_config(body: &Value) -> Option<Value> {
             };
             json!({ "thinkingBudget": budget })
         }
-        GeminiThinkingControl::Level { minimal, medium } => {
+        GeminiThinkingControl::Level {
+            minimal,
+            medium,
+            xhigh,
+        } => {
             let level = match requested {
                 RequestedThinking::Off if minimal => "minimal",
+                RequestedThinking::Effort("xhigh" | "max") if xhigh => "xhigh",
                 RequestedThinking::Off | RequestedThinking::Effort("low") => "low",
                 RequestedThinking::Effort("medium") if medium => "medium",
                 RequestedThinking::Effort(_) => "high",
@@ -458,13 +467,17 @@ fn build_thinking_config(body: &Value) -> Option<Value> {
 ///
 /// 5.x Claude 模型省略 `thinking` 也默认开 adaptive，转发前已按客户端原模型补成显式
 /// adaptive（[`super::transform::make_default_adaptive_thinking_explicit`]）。
-fn requested_thinking(body: &Value) -> Option<RequestedThinking> {
+fn requested_thinking(body: &Value, control: GeminiThinkingControl) -> Option<RequestedThinking> {
     let thinking_type = body.pointer("/thinking/type").and_then(Value::as_str);
     if let Some(effort) = body
         .pointer("/output_config/effort")
         .and_then(Value::as_str)
     {
         let effort = match effort {
+            // Helium 将关闭思考和显式 minimal 都映射到最低档，旧型号保持原行为。
+            "minimal" if matches!(control, GeminiThinkingControl::Level { xhigh: true, .. }) => {
+                return Some(RequestedThinking::Off);
+            }
             "low" => "low",
             "medium" => "medium",
             "high" => "high",
@@ -520,6 +533,13 @@ pub(crate) fn gemini_thinking_control(model: &str) -> Option<GeminiThinkingContr
     {
         return None;
     }
+    if name == "gemini-helium" {
+        return Some(GeminiThinkingControl::Level {
+            minimal: true,
+            medium: true,
+            xhigh: true,
+        });
+    }
     let (version, family) = name.strip_prefix("gemini-")?.split_once('-')?;
     let (major, minor) = match version.split_once('.') {
         Some((major, minor)) => (major.parse::<u32>().ok()?, minor.parse::<u32>().ok()?),
@@ -530,7 +550,11 @@ pub(crate) fn gemini_thinking_control(model: &str) -> Option<GeminiThinkingContr
         let minimal = family.starts_with("flash-lite")
             || (family.starts_with("flash") && matches!((major, minor), (3, 0) | (3, 6)));
         let medium = !((major, minor) == (3, 0) && family.starts_with("pro"));
-        return Some(GeminiThinkingControl::Level { minimal, medium });
+        return Some(GeminiThinkingControl::Level {
+            minimal,
+            medium,
+            xhigh: false,
+        });
     }
     if (major, minor) == (2, 5) {
         if family.starts_with("pro") {

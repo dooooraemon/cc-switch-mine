@@ -5524,3 +5524,51 @@ fn preset_gateway_model_ids_resolve_to_seeded_pricing() -> Result<(), AppError> 
     );
     Ok(())
 }
+
+#[test]
+fn test_helium_pricing_and_statistics_preserve_exact_overrides() -> Result<(), AppError> {
+    let db = Database::memory()?;
+    let conn = lock_conn!(db.conn);
+    let base = Some(("1.50".into(), "7.50".into(), "0.075".into(), "0".into()));
+    for model in [
+        "gemini-helium",
+        "gemini-helium-minimal",
+        "gemini-helium-xhigh",
+        "gemini-helium-tiered",
+        "gemini-helium-tiered-xhigh",
+        "models/gemini-helium-tiered-high",
+    ] {
+        assert_eq!(find_model_pricing_row(&conn, model)?, base, "{model}");
+        let expected = if model.starts_with("models/") {
+            "models/gemini-helium"
+        } else {
+            "gemini-helium"
+        };
+        assert_eq!(statistics_model(&conn, model)?, expected, "{model}");
+    }
+    for model in [
+        "custom-helium-tiered",
+        "gemini-helium-custom",
+        "gemini-helium-tiered-preview",
+    ] {
+        assert!(find_model_pricing_row(&conn, model)?.is_none(), "{model}");
+        assert_eq!(statistics_model(&conn, model)?, model);
+    }
+    conn.execute("INSERT INTO model_pricing VALUES ('gemini-helium-tiered-xhigh', 'Custom Helium', '3', '15', '0.15', '0')", [])?;
+    assert_eq!(
+        find_model_pricing_row(&conn, "gemini-helium-tiered-xhigh")?,
+        Some(("3".into(), "15".into(), "0.15".into(), "0".into()))
+    );
+    assert_eq!(
+        statistics_model(&conn, "gemini-helium-tiered-xhigh")?,
+        "gemini-helium-tiered-xhigh"
+    );
+    assert_eq!(find_model_pricing_row(&conn, "gemini-helium-tiered")?, base);
+    conn.execute(
+        "DELETE FROM model_pricing WHERE model_id = 'gemini-helium'",
+        [],
+    )?;
+    assert!(find_model_pricing_row(&conn, "gemini-helium-tiered")?.is_none());
+    assert!(find_model_pricing_row(&conn, "gemini-helium-tiered-low")?.is_none());
+    Ok(())
+}

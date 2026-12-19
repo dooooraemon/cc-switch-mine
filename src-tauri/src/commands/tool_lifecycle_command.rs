@@ -12,8 +12,14 @@
 /// 调用方保持既有判定，不猜、不回 npm。
 #[cfg(any(target_os = "windows", test))]
 pub(super) fn scoop_app_from_shim_text(text: &str) -> Option<String> {
+    let target = scoop_target_from_shim_text(text)?;
+    scoop_app_from_target(&target)
+}
+
+#[cfg(any(target_os = "windows", test))]
+fn scoop_target_from_shim_text(text: &str) -> Option<String> {
     let text = text.strip_prefix('\u{feff}').unwrap_or(text);
-    let target = text.lines().find_map(|line| {
+    text.lines().find_map(|line| {
         Some(
             line.trim()
                 .strip_prefix("path")?
@@ -23,7 +29,11 @@ pub(super) fn scoop_app_from_shim_text(text: &str) -> Option<String> {
                 .trim_matches('"')
                 .to_owned(),
         )
-    })?;
+    })
+}
+
+#[cfg(any(target_os = "windows", test))]
+fn scoop_app_from_target(target: &str) -> Option<String> {
     let segments: Vec<&str> = target
         .split(['\\', '/'])
         .filter(|segment| !segment.is_empty())
@@ -1104,6 +1114,142 @@ pub(super) enum UpdateCommand {
     Unmanaged,
 }
 
+/// 指定副本只能原地升级。默认更新使用的裸命令和失败后重装都可能写到另一处。
+pub(super) fn plan_selected_tool_update(
+    tool: &str,
+    inst: &ToolInstallation,
+) -> Option<ToolUpdatePlan> {
+    #[cfg(target_os = "windows")]
+    if wsl_distro_for_tool(tool).is_some() {
+        return None;
+    }
+    let real = inst.real.to_str()?;
+    if !inst.runnable
+        || !parse_semver(inst.version.as_deref()?)?.1.is_empty()
+        || matches!(inst.source.as_str(), "vscode" | "desktop" | "wsl")
+        || [inst.path.as_str(), real].iter().any(|path| {
+            let normalized = path.replace('\\', "/").to_ascii_lowercase();
+            crate::vscode_cli::is_vscode_managed_path(Path::new(path))
+                || normalized.contains("/.gemini/bin/")
+                || normalized.contains(".app/contents/")
+                || (tool == "codex"
+                    && normalized.contains("/openai/codex/bin/")
+                    && !normalized.contains("/programs/openai/codex/bin/"))
+        })
+    {
+        return None;
+    }
+    let plan = |source: &str, command, real_path: &str| ToolUpdatePlan {
+        tool: tool.into(),
+        path: inst.path.clone(),
+        real_path: real_path.into(),
+        version: inst.version.clone(),
+        source: source.into(),
+        command,
+    };
+    #[cfg(target_os = "windows")]
+    if Path::new(&inst.path)
+        .with_extension("shim")
+        .try_exists()
+        .ok()?
+    {
+        let (target, command) = selected_scoop_update(inst)?;
+        return Some(plan("scoop", command, target.to_str()?));
+    }
+    let (source, command) = selected_update_command(tool, inst, real)?;
+    Some(plan(source, command, real))
+}
+
+/// 入口是 shim.exe 的副本；一次读取 .shim，同时确定升级命令和 current 指向的文件。
+#[cfg(target_os = "windows")]
+fn selected_scoop_update(inst: &ToolInstallation) -> Option<(PathBuf, String)> {
+    let launcher = Path::new(&inst.path);
+    let text = std::fs::read_to_string(launcher.with_extension("shim")).ok()?;
+    let path = scoop_target_from_shim_text(&text)?;
+    let app = scoop_app_from_target(&path)?;
+    if !app.chars().next()?.is_ascii_alphanumeric()
+        || !app
+            .chars()
+            .all(|ch| ch.is_ascii_alphanumeric() || matches!(ch, '-' | '_' | '.'))
+    {
+        return None;
+    }
+    let root = std::env::var_os("SCOOP")
+        .map(PathBuf::from)
+        .unwrap_or_else(|| crate::config::get_home_dir().join("scoop"));
+    let package = root.join("apps").join(&app);
+    if !launcher.extension()?.eq_ignore_ascii_case("exe")
+        || Path::new(&path) != package.join("current").join(launcher.file_name()?)
+    {
+        return None;
+    }
+    let target = Path::new(&path).canonicalize().ok()?;
+    let root = root.canonicalize().ok()?;
+    let shims = root.join("shims");
+    let manager = sibling_bin_with_ext(&inst.path, "scoop", &["cmd", "exe"])?;
+    if launcher.canonicalize().ok()? != inst.real
+        || inst.real.parent()? != shims
+        || !inst.real.is_file()
+        || Path::new(&manager).canonicalize().ok()?.parent()? != shims
+        || !target.is_file()
+        || !target.starts_with(root.join("apps").join(&app))
+    {
+        return None;
+    }
+    Some((
+        target,
+        format!("{} update {app}", win_quote_path_for_batch(&manager)),
+    ))
+}
+
+fn selected_update_command(
+    tool: &str,
+    inst: &ToolInstallation,
+    real: &str,
+) -> Option<(&'static str, String)> {
+    use tool_uninstall::quote;
+    #[cfg(not(target_os = "windows"))]
+    if is_brew_managed_path(real) {
+        let (brew, flag, token) = tool_uninstall::verified_brew(tool, real).ok()??;
+        let greedy = if tool == "agy" { " --greedy" } else { "" };
+        return Some((
+            "homebrew",
+            format!("{} upgrade {flag}{greedy} {}", quote(&brew), quote(token)),
+        ));
+    }
+    if tool_uninstall::known_native_install(tool, inst) {
+        let command = if tool == "codex" {
+            codex_installer_update_command(&codex_standalone_install(&inst.path, real)?)
+        } else {
+            format!(
+                "{} {}",
+                quote(&inst.path),
+                tool_spec(tool).official_update_args?
+            )
+        };
+        return Some(("native", command));
+    }
+    let (package, prefix, npm) = tool_uninstall::verified_npm(tool, inst)?;
+    let target = format!("{package}@latest{}", tool_spec(tool).npm_install_args);
+    Some((
+        "npm",
+        tool_uninstall::npm_command(&npm, &prefix, "i", &target),
+    ))
+}
+
+pub(super) fn matching_tool_update_plan(
+    tool: &str,
+    installs: &[ToolInstallation],
+    confirmed: &ToolUpdatePlan,
+) -> Result<ToolUpdatePlan, String> {
+    installs
+        .iter()
+        .find(|inst| inst.path == confirmed.path)
+        .and_then(|inst| plan_selected_tool_update(tool, inst))
+        .filter(|current| current == confirmed)
+        .ok_or_else(|| "所选安装已变化或无法确认归属，请重新检查并确认升级。".into())
+}
+
 pub(super) fn resolve_update_command(tool: &str, installs: &[ToolInstallation]) -> UpdateCommand {
     let default = default_install(installs);
     if default.is_some_and(|inst| inst.source == "vscode") {
@@ -1568,6 +1714,41 @@ mod tests {
                 is_path_default: true,
                 real: Path::new(path).to_path_buf(),
             }
+        }
+
+        #[test]
+        #[serial_test::serial]
+        fn selected_scoop_validates_root_and_target() {
+            let _home = crate::test_support::TestHome::new();
+            let (root, bin, _) = setup_scoop_shim("codex", "codex", true);
+            let _env = crate::test_support::EnvVars::new().set("SCOOP", root.path());
+            let mut inst = tool_install(&bin);
+            inst.real = Path::new(&bin).canonicalize().unwrap();
+            let target = root.path().join("apps/codex/current/codex.exe");
+            std::fs::create_dir_all(target.parent().unwrap()).unwrap();
+            std::fs::write(&target, "MZ").unwrap();
+            let plan = plan_selected_tool_update("codex", &inst).unwrap();
+            assert_eq!(plan.source, "scoop");
+            assert!(plan.command.ends_with(" update codex"));
+            assert_eq!(Path::new(&plan.real_path), target.canonicalize().unwrap());
+            assert_ne!(Path::new(&plan.real_path), inst.real);
+            let (other, _, _) = setup_scoop_shim("codex", "codex", true);
+            {
+                let _other_env = crate::test_support::EnvVars::new().set("SCOOP", other.path());
+                assert!(plan_selected_tool_update("codex", &inst).is_none());
+            }
+            let shim = Path::new(&bin).with_extension("shim");
+            let original = std::fs::read_to_string(&shim).unwrap();
+            let foreign = other.path().join("apps/codex/current/codex.exe");
+            std::fs::create_dir_all(foreign.parent().unwrap()).unwrap();
+            std::fs::write(&foreign, "MZ").unwrap();
+            std::fs::write(&shim, format!("path = {}", foreign.display())).unwrap();
+            assert!(plan_selected_tool_update("codex", &inst).is_none());
+            std::fs::write(&shim, original).unwrap();
+            std::fs::remove_file(target).unwrap();
+            assert!(plan_selected_tool_update("codex", &inst).is_none());
+            std::fs::write(&shim, "pathology = stale").unwrap();
+            assert!(plan_selected_tool_update("codex", &inst).is_none());
         }
 
         /// #9789：scoop 渠道必须走 `scoop update <app>`。app 名取自 `.shim` 的真身路径

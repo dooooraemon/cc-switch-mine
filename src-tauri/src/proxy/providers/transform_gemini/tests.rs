@@ -2603,3 +2603,31 @@ fn non_stream_synthesized_id_not_leaked_to_gemini_via_shadow_replay() {
         "functionResponse.id must also be omitted for synthesized ids"
     );
 }
+
+#[test]
+fn helium_thinking_levels_and_model_boundaries() {
+    for model in [
+        "gemini-helium",
+        "models/gemini-helium",
+        "google/gemini-helium",
+    ] {
+        for effort in ["minimal", "low", "medium", "high", "xhigh"] {
+            assert_eq!(
+                thinking_config_for(model, adaptive(effort)),
+                Some(json!({"thinkingLevel": effort}))
+            );
+        }
+        assert_eq!(thinking_config_for(model, json!({})), None);
+        assert_eq!(
+            thinking_config_for(model, json!({"thinking": {"type": "disabled"}})),
+            Some(json!({"thinkingLevel": "minimal"}))
+        );
+    }
+    for model in [
+        "gemini-helium-preview",
+        "gemini-helium-live",
+        "custom-gemini-helium",
+    ] {
+        assert_eq!(thinking_config_for(model, adaptive("xhigh")), None);
+    }
+}

@@ -1,9 +1,9 @@
 {
   "schemaVersion": 1,
-  "manifestVersion": "2026.12.17.1",
+  "manifestVersion": "2026.12.19.1",
   "minAppVersion": "4.0.59",
-  "updatedAt": "2026-12-17T17:50:00Z",
-  "notes": "删除 2 条 Flexem Claude Code 预设的 ANTHROPIC_MODEL 键",
+  "updatedAt": "2026-12-19T00:00:00Z",
+  "notes": "新增 Gemini Helium，并按系列与能力排序预设模型，保留既有默认与路由映射",
   "claude": {
     "upsert": [
       {
@@ -45,14 +45,8 @@
             "autoCompactWindow": 850000
           },
           {
-            "model": "gemini-4-hydrogen",
-            "displayName": "gemini-4-hydrogen",
-            "oneM": true,
-            "autoCompactWindow": 850000
-          },
-          {
-            "model": "gemini-4-neon",
-            "displayName": "gemini-4-neon",
+            "model": "gemini-4-argon",
+            "displayName": "gemini-4-argon",
             "oneM": true,
             "autoCompactWindow": 850000
           },
@@ -63,20 +57,32 @@
             "autoCompactWindow": 850000
           },
           {
-            "model": "gemini-4-argon",
-            "displayName": "gemini-4-argon",
+            "model": "gemini-4-neon",
+            "displayName": "gemini-4-neon",
             "oneM": true,
             "autoCompactWindow": 850000
           },
           {
-            "model": "deepseek-flash",
-            "displayName": "deepseek-flash",
+            "model": "gemini-helium",
+            "displayName": "gemini-helium",
+            "oneM": true,
+            "autoCompactWindow": 850000
+          },
+          {
+            "model": "gemini-4-hydrogen",
+            "displayName": "gemini-4-hydrogen",
             "oneM": true,
             "autoCompactWindow": 850000
           },
           {
             "model": "deepseek-v4-pro",
             "displayName": "deepseek-v4-pro",
+            "oneM": true,
+            "autoCompactWindow": 850000
+          },
+          {
+            "model": "deepseek-flash",
+            "displayName": "deepseek-flash",
             "oneM": true,
             "autoCompactWindow": 850000
           }
@@ -205,6 +211,21 @@
         },
         "modelCatalog": [
           {
+            "model": "gpt-6.3-astra",
+            "displayName": "gpt-6.3-astra",
+            "contextWindow": 1050000,
+            "inputModalities": ["text", "image"],
+            "reasoningLevels": [
+              "low",
+              "medium",
+              "high",
+              "xhigh",
+              "max",
+              "ultra"
+            ],
+            "defaultReasoningLevel": "max"
+          },
+          {
             "model": "gpt-6.2-sol",
             "displayName": "gpt-6.2-sol",
             "contextWindow": 1050000,
@@ -233,18 +254,11 @@
             "defaultReasoningLevel": "max"
           },
           {
-            "model": "gemini-4-hydrogen",
-            "displayName": "gemini-4-hydrogen",
+            "model": "gemini-4-argon",
+            "displayName": "gemini-4-argon",
             "contextWindow": 1048576,
             "inputModalities": ["text", "image"],
-            "reasoningLevels": ["low", "medium", "high", "xhigh"]
-          },
-          {
-            "model": "gemini-4-neon",
-            "displayName": "gemini-4-neon",
-            "contextWindow": 1048576,
-            "inputModalities": ["text", "image"],
-            "reasoningLevels": ["low", "medium", "high", "xhigh"]
+            "reasoningLevels": ["low", "medium", "high"]
           },
           {
             "model": "gemini-4-carbon",
@@ -254,19 +268,26 @@
             "reasoningLevels": ["low", "medium", "high"]
           },
           {
-            "model": "gemini-4-argon",
-            "displayName": "gemini-4-argon",
+            "model": "gemini-4-neon",
+            "displayName": "gemini-4-neon",
             "contextWindow": 1048576,
             "inputModalities": ["text", "image"],
-            "reasoningLevels": ["low", "medium", "high"]
+            "reasoningLevels": ["low", "medium", "high", "xhigh"]
           },
           {
-            "model": "deepseek-flash",
-            "displayName": "deepseek-flash",
-            "contextWindow": 1000000,
+            "model": "gemini-helium",
+            "displayName": "gemini-helium",
+            "contextWindow": 1048576,
             "inputModalities": ["text", "image"],
-            "reasoningLevels": ["none", "low", "high", "max"],
-            "defaultReasoningLevel": "max"
+            "reasoningLevels": ["minimal", "low", "medium", "high", "xhigh"],
+            "defaultReasoningLevel": "high"
+          },
+          {
+            "model": "gemini-4-hydrogen",
+            "displayName": "gemini-4-hydrogen",
+            "contextWindow": 1048576,
+            "inputModalities": ["text", "image"],
+            "reasoningLevels": ["low", "medium", "high", "xhigh"]
           },
           {
             "model": "deepseek-v4-pro",
@@ -276,18 +297,11 @@
             "reasoningLevels": ["none", "low", "high", "max"]
           },
           {
-            "model": "gpt-6.3-astra",
-            "displayName": "gpt-6.3-astra",
-            "contextWindow": 1050000,
+            "model": "deepseek-flash",
+            "displayName": "deepseek-flash",
+            "contextWindow": 1000000,
             "inputModalities": ["text", "image"],
-            "reasoningLevels": [
-              "low",
-              "medium",
-              "high",
-              "xhigh",
-              "max",
-              "ultra"
-            ],
+            "reasoningLevels": ["none", "low", "high", "max"],
             "defaultReasoningLevel": "max"
           }
         ]
@@ -344,21 +358,13 @@
             "supports1m": true
           },
           {
-            "routeId": "claude-opus-5-r2",
-            "upstreamModel": "gemini-4-hydrogen",
-            "labelOverride": "gemini-4-hydrogen",
+            "routeId": "claude-fable-5-2",
+            "upstreamModel": "claude-fable-5-2",
             "supports1m": true
           },
           {
-            "routeId": "claude-opus-5-r3",
-            "upstreamModel": "gemini-4-neon",
-            "labelOverride": "gemini-4-neon",
-            "supports1m": true
-          },
-          {
-            "routeId": "claude-opus-5-r4",
-            "upstreamModel": "gemini-4-carbon",
-            "labelOverride": "gemini-4-carbon",
+            "routeId": "claude-sonnet-5-5",
+            "upstreamModel": "claude-sonnet-5-5",
             "supports1m": true
           },
           {
@@ -368,19 +374,33 @@
             "supports1m": true
           },
           {
+            "routeId": "claude-opus-5-r4",
+            "upstreamModel": "gemini-4-carbon",
+            "labelOverride": "gemini-4-carbon",
+            "supports1m": true
+          },
+          {
+            "routeId": "claude-opus-5-r3",
+            "upstreamModel": "gemini-4-neon",
+            "labelOverride": "gemini-4-neon",
+            "supports1m": true
+          },
+          {
+            "routeId": "claude-opus-5-r8",
+            "upstreamModel": "gemini-helium",
+            "labelOverride": "gemini-helium",
+            "supports1m": true
+          },
+          {
+            "routeId": "claude-opus-5-r2",
+            "upstreamModel": "gemini-4-hydrogen",
+            "labelOverride": "gemini-4-hydrogen",
+            "supports1m": true
+          },
+          {
             "routeId": "claude-opus-5-r7",
             "upstreamModel": "deepseek-v4-pro",
             "labelOverride": "deepseek-v4-pro",
-            "supports1m": true
-          },
-          {
-            "routeId": "claude-fable-5-2",
-            "upstreamModel": "claude-fable-5-2",
-            "supports1m": true
-          },
-          {
-            "routeId": "claude-sonnet-5-5",
-            "upstreamModel": "claude-sonnet-5-5",
             "supports1m": true
           },
           {

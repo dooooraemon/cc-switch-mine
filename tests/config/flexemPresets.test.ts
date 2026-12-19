@@ -190,12 +190,13 @@ describe("Flexem presets - Claude Code", () => {
       "claude-opus-5-5",
       "claude-fable-5-2",
       "claude-sonnet-5-5",
-      "gemini-4-hydrogen",
-      "gemini-4-neon",
-      "gemini-4-carbon",
       "gemini-4-argon",
-      "deepseek-flash",
+      "gemini-4-carbon",
+      "gemini-4-neon",
+      "gemini-helium",
+      "gemini-4-hydrogen",
       "deepseek-v4-pro",
+      "deepseek-flash",
     ]);
     for (const model of preset.stackModels ?? []) {
       expect(model.oneM).toBe(true);
@@ -233,7 +234,7 @@ describe("Flexem presets - Claude Code", () => {
     }
     const allModels = [...direct, ...route].map((model) => model.model);
     expect(new Set(allModels).size).toBe(allModels.length);
-    expect(allModels).toHaveLength(12);
+    expect(allModels).toHaveLength(13);
   });
 
   it("keeps preset top level limited to env", () => {
@@ -290,15 +291,16 @@ describe("Flexem presets - Codex", () => {
     expect(config.model_providers.custom.base_url).toBe(CODEX_MULTI_URL);
     expect(config.model_providers.custom.wire_api).toBe("responses");
     expect(preset.modelCatalog?.map((model) => model.model)).toEqual([
+      "gpt-6.3-astra",
       "gpt-6.2-sol",
       "gpt-6-luna",
-      "gemini-4-hydrogen",
-      "gemini-4-neon",
-      "gemini-4-carbon",
       "gemini-4-argon",
-      "deepseek-flash",
+      "gemini-4-carbon",
+      "gemini-4-neon",
+      "gemini-helium",
+      "gemini-4-hydrogen",
       "deepseek-v4-pro",
-      "gpt-6.3-astra",
+      "deepseek-flash",
     ]);
     // 各档思考能力与默认档照参考卡：GPT / DeepSeek 默认 max，Gemini 不带默认档。
     const catalog = preset.modelCatalog ?? [];
@@ -307,6 +309,15 @@ describe("Flexem presets - Codex", () => {
       expect(found, `Codex 模型目录项「${model}」应存在`).toBeDefined();
       return found!;
     };
+
+    expect(catalogEntry("gemini-helium")).toEqual({
+      model: "gemini-helium",
+      displayName: "gemini-helium",
+      contextWindow: 1048576,
+      inputModalities: ["text", "image"],
+      reasoningLevels: ["minimal", "low", "medium", "high", "xhigh"],
+      defaultReasoningLevel: "high",
+    });
 
     const gptLevels = ["low", "medium", "high", "xhigh", "max", "ultra"];
     for (const model of ["gpt-6.2-sol", "gpt-6-luna", "gpt-6.3-astra"]) {
@@ -392,7 +403,7 @@ describe("Flexem presets - Claude Desktop", () => {
     }
   });
 
-  it("Flexem-Claude/Gemini/DS routes the 9 models without gemini-3.8-flash", () => {
+  it("Flexem-Claude/Gemini/DS routes the 10 models without gemini-3.8-flash", () => {
     const preset = desktopPreset("Flexem-Claude/Gemini/DS");
     expect(preset.websiteUrl).toBe(HOME_URL);
     expect(preset.apiKeyUrl).toBe(HOME_URL);
@@ -409,36 +420,6 @@ describe("Flexem presets - Claude Desktop", () => {
         supports1m: true,
       },
       {
-        routeId: "claude-opus-5-r2",
-        upstreamModel: "gemini-4-hydrogen",
-        labelOverride: "gemini-4-hydrogen",
-        supports1m: true,
-      },
-      {
-        routeId: "claude-opus-5-r3",
-        upstreamModel: "gemini-4-neon",
-        labelOverride: "gemini-4-neon",
-        supports1m: true,
-      },
-      {
-        routeId: "claude-opus-5-r4",
-        upstreamModel: "gemini-4-carbon",
-        labelOverride: "gemini-4-carbon",
-        supports1m: true,
-      },
-      {
-        routeId: "claude-opus-5-r5",
-        upstreamModel: "gemini-4-argon",
-        labelOverride: "gemini-4-argon",
-        supports1m: true,
-      },
-      {
-        routeId: "claude-opus-5-r7",
-        upstreamModel: "deepseek-v4-pro",
-        labelOverride: "deepseek-v4-pro",
-        supports1m: true,
-      },
-      {
         routeId: "claude-fable-5-2",
         upstreamModel: "claude-fable-5-2",
         supports1m: true,
@@ -449,13 +430,49 @@ describe("Flexem presets - Claude Desktop", () => {
         supports1m: true,
       },
       {
+        routeId: "claude-opus-5-r5",
+        upstreamModel: "gemini-4-argon",
+        labelOverride: "gemini-4-argon",
+        supports1m: true,
+      },
+      {
+        routeId: "claude-opus-5-r4",
+        upstreamModel: "gemini-4-carbon",
+        labelOverride: "gemini-4-carbon",
+        supports1m: true,
+      },
+      {
+        routeId: "claude-opus-5-r3",
+        upstreamModel: "gemini-4-neon",
+        labelOverride: "gemini-4-neon",
+        supports1m: true,
+      },
+      {
+        routeId: "claude-opus-5-r8",
+        upstreamModel: "gemini-helium",
+        labelOverride: "gemini-helium",
+        supports1m: true,
+      },
+      {
+        routeId: "claude-opus-5-r2",
+        upstreamModel: "gemini-4-hydrogen",
+        labelOverride: "gemini-4-hydrogen",
+        supports1m: true,
+      },
+      {
+        routeId: "claude-opus-5-r7",
+        upstreamModel: "deepseek-v4-pro",
+        labelOverride: "deepseek-v4-pro",
+        supports1m: true,
+      },
+      {
         routeId: "claude-haiku-5-5",
         upstreamModel: "deepseek-flash",
         labelOverride: "deepseek-flash",
         supports1m: true,
       },
     ]);
-    expect(preset.modelRoutes).toHaveLength(9);
+    expect(preset.modelRoutes).toHaveLength(10);
   });
 
   it("Flexem-GPT uses the proxy mode, 4 role routes, and the full Responses URL", () => {

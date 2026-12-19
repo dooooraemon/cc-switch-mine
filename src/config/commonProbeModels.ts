@@ -49,6 +49,7 @@ const BUILTIN_VENDOR_MODELS: Record<ProbeVendorId, string[]> = {
     "o4-mini",
   ],
   gemini: [
+    "gemini-helium",
     "gemini-2.5-pro",
     "gemini-2.5-flash",
     "gemini-2.5-flash-lite",

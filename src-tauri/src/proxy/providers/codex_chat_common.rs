@@ -289,6 +289,9 @@ pub(crate) fn requires_gemini_thought_signature(model: &str) -> bool {
         .next()
         .unwrap_or(model)
         .to_ascii_lowercase();
+    if name == "gemini-helium" {
+        return true;
+    }
     let Some(version) = name.strip_prefix("gemini-") else {
         return false;
     };
@@ -463,5 +466,19 @@ mod tests {
         assert!(requires_gemini_thought_signature("gemini-10-flash"));
         assert!(!requires_gemini_thought_signature("gemini-2.5-flash"));
         assert!(!requires_gemini_thought_signature("gemini-pro"));
+        for model in [
+            "gemini-helium",
+            "models/gemini-helium",
+            "google/gemini-helium",
+        ] {
+            assert!(requires_gemini_thought_signature(model));
+        }
+        for model in [
+            "gemini-helium-live",
+            "gemini-helium-preview",
+            "custom-gemini-helium",
+        ] {
+            assert!(!requires_gemini_thought_signature(model));
+        }
     }
 }

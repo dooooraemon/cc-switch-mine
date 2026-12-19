@@ -49,10 +49,10 @@ related_documents:
   - "../CATALOG.md"
   - "./provider-preset-and-edit-sync.md"
   - "./preset-manifest-hot-update.md"
-last_verified: "2026-12-13"
+last_verified: "2026-12-19"
 source_revision: "unavailable"
 verified_by: "project-docs 后台增量同步"
-verification_scope: "仅静态源码核对"
+verification_scope: "2026-12-19 仅增量静态核对；测试结论引用任务归档，未重跑或进行实机验证"
 invalidated_by:
   - "src-tauri/src/services/model_probe.rs"
   - "src-tauri/src/commands/model_probe.rs"
@@ -116,3 +116,9 @@ invalidated_by:
 ### 6.2 待确认项与残余风险
 - 本文档基于源码静态核对撰写，上述测试命令与端到端实测结果需以实际执行记录为准。
 - 探针候选中的预设模型来自当前有效预设快照，其更新时机与安全边界见 [preset-manifest-hot-update.md](./preset-manifest-hot-update.md)。
+
+## 2026-12-19 Helium 候选增量
+
+`src/config/commonProbeModels.ts` 的 `BUILTIN_VENDOR_MODELS.gemini` 新增 `gemini-helium`，沿用现有注册表合并去重，不改变探测协议或成功判定。清单中的 `commonProbeModels` 仍为空；模型出现于候选不代表中转已经开通，实际可用性须按供应商探测。路由、思考档位及估价见 [预设与编辑同步](./provider-preset-and-edit-sync.md)。
+
+本节依据当前源码差异与 `TaskList/20261219-02-CLI副本与模型预设改造/03_收尾汇报.md` 增量维护；本次未重跑测试或构建，归档测试结果不代表真实升级或模型 API 实测，状态保持 `draft`。

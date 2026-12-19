@@ -10,25 +10,28 @@ import {
 import { Button } from "@/components/ui/button";
 import { AlertTriangle } from "lucide-react";
 import { useTranslation } from "react-i18next";
-import type { ToolInstallationReport } from "@/lib/api/settings";
+import type {
+  ToolInstallationReport,
+  ToolUpdatePlan,
+} from "@/lib/api/settings";
 import { ToolInstallRow } from "./ToolInstallRow";
 
 interface ToolUpgradeConfirmDialogProps {
   isOpen: boolean;
   plans: ToolInstallationReport[];
+  updatePlan?: ToolUpdatePlan;
   displayName: (tool: string) => string;
   onConfirm: () => void;
   onCancel: () => void;
 }
 
 /**
- * 升级前的「多处安装确认」。仅当某工具检测到 ≥2 处安装时弹出：展示命令行实际命中
- * 哪处（标「默认」= 升级目标）、各处版本，以及锚定后将执行的命令，让用户在
- * 「升级只动其中一处、其余不动」这件事上知情后再确认。单处安装不会走到这里。
+ * 默认升级展示安装分布；指定副本升级只展示所选目标及其精确命令。
  */
 export function ToolUpgradeConfirmDialog({
   isOpen,
   plans,
+  updatePlan,
   displayName,
   onConfirm,
   onCancel,
@@ -66,7 +69,11 @@ export function ToolUpgradeConfirmDialog({
             {t("settings.toolUpgradeConfirmTitle")}
           </DialogTitle>
           <DialogDescription className="text-sm leading-relaxed">
-            {t("settings.toolUpgradeConfirmHint")}
+            {t(
+              updatePlan
+                ? "settings.toolSelectedUpdateHint"
+                : "settings.toolUpgradeConfirmHint",
+            )}
           </DialogDescription>
         </DialogHeader>
 
@@ -79,13 +86,18 @@ export function ToolUpgradeConfirmDialog({
               <div className="text-xs font-medium">
                 {displayName(plan.tool)}
               </div>
-              {!plan.anchored && (
+              {!updatePlan && !plan.anchored && (
                 <div className="text-badge leading-snug text-warning-text">
                   {t("settings.toolUpgradeUnanchoredHint")}
                 </div>
               )}
               <ul className="space-y-1">
-                {plan.installs.map((inst) => (
+                {(updatePlan
+                  ? plan.installs.filter(
+                      (inst) => inst.path === updatePlan.path,
+                    )
+                  : plan.installs
+                ).map((inst) => (
                   <li key={inst.path}>
                     <ToolInstallRow inst={inst} />
                   </li>
@@ -97,9 +109,9 @@ export function ToolUpgradeConfirmDialog({
                 </div>
                 <code
                   className="block truncate rounded bg-surface px-1.5 py-0.5 font-mono text-badge text-fg-1"
-                  title={plan.command}
+                  title={updatePlan?.command ?? plan.command}
                 >
-                  {plan.command}
+                  {updatePlan?.command ?? plan.command}
                 </code>
               </div>
             </div>

@@ -2377,6 +2377,15 @@ impl Database {
                 "0.20",
                 "0",
             ),
+            // Gemini Helium: implicit cache only; output includes thinking.
+            (
+                "gemini-helium",
+                "Gemini Helium",
+                "1.50",
+                "7.50",
+                "0.075",
+                "0",
+            ),
             // Hydrogen executes Orchestrator steps; standard API-equivalent estimate, not plan quota.
             // https://aistudio.google.com/docs/pricing#gemini-4-hydrogen (2026-11-13)
             // Output includes thinking; implicit cache only, so no cache-write charge.

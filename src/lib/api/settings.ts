@@ -220,12 +220,14 @@ export const settingsApi = {
       { wslShell?: string | null; wslShellFlag?: string | null }
     >,
     uninstallPlan?: ToolUninstallPlan,
+    updatePlan?: ToolUpdatePlan,
   ): Promise<void> {
     await invoke("run_tool_lifecycle_action", {
       tools,
       action,
       wslShellByTool,
       uninstallPlan,
+      updatePlan,
     });
   },
 
@@ -329,8 +331,19 @@ export interface ToolUninstallCandidate extends ToolInstallation {
   reinstalled_by_updater: boolean;
 }
 
+/** 后端生成的指定副本升级计划，执行前由后端重新核验。 */
+export interface ToolUpdatePlan {
+  tool: string;
+  path: string;
+  real_path: string;
+  version: string | null;
+  source: string;
+  command: string;
+}
+
 /** 一次"探测工具安装分布"的结果。字段对应后端 ToolInstallationReport。 */
 export interface ToolInstallationReport {
+  update_plans?: ToolUpdatePlan[];
   tool: string;
   installs: ToolInstallation[];
   is_conflict: boolean;

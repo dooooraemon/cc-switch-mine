@@ -62,7 +62,7 @@ related_documents:
 last_verified: "2026-12-19"
 source_revision: "unavailable"
 verified_by: "文档维护代理（静态核对）"
-verification_scope: "对照收尾汇报核对能力入口、保留契约及四项未过审问题；未执行构建、测试或实机验证"
+verification_scope: "2026-12-19 仅增量静态核对；测试结论引用任务归档，未重跑或进行实机验证"
 invalidated_by:
   - "src-tauri/src/proxy/**"
   - "src-tauri/src/services/**"
@@ -115,11 +115,11 @@ invalidated_by:
 
 ## 4. 未过审项目（全部保持 draft）
 
-收尾汇报的 Standards 和 Spec 均为不通过。静态源码仍能对应以下四项，本文不修复源码或测试。
+收尾汇报的 Standards 和 Spec 均为不通过。以下保留历史审查边界，并标记后续补齐项；其他项本次未重新验收，本文不修复源码或测试。
 
 | 审查 | 未完成项与源码现状 | 后续验收边界 |
 |---|---|---|
-| Spec | 安装渠道与指定副本升级未贯通。misc.rs 的 run_tool_lifecycle_action 进入命令构建；tool_lifecycle_command.rs 升级分支重新 enumerate_tool_installations，resolve_update_command / installs_anchored_command 取 default_install，未传入选中副本目标。 | 验证安装来源、用户选中副本与执行目标一致；覆盖多副本、目标消失和 VS Code 托管保护。现有默认安装路径锚定不等于支持指定任意副本升级。 |
+| Spec（后续局部补齐） | `20261219-02-CLI副本与模型预设改造` 已接通指定副本计划、锁内重核、npm/Scoop 归属校验和按选中路径复查版本；未扩展安装渠道。 | 详见 [CLI 专篇](./vscode-cli-discovery-and-terminal-launch.md)。隔离测试通过仅引用后续归档，真实升级和跨平台尚未实测，不据此宣称原任务整体验收通过。 |
 | Spec | 多源版本查询未实现。tool_version.rs 的 prefetch_latest 对 npm 工具只取 registry dist-tags，agy 走自身清单；resolve_latest 消费该结果。Claude 的通道选择仍是同一份 dist-tags 内选择。 | 主源优先、延迟预取、备用源回退与超时尚待实现及测试。现有本地探测和单源请求并行，不等于多源回退；请求超时已有处理，不应写成完全没有超时保护。 |
 | Standards | parse_session_recovers_project_after_fork_metadata 与 codex_fast_pricing_follows_each_request_and_survives_backfill 等磁盘用例仍使用 tempdir，未按项目要求使用 TestHome。 | 按规则隔离目录；涉及环境和全局状态的用例串行化。汇报未发现真实用户目录污染证据，不能反向宣称已发生污染。 |
 | Standards | tool_process.rs 的 wsl2_runs_tool_through_login_shell 带无条件 ignore 属性；普通测试即使有 WSL 也不自动执行。 | 以真实能力检测限定跳过并输出原因，保留原断言。普通全测通过不等于该 WSL2 实机契约已验证。 |

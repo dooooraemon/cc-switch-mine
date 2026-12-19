@@ -1353,11 +1353,16 @@ fn build_responses_thinking_config(body: &Value, model: &str) -> Option<Value> {
             };
             Some(json!({ "thinkingBudget": budget }))
         }
-        GeminiThinkingControl::Level { minimal, medium } => {
+        GeminiThinkingControl::Level {
+            minimal,
+            medium,
+            xhigh,
+        } => {
             let level = match effort.as_str() {
                 "none" | "off" | "disabled" | "minimal" if minimal => "minimal",
                 "none" | "off" | "disabled" | "minimal" | "low" => "low",
                 "medium" if medium => "medium",
+                "xhigh" | "max" | "ultra" if xhigh => "xhigh",
                 "medium" | "high" | "xhigh" | "max" | "ultra" => "high",
                 _ => return None,
             };
@@ -1645,6 +1650,35 @@ mod tests {
             gemini["contents"][1]["parts"][0]["thoughtSignature"],
             GEMINI_SKIP_THOUGHT_SIGNATURE
         );
+    }
+
+    #[test]
+    fn helium_reasoning_levels_and_unspecified_default() {
+        for model in [
+            "gemini-helium",
+            "models/gemini-helium",
+            "google/gemini-helium",
+        ] {
+            for effort in [
+                None,
+                Some("minimal"),
+                Some("low"),
+                Some("medium"),
+                Some("high"),
+                Some("xhigh"),
+            ] {
+                let mut body = json!({"model": model, "input": "hi"});
+                if let Some(effort) = effort {
+                    body["reasoning"] = json!({"effort": effort});
+                }
+                let result =
+                    responses_request_to_gemini_with_shadow(body, None, None, None).unwrap();
+                assert_eq!(
+                    result["generationConfig"].get("thinkingConfig").cloned(),
+                    effort.map(|level| json!({"thinkingLevel": level}))
+                );
+            }
+        }
     }
 
     #[test]

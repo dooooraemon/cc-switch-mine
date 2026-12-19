@@ -57,10 +57,10 @@ related_documents:
   - "../CATALOG.md"
   - "./model-connectivity-probe.md"
   - "./preset-manifest-hot-update.md"
-last_verified: "2026-12-18"
+last_verified: "2026-12-19"
 source_revision: "unavailable"
 verified_by: "project-docs 增量同步（主代理）"
-verification_scope: "仅静态源码核对"
+verification_scope: "2026-12-19 仅增量静态核对；测试结论引用任务归档，未重跑或进行实机验证"
 invalidated_by:
   - "presets/manifest.json"
   - "src/config/claudeProviderPresets.ts"
@@ -86,9 +86,9 @@ invalidated_by:
 ### 2.1 功能目标
 - **内置与热更新预设分层**：`src/config/claudeProviderPresets.ts`、`src/config/codexProviderPresets.ts`、`src/config/claudeDesktopProviderPresets.ts` 仅保留官方与 OAuth 预设；全部 7 条 Flexem 预设（Claude Code 2 条、Codex 2 条、Claude Desktop 3 条）统一由 `presets/manifest.json` 提供并在同步后按既定相对顺序追加到各应用列表末尾。
 - **Flexem 预设模型收口（已移除 `gpt-6.2-astra` 与 `gemini-3.8-flash`）**：
-  - Claude Code `Flexem-GPT`：`stackModels` 依次为 `gpt-6.3-astra`、`gpt-6.2-sol`、`gpt-6-luna`，默认模型为列表首行 `gpt-6.3-astra[1m]`（清单 `2026.12.17.1` 起预设 `env` 不再声明 `ANTHROPIC_MODEL`）；`Flexem-Claude/Gemini/DS` 保留 9 模型（无 `gemini-3.8-flash`），`env` 同样不再声明 `ANTHROPIC_MODEL`，三档 `ANTHROPIC_DEFAULT_*_MODEL` 仍为 `claude-opus-5-5[1m]`。
-  - Codex `Flexem-GPT/Gemini/DS(codex)`：`modelCatalog` 移除 `gpt-6.2-astra` 后保留 9 项，默认 `model = "gpt-6-astra"` 不变；`Flexem-Claude` 保留 3 个 Claude 模型。
-  - Claude Desktop `Flexem-GPT`：4 条角色路由映射 3 个 GPT 模型（`claude-opus-5 → gpt-6.3-astra`、`claude-fable-5` / `claude-sonnet-5 → gpt-6.2-sol`、`claude-haiku-4-5 → gpt-6-luna`，已删除冗余 `claude-opus-5-r2`）；`Flexem-Claude` 保留直连 3 条同名路由，`Flexem-Claude/Gemini/DS` 保留 9 条路由（无 `claude-opus-5-r6`）。
+  - Claude Code `Flexem-GPT`：`stackModels` 依次为 `gpt-6.3-astra`、`gpt-6.2-sol`、`gpt-6-luna`，默认模型为列表首行 `gpt-6.3-astra[1m]`（清单 `2026.12.17.1` 起预设 `env` 不再声明 `ANTHROPIC_MODEL`）；`Flexem-Claude/Gemini/DS` 现有 10 模型（无 `gemini-3.8-flash`），`env` 同样不再声明 `ANTHROPIC_MODEL`，三档 `ANTHROPIC_DEFAULT_*_MODEL` 仍为 `claude-opus-5-5[1m]`。
+  - Codex `Flexem-GPT/Gemini/DS(codex)`：`modelCatalog` 移除 `gpt-6.2-astra` 并新增 Helium 后为 10 项，默认 `model = "gpt-6-astra"` 不变；`Flexem-Claude` 保留 3 个 Claude 模型。
+  - Claude Desktop `Flexem-GPT`：4 条角色路由映射 3 个 GPT 模型（`claude-opus-5 → gpt-6.3-astra`、`claude-fable-5` / `claude-sonnet-5 → gpt-6.2-sol`、`claude-haiku-4-5 → gpt-6-luna`，已删除冗余 `claude-opus-5-r2`）；`Flexem-Claude` 保留直连 3 条同名路由，`Flexem-Claude/Gemini/DS` 现有 10 条路由（无 `claude-opus-5-r6`）。
 - 在卡片编辑模式提供 `ApplyPresetToEditDialog`，支持选择非官方、非 OAuth 的有效预设条目，并逐项勾选要覆盖的字段组。
 - 编辑页弹窗展示当前生效预设版本并提供「刷新预设」入口；可选项来自内置基线 + 远端增量合并后的有效预设，搜索同步匹配 `PRESET_SEARCH_ALIASES` 与热更新别名。
 
@@ -137,5 +137,15 @@ invalidated_by:
 
 ### 6.2 待确认项与残余风险
 - 本文档本次仅完成静态源码与配置核对，未在本轮文档维护会话内直接重跑上述前端/Rust 测试或实机拉取远端清单。
-- 预设列表现为内置基线 + 远端增量合并结果；全新离线客户端在首次拉取清单前无 Flexem 预设，已安装旧客户端若保留旧缓存（如 `2026.12.13.2`），将在后台检查（最长约 20 秒）或手动刷新升级至 `2026.12.17.1` 前短暂保留旧预设条目。
+- 预设列表现为内置基线 + 远端增量合并结果；全新离线客户端在首次拉取清单前无 Flexem 预设，已安装旧客户端若保留旧缓存（如 `2026.12.13.2`），将在后台检查（最长约 20 秒）或手动刷新升级至 `2026.12.19.1` 前短暂保留旧预设条目。
 - v4.0.63 的 `ANTHROPIC_MODEL` 删除改造：单测、类型检查与全量 `cargo test` 结果见任务归档 `TaskList/20261217-01-预制供应商热更新ANTHROPIC_MODEL删除改造/03_收尾汇报.md`；安装新版后卡片 JSON 与路由模式 `settings.json` 均不含该键的实机验证尚未执行。
+
+## 2026-12-19 增量：Helium 与清单顺序
+
+- 清单 `2026.12.19.1` 在 Claude Code、Codex、Claude Desktop 三张混合卡各新增 `gemini-helium`，Desktop 新路由为 `claude-opus-5-r8`，既有路由和 TOML 默认保持不变。
+- 清单按系列分组，组内按复杂任务定位从强到弱排列。Claude Code 混合卡保留 `claude-opus-5-5[1m]` 首位。清单发布后，刷新预设即可用于新建卡片。已有卡片须主动从预设更新，用户自定义列表不会自动重排。该顺序未经跨模型基准测试。
+- `src-tauri/src/live/project/agy.rs` 的 `gemini_4_model_options` 与 `src/utils/deepLinkConfigPreview.ts` 对齐 Helium 图像能力、1048576 上下文及 65536 输出；路由默认展开 low/medium/high/xhigh 四档，显式选项优先，直连保持裸 ID。
+- `transform_gemini.rs`、`transform_codex_gemini.rs` 支持 Helium 五档推理，minimal/关闭思考映射最低档；未指定保持上游默认，不将路由四档等同于原生能力。
+- `src-tauri/src/database/schema.rs` 种子价按百万 token：输入 1.50、输出 7.50、缓存读 0.075 美元，缓存写 0。`src-tauri/src/services/usage_stats.rs` 对已知 tiered/effort 后缀回退基础价并统计归组，精确自定义价格优先，未知后缀不误命中。这是本地估算契约，不保证中转实际收费或开通。
+
+本节依据当前源码差异与 `TaskList/20261219-02-CLI副本与模型预设改造/03_收尾汇报.md` 增量维护；本次未重跑测试或构建，归档测试结果不代表真实升级或模型 API 实测，状态保持 `draft`。

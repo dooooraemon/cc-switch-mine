@@ -16,6 +16,7 @@ import type {
   ToolInstallationOverview,
   ToolInstallationReport,
   ToolUninstallPlan,
+  ToolUpdatePlan,
 } from "@/lib/api/settings";
 import type { AppId } from "@/lib/api/types";
 import { extractErrorMessage } from "@/utils/errorUtils";
@@ -58,6 +59,7 @@ export function npmBinCollisionPath(detail: string): string | null {
 }
 
 interface PendingUpgrade {
+  updatePlan?: ToolUpdatePlan;
   toolNames: ToolName[];
   plans: ToolInstallationReport[];
   fromBatchEntry: boolean;
@@ -861,7 +863,7 @@ export function useToolManagement() {
         delete next[toolName];
         return next;
       });
-      return true;
+      return report;
     } catch (error) {
       console.error(
         `[useToolManagement] Auto-diagnose failed for ${toolName}`,
@@ -917,6 +919,7 @@ export function useToolManagement() {
       action: ToolLifecycleAction,
       wslOverrides: Record<string, WslShellPreference>,
       uninstallPlan?: ToolUninstallPlan,
+      updatePlan?: ToolUpdatePlan,
     ) => {
       const isBatch = toolNames.length > 1;
 
@@ -944,6 +947,14 @@ export function useToolManagement() {
                 action,
                 wslOverrides,
                 uninstallPlan,
+              );
+            } else if (updatePlan) {
+              await settingsApi.runToolLifecycleAction(
+                [toolName],
+                action,
+                wslOverrides,
+                undefined,
+                updatePlan,
               );
             } else {
               await settingsApi.runToolLifecycleAction(
@@ -993,6 +1004,37 @@ export function useToolManagement() {
                 return;
               }
               succeeded += 1;
+              return;
+            }
+            if (updatePlan) {
+              const diagnosed = await diagnoseToolSilently(toolName);
+              const selected = diagnosed
+                ? diagnosed.installs.find(
+                    (install) => install.path === updatePlan.path,
+                  )
+                : undefined;
+              const version = selected?.runnable ? selected.version : null;
+              if (isUpdateAvailable(updatePlan.version, version)) {
+                succeeded += 1;
+              } else if (version && version === updatePlan.version) {
+                failures.push({
+                  toolName,
+                  soft: true,
+                  kind: "versionUnchanged",
+                  detail: t("settings.toolSelectedUpdateUnchanged", {
+                    path: updatePlan.path,
+                    version,
+                  }),
+                });
+              } else {
+                failures.push({
+                  toolName,
+                  soft: true,
+                  detail: t("settings.toolSelectedUpdateUnverified", {
+                    path: updatePlan.path,
+                  }),
+                });
+              }
               return;
             }
             if (tool?.version) {
@@ -1115,7 +1157,9 @@ export function useToolManagement() {
             ? t("settings.toolUninstallWarningTitle")
             : allSoftVersionUnchanged
               ? t("settings.toolActionVersionUnchangedTitle")
-              : t("settings.toolActionInstalledNotRunnable"),
+              : updatePlan
+                ? t("settings.toolSelectedUpdateCheckFailed")
+                : t("settings.toolActionInstalledNotRunnable"),
           {
             description: failureDescription || undefined,
             closeButton: true,
@@ -1159,8 +1203,20 @@ export function useToolManagement() {
     async (
       requestedTools: ToolName[],
       action: ToolLifecycleAction,
-      options?: { fromBatchEntry?: boolean; uninstallPlan?: ToolUninstallPlan },
+      options?: {
+        fromBatchEntry?: boolean;
+        uninstallPlan?: ToolUninstallPlan;
+        updatePath?: string;
+      },
     ) => {
+      if (
+        options?.updatePath !== undefined &&
+        (action !== "update" ||
+          requestedTools.length !== 1 ||
+          options.uninstallPlan ||
+          options.fromBatchEntry)
+      )
+        return;
       const toolNames = requestedTools.filter(
         (name) => !toolManagementState.busyTools.has(name),
       );
@@ -1200,6 +1256,12 @@ export function useToolManagement() {
         try {
           reports = await settingsApi.probeToolInstallations(toolNames);
         } catch (error) {
+          if (options?.updatePath !== undefined) {
+            toast.error(t("settings.toolSelectedUpdateUnavailable"), {
+              description: options.updatePath,
+            });
+            return;
+          }
           // 探测失败不应阻断升级：退回直接执行（等同旧行为）。
           console.error(
             "[useToolManagement] probeToolInstallations failed",
@@ -1207,6 +1269,33 @@ export function useToolManagement() {
           );
           toolsToRelease = [];
           await executeRun(toolNames, action, wslOverrides);
+          return;
+        }
+        if (options?.updatePath !== undefined) {
+          const report = reports.find((item) => item.tool === toolNames[0]);
+          const updatePlan = report?.update_plans?.find(
+            (plan) =>
+              plan.tool === toolNames[0] && plan.path === options.updatePath,
+          );
+          if (!report || !updatePlan) {
+            toast.warning(t("settings.toolSelectedUpdateUnavailable"), {
+              description: options.updatePath,
+            });
+            return;
+          }
+          updateToolManagementState({
+            pendingUpgrades: [
+              ...toolManagementState.pendingUpgrades,
+              {
+                toolNames,
+                plans: [report],
+                updatePlan,
+                fromBatchEntry: false,
+                wslShellByTool: wslOverrides,
+              },
+            ],
+          });
+          toolsToRelease = [];
           return;
         }
         // 认不出安装渠道的原生安装（winget / Scoop / 手动下载的二进制等）不执行升级：
@@ -1282,11 +1371,18 @@ export function useToolManagement() {
       toolNames,
       fromBatchEntry,
       wslShellByTool: wslOverrides,
+      updatePlan,
     } = pendingUpgrade;
     if (fromBatchEntry) {
       updateToolManagementState({ batchAction: "update" });
     }
-    void executeRun(toolNames, "update", wslOverrides).finally(() => {
+    void executeRun(
+      toolNames,
+      "update",
+      wslOverrides,
+      undefined,
+      updatePlan,
+    ).finally(() => {
       if (fromBatchEntry) {
         updateToolManagementState({ batchAction: null });
       }

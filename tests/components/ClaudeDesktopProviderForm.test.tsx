@@ -1577,11 +1577,46 @@ describe("ClaudeDesktopProviderForm", () => {
   });
 
   describe("Flexem Claude Desktop 预设", () => {
-    const FLEXEM_MIXED_ROUTES = Object.fromEntries(
-      Object.entries(MIXED_ROUTES).filter(
-        ([routeId]) => routeId !== "claude-opus-5-r6",
-      ),
-    );
+    const FLEXEM_MIXED_ROUTES = {
+      "claude-opus-5-5": { model: "claude-opus-5-5", supports1m: true },
+      "claude-fable-5-2": { model: "claude-fable-5-2", supports1m: true },
+      "claude-sonnet-5-5": { model: "claude-sonnet-5-5", supports1m: true },
+      "claude-opus-5-r5": {
+        model: "gemini-4-argon",
+        labelOverride: "gemini-4-argon",
+        supports1m: true,
+      },
+      "claude-opus-5-r4": {
+        model: "gemini-4-carbon",
+        labelOverride: "gemini-4-carbon",
+        supports1m: true,
+      },
+      "claude-opus-5-r3": {
+        model: "gemini-4-neon",
+        labelOverride: "gemini-4-neon",
+        supports1m: true,
+      },
+      "claude-opus-5-r8": {
+        model: "gemini-helium",
+        labelOverride: "gemini-helium",
+        supports1m: true,
+      },
+      "claude-opus-5-r2": {
+        model: "gemini-4-hydrogen",
+        labelOverride: "gemini-4-hydrogen",
+        supports1m: true,
+      },
+      "claude-opus-5-r7": {
+        model: "deepseek-v4-pro",
+        labelOverride: "deepseek-v4-pro",
+        supports1m: true,
+      },
+      "claude-haiku-5-5": {
+        model: "deepseek-flash",
+        labelOverride: "deepseek-flash",
+        supports1m: true,
+      },
+    };
 
     beforeEach(() => {
       installRepoPresetManifest();
@@ -1599,14 +1634,14 @@ describe("ClaudeDesktopProviderForm", () => {
       });
     };
 
-    it("Flexem-Claude/Gemini/DS 预设渲染 9 条路由并填 Key 即可保存", async () => {
+    it("Flexem-Claude/Gemini/DS 预设渲染 10 条路由并填 Key 即可保存", async () => {
       const onSubmit = vi.fn();
       renderForm(undefined, onSubmit);
 
       fireEvent.click(
         screen.getByRole("button", { name: "Flexem-Claude/Gemini/DS" }),
       );
-      expect(screen.getAllByLabelText("菜单显示名")).toHaveLength(9);
+      expect(screen.getAllByLabelText("菜单显示名")).toHaveLength(10);
 
       fillApiKey();
       fireEvent.click(screen.getByRole("button", { name: "保存" }));

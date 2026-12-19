@@ -3025,11 +3025,14 @@ fn model_pricing_candidates(model_id: &str) -> Vec<PricingCandidate> {
                 allow_prefix_match: false,
             });
         }
-        // AGY records some Hydrogen generations as `gemini-4-hydrogen-tiered[-<effort>]`.
+        // AGY records Hydrogen / Helium generations with a `-tiered[-<effort>]` suffix.
         // FIFO keeps exact variant prices ahead of this exact-only base estimate.
-        if candidate == "gemini-4-hydrogen-tiered" {
+        if matches!(
+            candidate.as_str(),
+            "gemini-4-hydrogen-tiered" | "gemini-helium-tiered"
+        ) {
             queue.push_back(PricingCandidate {
-                model_id: "gemini-4-hydrogen".to_string(),
+                model_id: candidate.trim_end_matches("-tiered").to_string(),
                 allow_prefix_match: false,
             });
         }
@@ -3246,8 +3249,10 @@ fn strip_statistics_tiered_suffix(model_id: &str) -> Option<&str> {
     let tail = model_id.rsplit_once('/').map_or(model_id, |(_, r)| r);
     let lower_tail = tail.to_ascii_lowercase();
     let normalized_tail = strip_known_model_namespace(&lower_tail).unwrap_or(lower_tail);
-    let is_known_tiered = normalized_tail == "gemini-4-hydrogen-tiered"
-        || strip_gemini_flash_tiered_suffix(&normalized_tail).is_some();
+    let is_known_tiered = matches!(
+        normalized_tail.as_str(),
+        "gemini-4-hydrogen-tiered" | "gemini-helium-tiered"
+    ) || strip_gemini_flash_tiered_suffix(&normalized_tail).is_some();
     is_known_tiered.then_some(stripped)
 }
 
@@ -3330,7 +3335,10 @@ fn strip_claude_thinking_suffix(model_id: &str) -> Option<String> {
 fn should_try_pricing_prefix_match(model_id: &str) -> bool {
     if matches!(
         model_id,
-        "gemini-4-hydrogen-tiered" | "gemini-4-hydrogen-orchestrator" | "gemini-flash-worker-agy"
+        "gemini-helium-tiered"
+            | "gemini-4-hydrogen-tiered"
+            | "gemini-4-hydrogen-orchestrator"
+            | "gemini-flash-worker-agy"
     ) || strip_gemini_flash_tiered_suffix(model_id).is_some()
     {
         return false;

@@ -40,5 +40,16 @@
       "xhigh"
     ],
     "supportsImages": true
+  },
+  "gemini-helium": {
+    "maxTokens": 1048576,
+    "maxOutputTokens": 65536,
+    "effortVariants": [
+      "low",
+      "medium",
+      "high",
+      "xhigh"
+    ],
+    "supportsImages": true
   }
 }

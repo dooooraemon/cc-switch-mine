@@ -168,3 +168,17 @@ it("keeps deep-link thinking levels aligned with the backend model fixture", () 
     ]);
   }
 });
+
+it("keeps explicit Helium effort options ahead of defaults", () => {
+  const config = encodeBase64(
+    JSON.stringify({
+      gateway: {
+        models: ["gemini-helium"],
+        modelOptions: { "gemini-helium": { effortVariants: ["xhigh"] } },
+      },
+    }),
+  );
+  expect(agyLinkModels({ config })).toEqual([
+    { id: "gemini-helium", levels: ["xhigh"] },
+  ]);
+});

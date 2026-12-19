@@ -885,3 +885,207 @@ describe("AppsPage concurrent CLI upgrades", () => {
     expect(updateButton("Claude Code")).toBeEnabled();
   });
 });
+
+describe("AppsPage selected CLI copy upgrades", () => {
+  const selectedPlan = {
+    tool: "claude",
+    path: "C:/second/claude.cmd",
+    real_path: "C:/second/cli.js",
+    version: "1.0.0",
+    source: "npm",
+    command:
+      "npm install -g --prefix C:/second @anthropic-ai/claude-code@latest",
+  };
+  const primary = {
+    path: "C:/first/claude.cmd",
+    version: "2.0.0",
+    source: "npm",
+    runnable: true,
+    error: null,
+    is_path_default: true,
+  };
+  const secondary = {
+    ...primary,
+    path: selectedPlan.path,
+    version: "1.0.0",
+    is_path_default: false,
+  };
+  const selectedReport = () =>
+    report("claude", {
+      installs: [primary, secondary],
+      is_conflict: true,
+      unmanaged: true,
+      update_plans: [selectedPlan],
+    });
+  beforeEach(() => {
+    resetAppsPageMocks(mocks, state);
+    upgraded.add("claude");
+    mocks.listToolInstallations.mockImplementation(async (tools: string[]) =>
+      tools.map((tool) =>
+        tool === "claude" ? selectedReport() : report(tool),
+      ),
+    );
+    mocks.probeToolInstallations.mockResolvedValue([selectedReport()]);
+    mocks.runToolLifecycleAction.mockResolvedValue(undefined);
+  });
+  const selectCopy = async () => {
+    await renderApps();
+    fireEvent.click(
+      card("Claude Code").getByRole("button", {
+        name: /appsPage.otherInstalls/,
+      }),
+    );
+    const button = card("Claude Code").getByRole("button", {
+      name: "settings.toolUpdateCopy " + selectedPlan.path,
+    });
+    fireEvent.click(button);
+    fireEvent.click(button);
+    return screen.findByRole("dialog");
+  };
+  it("confirms only the second copy even when the default is current and unmanaged, and verifies that copy", async () => {
+    const dialog = within(await selectCopy());
+    expect(dialog.getByText(selectedPlan.path)).toBeInTheDocument();
+    expect(dialog.queryByText(primary.path)).not.toBeInTheDocument();
+    expect(dialog.getByText("1.0.0")).toBeInTheDocument();
+    expect(dialog.getByText("npm")).toBeInTheDocument();
+    expect(dialog.getByText(selectedPlan.command)).toBeInTheDocument();
+    expect(
+      dialog.getByText("settings.toolSelectedUpdateHint"),
+    ).toBeInTheDocument();
+    expect(mocks.runToolLifecycleAction).not.toHaveBeenCalled();
+    mocks.probeToolInstallations.mockResolvedValue([
+      report("claude", {
+        installs: [primary, { ...secondary, version: "2.0.0" }],
+        is_conflict: true,
+      }),
+    ]);
+    fireEvent.click(
+      dialog.getByRole("button", { name: "settings.toolUpgradeConfirmBtn" }),
+    );
+    await waitFor(() => expect(mocks.success).toHaveBeenCalledTimes(1));
+    expect(mocks.runToolLifecycleAction).toHaveBeenCalledTimes(1);
+    expect(mocks.runToolLifecycleAction).toHaveBeenCalledWith(
+      ["claude"],
+      "update",
+      {},
+      undefined,
+      selectedPlan,
+    );
+    expect(mocks.warning).not.toHaveBeenCalled();
+  });
+  it("cancels without execution and releases the selected tool", async () => {
+    const dialog = within(await selectCopy());
+    fireEvent.click(dialog.getByRole("button", { name: "common.cancel" }));
+    expect(mocks.runToolLifecycleAction).not.toHaveBeenCalled();
+    expect(
+      card("Claude Code").getByRole("button", {
+        name: "settings.toolUpdateCopy " + selectedPlan.path,
+      }),
+    ).toBeEnabled();
+  });
+  it.each(["missing", "probe failure", "wrong tool"])(
+    "does not fall back to default on %s",
+    async (mode) => {
+      if (mode === "probe failure")
+        mocks.probeToolInstallations.mockRejectedValue(new Error("offline"));
+      else
+        mocks.probeToolInstallations.mockResolvedValue([
+          report("claude", {
+            ...selectedReport(),
+            update_plans:
+              mode === "missing" ? [] : [{ ...selectedPlan, tool: "codex" }],
+          }),
+        ]);
+      await renderApps();
+      fireEvent.click(
+        card("Claude Code").getByRole("button", {
+          name: /appsPage.otherInstalls/,
+        }),
+      );
+      const button = card("Claude Code").getByRole("button", {
+        name: "settings.toolUpdateCopy " + selectedPlan.path,
+      });
+      fireEvent.click(button);
+      await waitFor(() => expect(button).toBeEnabled());
+      expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
+      expect(mocks.runToolLifecycleAction).not.toHaveBeenCalled();
+      expect(
+        mode === "probe failure" ? mocks.error : mocks.warning,
+      ).toHaveBeenCalledWith(
+        "settings.toolSelectedUpdateUnavailable",
+        expect.anything(),
+      );
+    },
+  );
+  it.each(["unchanged", "missing", "broken", "downgrade", "probe failure"])(
+    "reports selected copy verification failure: %s",
+    async (mode) => {
+      const dialog = within(await selectCopy());
+      if (mode === "probe failure")
+        mocks.probeToolInstallations.mockRejectedValue(new Error("offline"));
+      else
+        mocks.probeToolInstallations.mockResolvedValue([
+          report("claude", {
+            installs:
+              mode === "missing"
+                ? [primary]
+                : [
+                    primary,
+                    {
+                      ...secondary,
+                      runnable: mode !== "broken",
+                      version:
+                        mode === "downgrade" ? "0.9.0" : secondary.version,
+                    },
+                  ],
+          }),
+        ]);
+      fireEvent.click(
+        dialog.getByRole("button", { name: "settings.toolUpgradeConfirmBtn" }),
+      );
+      await waitFor(() => expect(mocks.warning).toHaveBeenCalledTimes(1));
+      expect(mocks.warning).toHaveBeenCalledWith(
+        expect.any(String),
+        expect.objectContaining({
+          description:
+            mode === "unchanged"
+              ? "settings.toolSelectedUpdateUnchanged"
+              : "settings.toolSelectedUpdateUnverified",
+        }),
+      );
+      expect(mocks.success).not.toHaveBeenCalled();
+    },
+  );
+  it("does not retry with the default plan when the backend rejects a stale selection", async () => {
+    const dialog = within(await selectCopy());
+    mocks.runToolLifecycleAction.mockRejectedValue(
+      new Error("selected plan changed"),
+    );
+    fireEvent.click(
+      dialog.getByRole("button", { name: "settings.toolUpgradeConfirmBtn" }),
+    );
+    await waitFor(() => expect(mocks.error).toHaveBeenCalled());
+    expect(mocks.runToolLifecycleAction).toHaveBeenCalledTimes(1);
+    expect(mocks.success).not.toHaveBeenCalled();
+  });
+  it.each(["vscode", "desktop"])(
+    "disables protected %s copies",
+    async (source) => {
+      mocks.listToolInstallations.mockResolvedValue([
+        report("claude", { installs: [primary, { ...secondary, source }] }),
+      ]);
+      await renderApps();
+      fireEvent.click(
+        card("Claude Code").getByRole("button", {
+          name: /appsPage.otherInstalls/,
+        }),
+      );
+      expect(
+        card("Claude Code").getByRole("button", {
+          name: "settings.toolUpdateCopy " + selectedPlan.path,
+        }),
+      ).toBeDisabled();
+      expect(mocks.runToolLifecycleAction).not.toHaveBeenCalled();
+    },
+  );
+});
