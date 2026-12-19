@@ -81,7 +81,7 @@ impl ToolLifecycleProgress {
     }
 
     /// 测试用：不上报任何事件。
-    #[cfg(all(test, target_os = "windows"))]
+    #[cfg(test)]
     pub fn noop() -> Self {
         Self::with_sink(&[], Arc::new(|_| {}))
     }
