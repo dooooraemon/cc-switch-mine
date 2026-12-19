@@ -564,6 +564,10 @@ pub fn run() {
                 } else {
                     api.prevent_close();
                     log::info!("关闭请求已处理：退出应用");
+                    // 退出清理要几百毫秒，窗口一直挂着时 Windows 上 WebView 先被拆掉会白闪
+                    // （#6640）。先趁可见保存窗口状态（隐藏后退出流程不再保存），再藏起来。
+                    save_window_state_before_exit(window.app_handle());
+                    let _ = window.hide();
                     window.app_handle().exit(0);
                 }
             }
@@ -1300,10 +1304,15 @@ pub fn run() {
                                     log::warn!("Usage cost startup backfill failed: {error}");
                                 }
                             }
-                            if !crate::settings::get_settings().session_auto_sync_enabled {
-                                return crate::services::session_usage::SessionSyncResult::default();
-                            }
-                            crate::services::session_usage::sync_all_unlocked(&db)
+                            let result = if crate::settings::get_settings().session_auto_sync_enabled {
+                                crate::services::session_usage::sync_all_unlocked(&db)
+                            } else {
+                                crate::services::session_usage::SessionSyncResult::default()
+                            };
+                            // 仅在低频后台定时同步与启动回填结束后回收 SQLite 页缓存，
+                            // 不影响前台用量页高频自动刷新的热缓存。
+                            db.shrink_memory();
+                            result
                         });
                         match task.await {
                             Ok(result) if !result.errors.is_empty() => {
@@ -1350,14 +1359,16 @@ pub fn run() {
                 // 放在装饰设置之后，按最终的窗口外框计算。
                 #[cfg(not(target_os = "linux"))]
                 window_fit::fit_to_work_area(&window);
-                // 上次退出时在轻量模式：照旧只留托盘。由深链接冷启动的要给用户看导入对话框，正常启动。
+                // 上次退出时在轻量模式 / 开了静默启动：照旧只留托盘。由深链接冷启动的要给用户看
+                // 导入对话框，两种都按正常启动处理：上面 get_current 已经显示过窗口，在 Windows /
+                // Linux 上是同步显示的，这里再 hide 就会把导入对话框藏起来。
                 if settings.lightweight_mode && !startup_deeplink {
                     if let Err(e) = crate::lightweight::enter_lightweight_mode(app.handle()) {
                         log::error!("启动时恢复轻量模式失败: {e}");
                     } else {
                         log::info!("上次退出时在轻量模式，启动后已恢复");
                     }
-                } else if settings.silent_startup {
+                } else if settings.silent_startup && !startup_deeplink {
                     // 静默启动模式：保持窗口隐藏
                     if window.hide().is_ok() {
                         let _ = window.emit("main-window-visibility-changed", ());
@@ -1405,11 +1416,11 @@ pub fn run() {
             commands::import_default_config,
             commands::get_claude_desktop_status,
             commands::get_agy_desktop_status,
+            commands::get_agy_admin_gateway_path,
             commands::get_claude_desktop_default_routes,
             commands::import_claude_desktop_providers_from_claude,
             commands::ensure_claude_desktop_official_provider,
             commands::get_config_dir,
-            commands::open_config_folder,
             commands::pick_directory,
             commands::open_external,
             commands::get_init_error,
@@ -1471,6 +1482,7 @@ pub fn run() {
             // New MCP via config.json (SSOT)
             // Unified MCP management
             commands::get_mcp_servers,
+            commands::scan_unmanaged_mcp_servers,
             commands::get_unreadable_mcp_servers,
             commands::start_mcp_connectivity_checks,
             commands::cancel_mcp_connectivity_checks,
@@ -1487,6 +1499,7 @@ pub fn run() {
             commands::import_prompt_from_file,
             commands::get_current_prompt_file_content,
             commands::get_prompt_file_location,
+            commands::open_prompt_folder,
             // Fetch OpenAI-compatible and Anthropic model lists. Response data structure:
             // data[].id, data[]?.owned_by. Special: supports Zhipu OpenAI Responses models[].slug.
             commands::fetch_models_for_config,
@@ -1612,12 +1625,12 @@ pub fn run() {
             commands::get_request_detail,
             commands::get_model_pricing,
             commands::update_model_pricing,
-            commands::update_model_pricing_batch,
             commands::delete_model_pricing,
             commands::get_models_dev_sync_config,
             commands::save_models_dev_sync_config,
             commands::record_models_dev_sync_result,
             commands::fetch_models_dev,
+            commands::fetch_modelinfo_dev,
             // Session usage sync
             commands::sync_session_usage,
             commands::rebuild_codex_usage,
@@ -2077,6 +2090,14 @@ fn window_state_flags() -> StateFlags {
 /// 当前应用的退出路径会拦截 `ExitRequested` 并最终直接 `std::process::exit(0)`，
 /// 这里需要在真正结束进程前手动落盘，避免 window-state 插件的默认退出钩子被绕过。
 pub fn save_window_state_before_exit(app_handle: &tauri::AppHandle) {
+    if let Some(window) = app_handle.get_webview_window("main") {
+        if window_state_unreliable(window.is_visible().ok(), window.is_minimized().ok()) {
+            // 关到托盘 / 静默启动时主窗口是隐藏的，这时读到的尺寸不可信（macOS 会报
+            // 1×1，见 #7562）。磁盘上保留隐藏前那次保存的状态。
+            log::info!("主窗口处于隐藏状态，跳过保存窗口状态");
+            return;
+        }
+    }
     #[cfg(target_os = "linux")]
     linux_window_geometry::save(app_handle);
     if let Err(err) = app_handle.save_window_state(window_state_flags()) {
@@ -2084,6 +2105,14 @@ pub fn save_window_state_before_exit(app_handle: &tauri::AppHandle) {
     } else {
         log::info!("已在退出前保存窗口状态");
     }
+}
+
+/// 窗口隐藏（而不是最小化）时，它报告的尺寸和位置不能存。
+///
+/// 最小化的窗口照常保存：插件自己会跳过最小化时的尺寸位置，只更新其余标志。macOS 上
+/// 最小化的窗口 `is_visible` 也是 false，所以要单独排除。查询失败时照常保存。
+fn window_state_unreliable(visible: Option<bool>, minimized: Option<bool>) -> bool {
+    visible == Some(false) && minimized != Some(true)
 }
 
 /// 主动释放 single-instance 锁。
@@ -2223,8 +2252,22 @@ fn relaunch_macos_bundle(env: &tauri::Env) {
 mod tests {
     use super::{
         classify_exit_request, error_for_log, redact_url_for_log, redact_url_for_log_with_secrets,
-        redact_url_origin_for_log, runtime_log_level_allows, ExitRequestAction,
+        redact_url_origin_for_log, runtime_log_level_allows, window_state_unreliable,
+        ExitRequestAction,
     };
+
+    #[test]
+    fn hidden_main_window_state_is_not_saved() {
+        // 关到托盘后隐藏：尺寸不可信（#7562）
+        assert!(window_state_unreliable(Some(false), Some(false)));
+        // macOS 最小化的窗口 is_visible 也是 false，照常保存
+        assert!(!window_state_unreliable(Some(false), Some(true)));
+        assert!(!window_state_unreliable(Some(true), Some(false)));
+        // 查询失败时照常保存
+        assert!(!window_state_unreliable(None, None));
+        // 只知道隐藏、不知道是否最小化时按隐藏处理
+        assert!(window_state_unreliable(Some(false), None));
+    }
 
     #[cfg(unix)]
     #[test]

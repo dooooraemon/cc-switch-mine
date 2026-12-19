@@ -302,6 +302,7 @@ fn copilot_proxy_without_usage_config_still_shows_quota_in_tray() {
                 used: Some(120.0),
                 unit: Some(COPILOT_UNIT_PREMIUM.to_string()),
                 is_valid: Some(true),
+                pace_window: Default::default(),
                 invalid_message: None,
                 extra: None,
             }]),
@@ -376,6 +377,7 @@ fn tier(name: &str, utilization: f64) -> QuotaTier {
         utilization,
         resets_at: None,
         used_value_usd: None,
+        pace_window: Default::default(),
         max_value_usd: None,
     }
 }
@@ -385,6 +387,7 @@ fn usage_data(plan_name: Option<&str>, utilization: f64) -> UsageData {
         plan_name: plan_name.map(String::from),
         extra: None,
         is_valid: Some(true),
+        pace_window: Default::default(),
         invalid_message: None,
         total: Some(100.0),
         used: Some(utilization),
@@ -506,7 +509,7 @@ fn fable_stays_separate_and_weekly_aliases_use_the_highest() {
             tier(TIER_SEVEN_DAY_FABLE, 30.0),
         ],
     );
-    let Some(QuotaView::Lines(lines)) = format_subscription_quota(&zh(), &quota) else {
+    let Some(QuotaView::Lines { lines, .. }) = format_subscription_quota(&zh(), &quota) else {
         panic!("expected lines");
     };
     let texts: Vec<&str> = lines.iter().map(|line| line.text.as_str()).collect();
@@ -539,7 +542,7 @@ fn kimi_monthly_pools_stay_separate_in_the_tray() {
             usage_data(Some("kimi_monthly_code"), 35.0),
         ],
     );
-    let Some(QuotaView::Lines(lines)) = format_script_result(&zh(), &result) else {
+    let Some(QuotaView::Lines { lines, .. }) = format_script_result(&zh(), &result, 123) else {
         panic!("expected lines");
     };
     let texts: Vec<&str> = lines.iter().map(|line| line.text.as_str()).collect();
@@ -564,7 +567,7 @@ fn monthly_and_thirty_day_windows_keep_their_own_words() {
             usage_data(Some(TIER_MONTHLY), 42.0),
         ],
     );
-    let Some(QuotaView::Lines(lines)) = format_script_result(&zh(), &volcengine) else {
+    let Some(QuotaView::Lines { lines, .. }) = format_script_result(&zh(), &volcengine, 123) else {
         panic!("expected lines");
     };
     assert_eq!(lines[2].text, "每月剩余 58%");
@@ -586,7 +589,7 @@ fn flattened_subscription_tiers_match_the_subscription_text() {
         ],
     );
     assert_eq!(
-        format_script_result(&zh(), &result),
+        format_script_result(&zh(), &result, quota.queried_at.unwrap()),
         format_subscription_quota(&zh(), &quota)
     );
 }
@@ -597,13 +600,20 @@ fn balance_is_shown_and_never_warns_before_running_out() {
         plan_name: Some("CNY".to_string()),
         extra: None,
         is_valid: Some(true),
+        pace_window: Default::default(),
         invalid_message: None,
         total,
         used: None,
         remaining: Some(remaining),
         unit: Some("CNY".to_string()),
     };
-    let one = |data| title(format_script_result(&zh(), &usage_result(true, vec![data])));
+    let one = |data| {
+        title(format_script_result(
+            &zh(),
+            &usage_result(true, vec![data]),
+            123,
+        ))
+    };
     assert_eq!(
         one(balance(82.1, None)),
         Some(("余额 82.10 CNY".to_string(), false))
@@ -631,8 +641,8 @@ fn balance_is_shown_and_never_warns_before_running_out() {
     );
 
     // 面板只给还有的余额金额上绿色；用完的那行整行变色，金额不另上色
-    let emphasis = |data| match format_script_result(&zh(), &usage_result(true, vec![data])) {
-        Some(QuotaView::Lines(lines)) => lines[0].emphasis.clone(),
+    let emphasis = |data| match format_script_result(&zh(), &usage_result(true, vec![data]), 123) {
+        Some(QuotaView::Lines { lines, .. }) => lines[0].emphasis.clone(),
         _ => panic!("expected quota lines"),
     };
     assert_eq!(emphasis(balance(82.1, None)), Some("82.10 CNY".to_string()));
@@ -645,6 +655,7 @@ fn copilot_premium_requests_use_the_card_word() {
         plan_name: Some("copilot_pro".to_string()),
         extra: Some("Reset: 2026-11-01".to_string()),
         is_valid: Some(true),
+        pace_window: Default::default(),
         invalid_message: None,
         total: Some(total),
         used: Some(total - remaining),
@@ -654,13 +665,23 @@ fn copilot_premium_requests_use_the_card_word() {
     assert_eq!(
         title(format_script_result(
             &zh(),
-            &usage_result(true, vec![copilot(300.0, 180.0)])
+            &usage_result(true, vec![copilot(300.0, 180.0)]),
+            123
         )),
         Some(("Credits 剩余 60%".to_string(), false))
     );
+    let view =
+        format_script_result(&zh(), &usage_result(true, vec![copilot(300.0, 180.0)]), 123).unwrap();
+    let panel = panel_quota(&zh(), &view, chrono::Local::now());
+    assert_eq!(panel.queried_at, Some(123));
+    assert_eq!(
+        panel.lines[0].resets_at.as_deref(),
+        Some("2026-11-01T00:00:00+00:00")
+    );
+    assert_eq!(panel.lines[0].window_seconds, Some(31 * DAY_SECS));
     // Free 计划不含 Credits（总额 0）：不显示，不能写成「余额 0」
     assert_eq!(
-        format_script_result(&zh(), &usage_result(true, vec![copilot(0.0, 0.0)])),
+        format_script_result(&zh(), &usage_result(true, vec![copilot(0.0, 0.0)]), 123),
         None
     );
 }
@@ -672,12 +693,13 @@ fn expired_plan_and_failed_queries() {
     assert_eq!(
         title(format_script_result(
             &zh(),
-            &usage_result(true, vec![expired])
+            &usage_result(true, vec![expired]),
+            123
         )),
         Some(("套餐已过期".to_string(), false))
     );
 
-    let failed = format_script_result(&zh(), &usage_result(false, vec![]));
+    let failed = format_script_result(&zh(), &usage_result(false, vec![]), 123);
     assert_eq!(failed, Some(QuotaView::Failed(QuotaFailure::Other)));
     // 查询失败时标题不写额度，原因写在子菜单里。
     assert_eq!(title(failed.clone()), None);
@@ -1683,13 +1705,18 @@ fn service_down_shows_the_problem_row_and_needs_attention_instead_of_quota() {
     mapping.needs_routing = true;
     let mut desktop = snapshot(AppType::ClaudeDesktop, TrayMode::Route, vec![mapping]);
     desktop.service_down = true;
-    desktop.quota = Some(QuotaView::Lines(vec![tier_line(
-        &zh(),
-        zh().tier_weekly,
-        "7d",
-        20.0,
-        None,
-    )]));
+    desktop.quota = Some(QuotaView::Lines {
+        queried_at: None,
+        reset_credits: None,
+        lines: vec![tier_line(
+            &zh(),
+            zh().tier_weekly,
+            "7d",
+            20.0,
+            None,
+            Some(SEVEN_DAY_SECS),
+        )],
+    });
     let mut apps = [desktop];
     let problems = [TrayProblem::ServiceDown { port: 15721 }];
     mark_attention(&mut apps, &problems);
@@ -1775,7 +1802,7 @@ fn app_row_title_writes_every_tier_including_the_roomy_five_hour_one() {
             usage_data(Some(TIER_MONTHLY), 70.0),
         ],
     );
-    app.quota = format_script_result(&zh(), &volcengine);
+    app.quota = format_script_result(&zh(), &volcengine, 123);
     assert_eq!(
         app_row_title(&zh(), &app),
         "Claude Code · 火山方舟 · 5 小时剩余 90% · 每周剩余 40% · 每月剩余 30%"
@@ -2480,7 +2507,7 @@ fn panel_quota_emits_short_labels_and_distinguishes_monthly_and_kimi_tiers() {
 
     let now = chrono::Local::now();
 
-    let monthly_quota = make_quota(
+    let mut monthly_quota = make_quota(
         "test",
         true,
         vec![
@@ -2493,8 +2520,9 @@ fn panel_quota_emits_short_labels_and_distinguishes_monthly_and_kimi_tiers() {
         ],
     );
 
+    monthly_quota.reset_credits = Some(s::ResetCredits { expires_at: vec![None, None] });
     let zh_view = format_subscription_quota(&zh(), &monthly_quota).expect("zh lines");
-    let zh_panel = panel_quota(&zh(), &zh_view, now, Some(2));
+    let zh_panel = panel_quota(&zh(), &zh_view, now);
     let zh_labels: Vec<_> = zh_panel
         .lines
         .iter()
@@ -2520,7 +2548,6 @@ fn panel_quota_emits_short_labels_and_distinguishes_monthly_and_kimi_tiers() {
         &zh(),
         &format_subscription_quota(&zh(), &thirty_day_quota).expect("30d zh"),
         now,
-        None,
     );
     assert_eq!(thirty_zh.lines[0].short_label.as_deref(), Some("30d"));
 
@@ -2540,7 +2567,6 @@ fn panel_quota_emits_short_labels_and_distinguishes_monthly_and_kimi_tiers() {
         &zh(),
         &format_subscription_quota(&zh(), &model_quota).expect("models"),
         now,
-        None,
     );
     let model_labels: Vec<_> = model_panel
         .lines
@@ -2565,6 +2591,7 @@ fn panel_quota_emits_short_labels_and_distinguishes_monthly_and_kimi_tiers() {
             plan_name: None,
             extra: None,
             is_valid: None,
+            pace_window: Default::default(),
             invalid_message: None,
             total: None,
             used: None,
@@ -2573,7 +2600,15 @@ fn panel_quota_emits_short_labels_and_distinguishes_monthly_and_kimi_tiers() {
         },
     )
     .expect("balance");
-    let balance_panel = panel_quota(&zh(), &QuotaView::Lines(vec![balance]), now, None);
+    let balance_panel = panel_quota(
+        &zh(),
+        &QuotaView::Lines {
+            lines: vec![balance],
+            queried_at: None,
+            reset_credits: None,
+        },
+        now,
+    );
     assert_eq!(balance_panel.lines[0].short_label, None);
 }
 
@@ -2586,16 +2621,220 @@ fn panel_quota_serializes_shows_used_only_when_enabled() {
 
     let left_texts = zh();
     let left_view = format_subscription_quota(&left_texts, &quota).expect("left");
-    let left_json = serde_json::to_value(panel_quota(&left_texts, &left_view, now, None)).unwrap();
+    let left_json = serde_json::to_value(panel_quota(&left_texts, &left_view, now)).unwrap();
     assert!(left_json.get("showsUsed").is_none());
+    assert!(left_json.get("hidePace").is_none());
     assert_eq!(left_json["lines"][0]["shortLabel"], "5h");
 
     let used_texts = TrayTexts {
         quota_used: true,
+        show_quota_pace: false,
         ..zh()
     };
     let used_view = format_subscription_quota(&used_texts, &quota).expect("used");
-    let used_json = serde_json::to_value(panel_quota(&used_texts, &used_view, now, None)).unwrap();
+    let used_json = serde_json::to_value(panel_quota(&used_texts, &used_view, now)).unwrap();
     assert_eq!(used_json["showsUsed"], serde_json::json!(true));
+    assert_eq!(used_json["hidePace"], serde_json::json!(true));
     assert_eq!(used_json["lines"][0]["shortLabel"], "5h");
+}
+
+fn codex_oauth_proxy_provider(account_id: Option<&str>, enabled: Option<bool>) -> Provider {
+    let mut provider = codex_provider(None, enabled);
+    provider.id = "claude-codex".to_string();
+    let meta = provider.meta.as_mut().unwrap();
+    meta.provider_type = Some("codex_oauth".to_string());
+    meta.auth_binding = account_id.map(|id| crate::provider::AuthBinding {
+        source: crate::provider::AuthBindingSource::ManagedAccount,
+        auth_provider: Some("codex_oauth".to_string()),
+        account_id: Some(id.to_string()),
+    });
+    provider
+}
+
+/// #10548：Claude Desktop / Claude Code（含聚合成员）里的 Codex OAuth 卡，托盘按它的
+/// ChatGPT 账号读卡片查到的额度：绑定的账号，没绑时跟随授权中心默认账号；一个账号都
+/// 没有时不读所在应用的客户端订阅缓存。
+#[test]
+#[serial_test::serial]
+fn codex_oauth_card_tray_quota_follows_its_account() {
+    let _home = crate::test_support::TestHome::new();
+    let dir = crate::config::get_app_config_dir();
+    std::fs::create_dir_all(&dir).unwrap();
+    let select_default = |id: &str| {
+        let account = |id: &str| serde_json::json!({"account_id": id, "refresh_token": "rt", "authenticated_at": 1});
+        let store = serde_json::json!({
+            "version": 2,
+            "default_account_id": id,
+            "accounts": {"one": account("one"), "two": account("two")}
+        });
+        std::fs::write(dir.join("codex_oauth_auth.json"), store.to_string()).unwrap();
+    };
+    let managed = |id: &str| Some(TrayUsageSource::ManagedCodex(id.to_string()));
+
+    // 授权中心没有账号：不回落到应用级订阅缓存
+    for app in [AppType::ClaudeDesktop, AppType::Claude] {
+        assert_eq!(
+            tray_usage_source(&app, &codex_oauth_proxy_provider(None, Some(true))),
+            None
+        );
+    }
+
+    select_default("one");
+    for app in [AppType::ClaudeDesktop, AppType::Claude] {
+        for enabled in [None, Some(true)] {
+            assert_eq!(
+                tray_usage_source(&app, &codex_oauth_proxy_provider(None, enabled)),
+                managed("one")
+            );
+            assert_eq!(
+                tray_usage_source(&app, &codex_oauth_proxy_provider(Some(" two "), enabled)),
+                managed("two")
+            );
+        }
+        assert_eq!(
+            tray_usage_source(&app, &codex_oauth_proxy_provider(None, Some(false))),
+            None
+        );
+    }
+    // Codex 自己的卡照旧：没绑托管账号的官方卡读客户端订阅
+    assert_eq!(
+        tray_usage_source(&AppType::Codex, &codex_provider(None, Some(true))),
+        Some(TrayUsageSource::Subscription)
+    );
+
+    let cache = UsageCache::new();
+    cache.put_codex_oauth(
+        "one".to_string(),
+        make_quota(
+            "codex_oauth",
+            true,
+            vec![tier(TIER_FIVE_HOUR, 20.0), tier(TIER_SEVEN_DAY, 35.0)],
+        ),
+    );
+    let app = AppType::ClaudeDesktop;
+    let view = || {
+        let source = tray_usage_source(&app, &codex_oauth_proxy_provider(None, None));
+        cached_usage_view(&cache, &zh(), &app, "claude-codex", source.as_ref())
+    };
+    let Some(QuotaView::Lines { lines, .. }) = view() else {
+        panic!("missing Codex OAuth quota");
+    };
+    assert_eq!(
+        lines
+            .iter()
+            .map(|line| (line.short_label, line.left))
+            .collect::<Vec<_>>(),
+        vec![(Some("5h"), 80.0), (Some("7d"), 65.0)]
+    );
+
+    // 换了默认账号：不沿用上一个号的额度
+    select_default("two");
+    assert_eq!(view(), None);
+}
+
+
+#[test]
+fn panel_quota_emits_window_seconds_for_periodic_tiers_only() {
+    use crate::services::subscription as s;
+    use crate::services::subscription_agy as agy;
+
+    let now = chrono::Local::now();
+
+    let quota = make_quota(
+        "test",
+        true,
+        vec![
+            tier(agy::TIER_AGY_GEMINI_FIVE_HOUR, 5.0),
+            tier(agy::TIER_AGY_GEMINI_WEEKLY, 24.0),
+            tier(s::TIER_THIRTY_DAY, 10.0),
+            tier(s::TIER_CREDITS, 40.0),
+        ],
+    );
+
+    let view = format_subscription_quota(&zh(), &quota).expect("lines");
+    let panel = panel_quota(&zh(), &view, now);
+    let windows: Vec<_> = panel
+        .lines
+        .iter()
+        .map(|line| (line.short_label.as_deref(), line.window_seconds))
+        .collect();
+    assert_eq!(
+        windows,
+        vec![
+            (Some("30d"), Some(30 * 86_400)),
+            (Some("额度"), None),
+            (Some("Gemini 5h"), Some(5 * 3600)),
+            (Some("Gemini 7d"), Some(7 * 86_400)),
+        ]
+    );
+
+    // 自然月周期按当月实际天数换算（12 月 31 天）
+    let mut dec_monthly = tier(s::TIER_MONTHLY, 25.0);
+    dec_monthly.resets_at = Some("2027-01-01T00:00:00Z".to_string());
+    let dec_quota = make_quota("test", true, vec![dec_monthly]);
+    let dec_panel = panel_quota(
+        &zh(),
+        &format_subscription_quota(&zh(), &dec_quota).expect("monthly"),
+        now,
+    );
+    assert_eq!(dec_panel.lines[0].window_seconds, Some(31 * 86_400));
+
+    // 带时区偏移的自然月重置时间保留原时区日期（+08:00 的 3 月 1 日倒推一个月为 28 天而非 31 天）
+    let mut tz_monthly = tier(s::TIER_MONTHLY, 25.0);
+    tz_monthly.resets_at = Some("2026-03-01T00:00:00+08:00".to_string());
+    let tz_quota = make_quota("test", true, vec![tz_monthly]);
+    let tz_panel = panel_quota(
+        &zh(),
+        &format_subscription_quota(&zh(), &tz_quota).expect("tz monthly"),
+        now,
+    );
+    assert_eq!(tz_panel.lines[0].window_seconds, Some(28 * 86_400));
+
+    // 无重置时间时自然月不推算 window_seconds，序列化时省略字段
+    let no_reset_monthly = make_quota("test", true, vec![tier(s::TIER_MONTHLY, 10.0)]);
+    let no_reset_json = serde_json::to_value(panel_quota(
+        &zh(),
+        &format_subscription_quota(&zh(), &no_reset_monthly).expect("monthly no reset"),
+        now,
+    ))
+    .unwrap();
+    assert!(no_reset_json["lines"][0].get("windowSeconds").is_none());
+}
+
+#[test]
+fn token_plan_pace_uses_the_window_from_the_same_script_snapshot() {
+    let cache = UsageCache::new();
+    let mut monthly = usage_data(Some(TIER_MONTHLY), 9.0);
+    monthly.extra = Some("2027-02-28T00:00:00Z".into());
+    monthly.pace_window = PaceWindow::Seconds(28 * DAY_SECS);
+    let mut weekly = usage_data(Some(TIER_WEEKLY_LIMIT), 60.0);
+    weekly.extra = Some("2027-02-01T04:00:00Z".into());
+    weekly.pace_window = PaceWindow::Unknown;
+    let five_hour = usage_data(Some(TIER_FIVE_HOUR), 25.0);
+    cache.put_script(
+        AppType::Claude,
+        "kimi".into(),
+        usage_result(true, vec![monthly, weekly, five_hour]),
+    );
+    let view = cached_usage_view(
+        &cache,
+        &zh(),
+        &AppType::Claude,
+        "kimi",
+        Some(&TrayUsageSource::Script),
+    )
+    .unwrap();
+    let timestamp = cache.with_script(&AppType::Claude, "kimi", |_, ts| ts);
+    cache.invalidate_script(&AppType::Claude, "kimi");
+    let panel = panel_quota(&zh(), &view, chrono::Local::now());
+    assert_eq!(panel.queried_at, timestamp);
+    assert_eq!(
+        panel
+            .lines
+            .iter()
+            .map(|line| line.window_seconds)
+            .collect::<Vec<_>>(),
+        vec![Some(FIVE_HOUR_SECS), None, Some(28 * DAY_SECS)]
+    );
+    assert_eq!(calendar_month_window_seconds("2027-02-28T00:00:00Z"), None);
 }

@@ -49,6 +49,10 @@ import {
 } from "./ClaudeStackModelsField";
 import { ClaudeCardSubagentFields } from "./ClaudeCardSubagentFields";
 import { LocalProxyRequestOverridesField } from "./LocalProxyRequestOverridesField";
+import {
+  UpstreamStreamModeField,
+  type UpstreamStreamModeChoice,
+} from "./UpstreamStreamModeField";
 import { BillingMultiplierField } from "./BillingMultiplierField";
 import {
   ClaudeReasoningEffortField,
@@ -158,6 +162,9 @@ interface ClaudeFormFieldsProps {
   onLocalProxyHeadersOverrideChange: (value: string) => void;
   localProxyBodyOverride: string;
   onLocalProxyBodyOverrideChange: (value: string) => void;
+  /** 不传则不显示「上游流式」（官方卡等不走这层的场景）。 */
+  upstreamStreamMode?: UpstreamStreamModeChoice;
+  onUpstreamStreamModeChange?: (value: UpstreamStreamModeChoice) => void;
 
   /**
    * 布局：`classic` 是直连 / 路由用的完整表单；`stack` 是 Stack 模式的简化面板（连接 +
@@ -249,6 +256,8 @@ export function ClaudeFormFields({
   onLocalProxyHeadersOverrideChange,
   localProxyBodyOverride,
   onLocalProxyBodyOverrideChange,
+  upstreamStreamMode = "auto",
+  onUpstreamStreamModeChange,
   variant = "classic",
   directModeFormatNotice,
   stackModelRows = [],
@@ -265,7 +274,9 @@ export function ClaudeFormFields({
   const { t } = useTranslation();
   const effectiveClaudePresets = useEffectiveClaudePresets();
   const hasRequestOverrides = Boolean(
-    localProxyHeadersOverride.trim() || localProxyBodyOverride.trim(),
+    localProxyHeadersOverride.trim() ||
+      localProxyBodyOverride.trim() ||
+      upstreamStreamMode !== "auto",
   );
   const hasAnyAdvancedValue = !!(
     claudeModel ||
@@ -351,7 +362,7 @@ export function ClaudeFormFields({
       modelsUrl,
       customUserAgent,
       {
-        apiFormat: claudeModelFetchApiFormat(apiFormat),
+        apiFormat: claudeModelFetchApiFormat(apiFormat, apiKeyField),
         requestHeaders: modelFetchRequestHeaders(localProxyHeadersOverride),
       },
     )
@@ -370,6 +381,7 @@ export function ClaudeFormFields({
     isFullUrl,
     customUserAgent,
     apiFormat,
+    apiKeyField,
     localProxyHeadersOverride,
     effectiveClaudePresets,
     showModelFetchResult,
@@ -729,7 +741,7 @@ export function ClaudeFormFields({
         value={apiKeyField}
         onValueChange={(v) => onApiKeyFieldChange(v as ClaudeApiKeyField)}
       >
-        <SelectTrigger>
+        <SelectTrigger aria-label={authFieldLabel}>
           <SelectValue />
         </SelectTrigger>
         <SelectContent>
@@ -782,7 +794,14 @@ export function ClaudeFormFields({
           defaultValue: "替换转发到供应商的请求里的 User-Agent。",
         })}
       />
-      <div className="border-t border-border pt-3">
+      <div className="space-y-3 border-t border-border pt-3">
+        {onUpstreamStreamModeChange && (
+          <UpstreamStreamModeField
+            id="claude-upstream-stream-mode"
+            value={upstreamStreamMode}
+            onChange={onUpstreamStreamModeChange}
+          />
+        )}
         <LocalProxyRequestOverridesField
           headersJson={localProxyHeadersOverride}
           bodyJson={localProxyBodyOverride}

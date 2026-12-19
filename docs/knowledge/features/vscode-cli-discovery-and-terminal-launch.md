@@ -67,10 +67,11 @@ entry_symbols:
   - "ToolUninstallConfirmDialog"
 related_documents:
   - "../CATALOG.md"
-last_verified: "2026-12-13"
+  - "./upstream-incremental-sync.md"
+last_verified: "2026-12-19"
 source_revision: "unavailable"
 verified_by: "project-docs 后台增量同步"
-verification_scope: "仅静态源码核对"
+verification_scope: "仅静态源码核对；2026-12-19 增量核对升级目标、版本来源与托管保护，未重跑全篇验证"
 invalidated_by:
   - "src-tauri/src/vscode_cli.rs"
   - "src-tauri/src/commands/tool_discovery.rs"
@@ -186,3 +187,11 @@ invalidated_by:
 - 本文档由后台文档同步流程基于源码静态核对整理，未在本轮单独重跑构建与测试命令，状态保留 `draft`。
 - 据任务归档 `TaskList/20261213-04-VSCode插件CLI识别改造/03_收尾汇报.md` 记录：macOS / Linux 真机运行时与桌面窗口内点击「打开终端」端到端交互尚未实测；4 个 Rust 文件的 `cargo fmt` 格式差异已于提交发布前统一格式化并通过检查。
 - 残余维护风险：若上游扩展未来调整扩展目录内二进制相对路径，当前探测会安全降级为未找到而不报错，届时需补充 `extension_tool_spec` 的相对路径候选列表。
+
+## 7. 上游同步后的能力边界（2026-12-19，draft）
+
+- 本轮已接入 Scoop shim 对应 app 的升级命令与 Windows NVM 路径识别，但未移植上游完整安装管理链。build_tool_lifecycle_command 的升级分支仍重新枚举安装，再由 resolve_update_command / installs_anchored_command 选择 default_install；默认路径锚定不能表述为已支持用户指定副本或安装渠道升级。
+- tool_version.rs 的 prefetch_latest 对 npm 工具读取单一 registry dist-tags，Antigravity 读取自身发布清单；Claude 更新通道选择仍来自同一响应。已有请求超时及本地探测并行，但没有主源优先、延迟预取和多源回退完整链。
+- VS Code 保护仍有效：resolve_update_command 对默认来源 vscode 返回 Unmanaged；tool_uninstall.rs 的 plan_for_install 按来源及路径拒绝卸载。不得因接入部分上游工具改进而放开托管目录写入或删除。
+- 新增 WSL2 实机契约测试 wsl2_runs_tool_through_login_shell 带 ignore 属性，普通全测通过不能作为 WSL 实机已验收的依据。
+- 以上缺口及测试隔离问题使本轮 Standards / Spec 均未通过，详见 [本地上游增量同步能力与验收边界](./upstream-incremental-sync.md)。本文保持 draft；未在本次文档维护中执行安装、升级、卸载或实机测试。

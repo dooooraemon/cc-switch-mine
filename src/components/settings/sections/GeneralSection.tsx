@@ -4,6 +4,13 @@ import type { SettingsFormState } from "@/hooks/useSettings";
 import { useTheme } from "@/components/theme-provider";
 import { SegmentedControl } from "@/components/ui/segmented-control";
 import { Button } from "@/components/ui/button";
+import {
+  Select,
+  SelectContent,
+  SelectItem,
+  SelectTrigger,
+  SelectValue,
+} from "@/components/ui/select";
 import { isLinux, isMac } from "@/lib/platform";
 import {
   setDensity,
@@ -93,6 +100,46 @@ export function GeneralSection({
                   },
                 ]}
               />
+            }
+          />
+          <SettingsRow
+            label={t("settings.general.quotaPaceDisplay")}
+            help={{
+              title: t("settings.general.quotaPaceDisplay"),
+              body: t("settings.general.quotaPaceDisplayHelp"),
+            }}
+            control={
+              <Select
+                value={settings.quotaPaceDisplay ?? "all"}
+                onValueChange={(value) =>
+                  void onAutoSave({
+                    quotaPaceDisplay: value as NonNullable<
+                      SettingsFormState["quotaPaceDisplay"]
+                    >,
+                  })
+                }
+              >
+                <SelectTrigger
+                  className="w-[160px]"
+                  aria-label={t("settings.general.quotaPaceDisplay")}
+                >
+                  <SelectValue />
+                </SelectTrigger>
+                <SelectContent>
+                  <SelectItem value="all">
+                    {t("settings.general.quotaPaceDisplayAll")}
+                  </SelectItem>
+                  <SelectItem value="tray">
+                    {t("settings.general.quotaPaceDisplayTray")}
+                  </SelectItem>
+                  <SelectItem value="main">
+                    {t("settings.general.quotaPaceDisplayMain")}
+                  </SelectItem>
+                  <SelectItem value="off">
+                    {t("settings.general.quotaPaceDisplayOff")}
+                  </SelectItem>
+                </SelectContent>
+              </Select>
             }
           />
           <SettingsRow

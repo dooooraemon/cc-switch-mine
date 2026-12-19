@@ -104,8 +104,9 @@ export const settingsApi = {
     return await invoke("get_agy_desktop_status");
   },
 
-  async openConfigFolder(appId: AppId): Promise<void> {
-    await invoke("open_config_folder", { app: appId });
+  /** 开着网关、会压过 CC Switch 设置的 Antigravity 系统级配置的路径；没有则为 null */
+  async getAgyAdminGatewayPath(): Promise<string | null> {
+    return await invoke("get_agy_admin_gateway_path");
   },
 
   async pickDirectory(defaultPath?: string): Promise<string | null> {
@@ -383,7 +384,9 @@ export const backupsApi = {
     return await invoke("list_db_backups");
   },
 
-  async restoreDbBackup(filename: string): Promise<string> {
+  async restoreDbBackup(
+    filename: string,
+  ): Promise<{ backupId: string; warning: string | null }> {
     return await invoke("restore_db_backup", { filename });
   },
 

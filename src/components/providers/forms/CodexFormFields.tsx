@@ -63,6 +63,7 @@ import {
   FullUrlToggle,
   GptContextWindowHint,
   ModelDropdown,
+  TokenLimitInput,
   type DirectModeFormatNotice,
 } from "./shared";
 import {
@@ -92,6 +93,10 @@ import {
 } from "./FetchedModelPicker";
 import { ProbeModelsPicker } from "./ProbeModelsPicker";
 import { LocalProxyRequestOverridesField } from "./LocalProxyRequestOverridesField";
+import {
+  UpstreamStreamModeField,
+  type UpstreamStreamModeChoice,
+} from "./UpstreamStreamModeField";
 import { BillingMultiplierField } from "./BillingMultiplierField";
 import { cn } from "@/lib/utils";
 import { useCommittableRef } from "@/hooks/useLatestRef";
@@ -109,6 +114,8 @@ import type {
   CodexCopilotApiFormat,
   CodexCatalogModel,
   CodexChatReasoning,
+  CodexChatThinkingParam,
+  CodexToolMode,
   PromptCacheRoutingMode,
   ProviderCategory,
 } from "@/types";
@@ -246,6 +253,9 @@ interface CodexFormFieldsProps {
   onLocalProxyHeadersOverrideChange: (value: string) => void;
   localProxyBodyOverride: string;
   onLocalProxyBodyOverrideChange: (value: string) => void;
+  /** 不传则不显示「上游流式」（官方卡等不走这层的场景）。 */
+  upstreamStreamMode?: UpstreamStreamModeChoice;
+  onUpstreamStreamModeChange?: (value: UpstreamStreamModeChoice) => void;
 
   /**
    * 布局：`classic` 是直连 / 路由用的完整表单；`stack` 是 Stack 模式的简化面板（连接 +
@@ -266,6 +276,7 @@ function createCatalogRow(seed?: Partial<CodexCatalogModel>): CodexCatalogRow {
     contextWindow: seed?.contextWindow ?? "",
     ...(typeof seed?.fast === "boolean" ? { fast: seed.fast } : {}),
     ...(typeof seed?.lite === "boolean" ? { lite: seed.lite } : {}),
+    ...(seed?.toolMode ? { toolMode: seed.toolMode } : {}),
     // Carry native-profile overrides verbatim (not user-editable in the row UI,
     // but must survive load->save so the official catalog fidelity is kept).
     ...(seed?.supportsParallelToolCalls !== undefined
@@ -282,6 +293,18 @@ function createCatalogRow(seed?: Partial<CodexCatalogModel>): CodexCatalogRow {
       ? { defaultReasoningLevel: seed.defaultReasoningLevel }
       : {}),
   };
+}
+
+// 行换了模型 ID：上一个模型的图片输入声明（界面上看不到也改不了）不再算数。去掉后由后端
+// 按纯文本注册表判断，认不出的按支持图片处理；从拉取列表选的模型随后还会按查到的资料补。
+// 留着的话，glm-5.3 行改成 glm-5.3-flash 会沿用 ["text"]，Codex 就拦下图片（#7688）。
+function withCatalogRowModel<T extends CodexCatalogModel>(
+  row: T,
+  model: string,
+): T {
+  if (model.trim() === row.model.trim()) return { ...row, model };
+  const { inputModalities: _previousModel, ...rest } = row;
+  return { ...rest, model } as T;
 }
 
 // 有模型列表时第一行就是默认模型（`model`）。旧数据里默认模型可以是列表的任意一行，
@@ -389,6 +412,7 @@ function catalogRowsMatchModels(
         String(incoming.contextWindow ?? "") &&
       (row.fast ?? null) === (incoming.fast ?? null) &&
       (row.lite ?? null) === (incoming.lite ?? null) &&
+      (row.toolMode ?? null) === (incoming.toolMode ?? null) &&
       (row.supportsParallelToolCalls ?? null) ===
         (incoming.supportsParallelToolCalls ?? null) &&
       (row.baseInstructions ?? "") === (incoming.baseInstructions ?? "") &&
@@ -488,6 +512,8 @@ export function CodexFormFields({
   onLocalProxyHeadersOverrideChange,
   localProxyBodyOverride,
   onLocalProxyBodyOverrideChange,
+  upstreamStreamMode = "auto",
+  onUpstreamStreamModeChange,
   variant = "classic",
   directModeFormatNotice,
 }: CodexFormFieldsProps) {
@@ -523,6 +549,7 @@ export function CodexFormFields({
     : apiFormat;
   const isChatFormat = effectiveApiFormat === "openai_chat";
   const isAnthropicFormat = effectiveApiFormat === "anthropic";
+  const isGeminiNativeFormat = effectiveApiFormat === "gemini_native";
   const canEditCatalog = Boolean(onCatalogModelsChange);
   // 有模型列表的卡（两种布局）：列表第一行就是默认模型，没有单独的默认模型框；列表为空时
   // 直连布局才显示默认模型框。官方卡不显示列表。
@@ -536,7 +563,9 @@ export function CodexFormFields({
   // 高级区在有任何可见配置时自动展开（仅折叠→展开，不会自动折叠）：自定义 UA /
   // 请求覆盖 / 非默认的上游格式 / 已配置思考能力。模型列表在高级区外面，不算。
   const hasRequestOverrides = Boolean(
-    localProxyHeadersOverride.trim() || localProxyBodyOverride.trim(),
+    localProxyHeadersOverride.trim() ||
+      localProxyBodyOverride.trim() ||
+      upstreamStreamMode !== "auto",
   );
   const hasAnyAdvancedValue =
     isCopilotPreset ||
@@ -544,6 +573,7 @@ export function CodexFormFields({
     !!billingMultiplier ||
     hasRequestOverrides ||
     isAnthropicFormat ||
+    isGeminiNativeFormat ||
     supportsThinking ||
     supportsEffort ||
     promptCacheRouting !== "auto" ||
@@ -813,6 +843,9 @@ export function CodexFormFields({
           undefined,
           customUserAgent,
           {
+            apiFormat: isGeminiNativeFormat
+              ? "google-generative-ai"
+              : undefined,
             requestHeaders: modelFetchRequestHeaders(localProxyHeadersOverride),
           },
         ),
@@ -827,6 +860,7 @@ export function CodexFormFields({
     codexModel,
     catalogModels,
     isFullUrl,
+    isGeminiNativeFormat,
     customUserAgent,
     isCopilotPreset,
     copilotApiFormat,
@@ -928,7 +962,16 @@ export function CodexFormFields({
         onModelChange?.(patch.model);
       }
       setCatalogRows((current) =>
-        current.map((row, i) => (i === index ? { ...row, ...patch } : row)),
+        current.map((row, i) =>
+          i === index
+            ? {
+                ...(patch.model === undefined
+                  ? row
+                  : withCatalogRowModel(row, patch.model)),
+                ...patch,
+              }
+            : row,
+        ),
       );
     },
     [linkedDefaultIndex, onModelChange],
@@ -944,8 +987,7 @@ export function CodexFormFields({
         rows.map((row) =>
           row.rowId === rowId
             ? {
-                ...row,
-                model: modelId,
+                ...withCatalogRowModel(row, modelId),
                 displayName: row.displayName?.trim()
                   ? row.displayName
                   : modelId,
@@ -1195,9 +1237,7 @@ export function CodexFormFields({
             apiFormat,
             isFullUrl,
             customUserAgent,
-            requestHeaders: modelFetchRequestHeaders(
-              localProxyHeadersOverride,
-            ),
+            requestHeaders: modelFetchRequestHeaders(localProxyHeadersOverride),
           })}
           configuredModelIds={catalogRows.map((row) => row.model)}
           onAddModels={(models) =>
@@ -1254,7 +1294,8 @@ export function CodexFormFields({
           } else if (
             value === "openai_chat" ||
             value === "openai_responses" ||
-            value === "anthropic"
+            value === "anthropic" ||
+            value === "gemini_native"
           ) {
             onApiFormatChange(value);
           }
@@ -1282,18 +1323,25 @@ export function CodexFormFields({
                 })}
           </SelectItem>
           {!isCopilotPreset && (
-            <SelectItem value="anthropic">
-              {t("codexConfig.upstreamFormatAnthropic", {
-                defaultValue: "Anthropic Messages（需转换）",
-              })}
-            </SelectItem>
+            <>
+              <SelectItem value="anthropic">
+                {t("codexConfig.upstreamFormatAnthropic", {
+                  defaultValue: "Anthropic Messages（需转换）",
+                })}
+              </SelectItem>
+              <SelectItem value="gemini_native">
+                {t("codexConfig.upstreamFormatGeminiNative", {
+                  defaultValue: "Gemini Native（需转换）",
+                })}
+              </SelectItem>
+            </>
           )}
         </SelectContent>
       </Select>
-      {/* 直连下 Chat / Anthropic 发不出请求，按实际模式提示后果；Copilot 恒需路由，单独提示。 */}
+      {/* 直连下 Chat / Anthropic / Gemini Native 发不出请求，按实际模式提示后果；Copilot 恒需路由，单独提示。 */}
       {directModeFormatNotice &&
         !isCopilotPreset &&
-        (isChatFormat || isAnthropicFormat) && (
+        (isChatFormat || isAnthropicFormat || isGeminiNativeFormat) && (
           <DirectModeFormatWarning notice={directModeFormatNotice} />
         )}
       {isCopilotPreset && (
@@ -1362,8 +1410,8 @@ export function CodexFormFields({
   const maxOutputTokensField = (
     <div className="space-y-1.5 border-t border-border pt-3">
       {labelWithHelp(
-        t("codexConfig.maxOutputTokensLabel", {
-          defaultValue: "最大输出 tokens",
+        t("providerForm.tokenLimits.maxOutputTokens", {
+          defaultValue: "最大输出 Token",
         }),
         t("codexConfig.maxOutputTokensHint", {
           defaultValue:
@@ -1371,15 +1419,11 @@ export function CodexFormFields({
         }),
         "codex-anthropic-max-output-tokens",
       )}
-      <Input
+      <TokenLimitInput
+        kind="output"
         id="codex-anthropic-max-output-tokens"
-        type="number"
-        min={1}
-        inputMode="numeric"
         value={maxOutputTokens}
-        onChange={(event) =>
-          onMaxOutputTokensChange(event.target.value.replace(/[^\d]/g, ""))
-        }
+        onChange={onMaxOutputTokensChange}
         placeholder={t("codexConfig.maxOutputTokensPlaceholder", {
           defaultValue: "留空则使用默认 32000",
         })}
@@ -1410,7 +1454,11 @@ export function CodexFormFields({
             onPromptCacheRoutingChange(value as PromptCacheRoutingMode)
           }
         >
-          <SelectTrigger>
+          <SelectTrigger
+            aria-label={t("codexConfig.promptCacheRoutingLabel", {
+              defaultValue: "提示词缓存路由",
+            })}
+          >
             <SelectValue />
           </SelectTrigger>
           <SelectContent>
@@ -1458,6 +1506,47 @@ export function CodexFormFields({
         />
       </div>
 
+      {supportsThinking ? (
+        <div className="space-y-2">
+          {labelWithHelp(
+            t("codexConfig.thinkingParamLabel", {
+              defaultValue: "思考开关字段",
+            }),
+            t("codexConfig.thinkingParamHint", {
+              defaultValue:
+                "用哪个请求字段告诉上游开 / 关思考。上游只认 reasoning_effort、不认 thinking 字段时选「不发送」。",
+            }),
+          )}
+          <Select
+            value={codexChatReasoning.thinkingParam ?? "thinking"}
+            onValueChange={(value) =>
+              onCodexChatReasoningChange?.({
+                ...codexChatReasoning,
+                thinkingParam: value as CodexChatThinkingParam,
+              })
+            }
+          >
+            <SelectTrigger
+              aria-label={t("codexConfig.thinkingParamLabel", {
+                defaultValue: "思考开关字段",
+              })}
+            >
+              <SelectValue />
+            </SelectTrigger>
+            <SelectContent>
+              <SelectItem value="thinking">thinking</SelectItem>
+              <SelectItem value="enable_thinking">enable_thinking</SelectItem>
+              <SelectItem value="reasoning_split">reasoning_split</SelectItem>
+              <SelectItem value="none">
+                {t("codexConfig.thinkingParamNone", {
+                  defaultValue: "不发送",
+                })}
+              </SelectItem>
+            </SelectContent>
+          </Select>
+        </div>
+      ) : null}
+
       <div className="flex items-center justify-between gap-4 border-t border-border pt-3">
         {labelWithHelp(
           t("codexConfig.reasoningEffortToggle", {
@@ -1503,7 +1592,14 @@ export function CodexFormFields({
           defaultValue: "替换转发到供应商的请求里的 User-Agent。",
         })}
       />
-      <div className="border-t border-border pt-3">
+      <div className="space-y-3 border-t border-border pt-3">
+        {onUpstreamStreamModeChange && (
+          <UpstreamStreamModeField
+            id="codex-upstream-stream-mode"
+            value={upstreamStreamMode}
+            onChange={onUpstreamStreamModeChange}
+          />
+        )}
         <LocalProxyRequestOverridesField
           headersJson={localProxyHeadersOverride}
           bodyJson={localProxyBodyOverride}
@@ -1533,7 +1629,7 @@ export function CodexFormFields({
           })}
         </span>
         <span>
-          {t("codexConfig.catalogColumnContext", {
+          {t("providerForm.tokenLimits.contextWindow", {
             defaultValue: "上下文窗口",
           })}
         </span>
@@ -1605,22 +1701,12 @@ export function CodexFormFields({
                       />
                     )}
                   </div>
-                  <Input
-                    type="number"
-                    min={1}
-                    inputMode="numeric"
-                    value={row.contextWindow ?? ""}
-                    onChange={(event) =>
-                      handleUpdateCatalogRow(index, {
-                        contextWindow: event.target.value.replace(/[^\d]/g, ""),
-                      })
+                  <TokenLimitInput
+                    kind="context"
+                    value={row.contextWindow}
+                    onChange={(contextWindow) =>
+                      handleUpdateCatalogRow(index, { contextWindow })
                     }
-                    placeholder={t("codexConfig.contextWindowPlaceholder", {
-                      defaultValue: "例如: 128000",
-                    })}
-                    aria-label={t("codexConfig.catalogColumnContext", {
-                      defaultValue: "上下文窗口",
-                    })}
                   />
                   <ReasoningLevelsPicker
                     levels={row.reasoningLevels}
@@ -1656,6 +1742,7 @@ export function CodexFormFields({
                         {CATALOG_TIERS.map((tier) =>
                           renderCatalogTierSelect(row, index, tier),
                         )}
+                        {renderCatalogToolModeSelect(row, index)}
                       </div>
                     )}
                   <GptContextWindowHint
@@ -1751,8 +1838,16 @@ export function CodexFormFields({
           label={t("codexConfig.apiUrlLabel")}
           value={codexBaseUrl}
           onChange={onBaseUrlChange}
-          placeholder={t("providerForm.codexApiEndpointPlaceholder")}
-          help={t("providerForm.codexApiHint")}
+          placeholder={
+            isGeminiNativeFormat
+              ? "https://generativelanguage.googleapis.com"
+              : t("providerForm.codexApiEndpointPlaceholder")
+          }
+          help={
+            isGeminiNativeFormat
+              ? t("providerForm.apiHintGeminiNative")
+              : t("providerForm.codexApiHint")
+          }
           onManageClick={() => onEndpointModalToggle(true)}
         />
       )}
@@ -1765,6 +1860,7 @@ export function CodexFormFields({
     <FullUrlToggle
       checked={isFullUrl}
       onCheckedChange={onFullUrlChange}
+      geminiNative={isGeminiNativeFormat}
       className="border-t border-border pt-3"
     />
   );
@@ -1863,6 +1959,54 @@ export function CodexFormFields({
             </SelectItem>
             <SelectItem value="false">
               {t("codexConfig.tierDisabled", { defaultValue: "关闭" })}
+            </SelectItem>
+          </SelectContent>
+        </Select>
+      </div>
+    );
+  };
+
+  // 模型列表每行的工具模式。xAI 登录的请求一律经路由，路由会去掉 xAI 不收的自定义工具，
+  // Code Mode 靠的正是它，所以不显示。
+  const renderCatalogToolModeSelect = (row: CodexCatalogRow, index: number) => {
+    const label = t("codexConfig.catalogToolModeLabel", {
+      defaultValue: "工具模式",
+    });
+    return (
+      <div className="flex items-center gap-1.5">
+        <div className="flex items-center gap-0.5">
+          <span>{label}</span>
+          <HelpTip title={label}>
+            {t("codexConfig.catalogToolModeHint", {
+              defaultValue:
+                "MCP 工具太多、超过上游上限时选 Code Mode：只发少数几个工具，其余由模型写代码调用。上游不支持自定义工具时选直接调用。",
+            })}
+          </HelpTip>
+        </div>
+        <Select
+          value={row.toolMode ?? TIER_DEFAULT}
+          onValueChange={(next) =>
+            handleUpdateCatalogRow(index, {
+              toolMode:
+                next === TIER_DEFAULT ? undefined : (next as CodexToolMode),
+            })
+          }
+        >
+          <SelectTrigger
+            aria-label={label}
+            className="h-7 w-auto gap-1.5 px-2 text-xs"
+          >
+            <SelectValue />
+          </SelectTrigger>
+          <SelectContent>
+            <SelectItem value={TIER_DEFAULT}>
+              {t("codexConfig.toolModeDefault", { defaultValue: "默认" })}
+            </SelectItem>
+            <SelectItem value="direct">
+              {t("codexConfig.toolModeDirect", { defaultValue: "直接调用" })}
+            </SelectItem>
+            <SelectItem value="code_mode_only">
+              {t("codexConfig.toolModeCode", { defaultValue: "Code Mode" })}
             </SelectItem>
           </SelectContent>
         </Select>
@@ -2052,6 +2196,7 @@ export function CodexFormFields({
                 <FullUrlToggle
                   checked={isFullUrl}
                   onCheckedChange={onFullUrlChange}
+                  geminiNative={isGeminiNativeFormat}
                 />
               )}
               {showFormatFields &&

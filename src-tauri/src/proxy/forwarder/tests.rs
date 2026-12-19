@@ -1228,40 +1228,60 @@ fn codex_client_fingerprint_headers_are_dropped_for_anthropic_upstreams() {
 #[test]
 fn codex_anthropic_2xx_error_envelope_is_detected_for_failover() {
     let body = br#"{"type":"error","error":{"type":"overloaded_error","message":"busy"}}"#;
-    assert_eq!(
-        codex_anthropic_error_envelope_message(body).as_deref(),
-        Some("overloaded_error: busy")
-    );
-    assert!(
-        codex_anthropic_error_envelope_message(br#"{"type":"message","content":[]}"#).is_none()
-    );
+    let envelope = codex_anthropic_failure_envelope(body).expect("failure envelope");
+    assert_eq!(envelope.error_type, "overloaded_error");
+    assert_eq!(envelope.message, "busy");
+    assert!(codex_anthropic_failure_envelope(br#"{"type":"message","content":[]}"#).is_none());
 }
 
 #[test]
 fn responses_2xx_failure_is_detected_for_failover() {
-    assert_eq!(
-        responses_error_envelope_message(
-            br#"{"status":"failed","error":{"type":"server_error","message":"busy"},"output":[]}"#
-        )
-        .as_deref(),
-        Some("server_error: busy")
-    );
-    assert_eq!(
-        responses_error_envelope_message(br#"{"status":"cancelled","output":[]}"#).as_deref(),
-        Some("cancelled: response generation was cancelled")
-    );
-    assert!(responses_error_envelope_message(
+    let envelope = responses_failure_envelope(
+        br#"{"status":"failed","error":{"type":"server_error","message":"busy"},"output":[]}"#,
+    )
+    .expect("failure envelope");
+    assert_eq!(envelope.error_type, "server_error");
+    assert_eq!(envelope.message, "busy");
+
+    let cancelled = responses_failure_envelope(br#"{"status":"cancelled","output":[]}"#)
+        .expect("failure envelope");
+    assert_eq!(cancelled.error_type, "cancelled");
+    assert_eq!(cancelled.message, "response generation was cancelled");
+
+    assert!(responses_failure_envelope(
         br#"{"status":"incomplete","incomplete_details":{"reason":"max_output_tokens"},"output":[]}"#
     )
     .is_none());
-    assert!(responses_error_envelope_message(
-        br#"{"status":"completed","error":null,"output":[]}"#
-    )
-    .is_none());
+    assert!(
+        responses_failure_envelope(br#"{"status":"completed","error":null,"output":[]}"#).is_none()
+    );
 }
 
 #[test]
-fn responses_stream_start_semantic_failure_is_retryable() {
+fn upstream_failure_on_success_path_carries_type_and_message_at_502() {
+    let envelope = UpstreamFailureEnvelope {
+        error_type: "upstream_error".to_string(),
+        message: "Upstream service temporarily unavailable".to_string(),
+    };
+    let ProxyError::UpstreamError { status, body } = upstream_failure_on_success_path(&envelope)
+    else {
+        panic!("expected an upstream error");
+    };
+    assert_eq!(status, 502);
+    let parsed: Value =
+        serde_json::from_str(&body.expect("envelope body")).expect("valid json body");
+    assert_eq!(
+        parsed.pointer("/error/type").and_then(Value::as_str),
+        Some("upstream_error")
+    );
+    assert_eq!(
+        parsed.pointer("/error/message").and_then(Value::as_str),
+        Some("Upstream service temporarily unavailable")
+    );
+}
+
+#[test]
+fn responses_stream_start_semantic_failure_maps_to_retryable_upstream_error() {
     let created = concat!(
         "event: response.created\n",
         "data: {\"type\":\"response.created\",\"response\":{\"id\":\"resp_1\"}}"
@@ -1272,10 +1292,29 @@ fn responses_stream_start_semantic_failure_is_retryable() {
         "event: response.failed\n",
         "data: {\"type\":\"response.failed\",\"response\":{\"error\":{\"type\":\"server_error\",\"message\":\"boom\"}}}"
     );
-    assert!(matches!(
-        inspect_responses_start_event(failed),
-        Some(Err(ProxyError::TransformError(message))) if message.contains("boom")
-    ));
+    match inspect_responses_start_event(failed) {
+        Some(Err(ProxyError::UpstreamError {
+            status: 502,
+            body: Some(body),
+        })) => {
+            assert!(body.contains("\"type\":\"server_error\""));
+            assert!(body.contains("boom"));
+        }
+        other => panic!("expected an upstream 502, got {other:?}"),
+    }
+    // The upstream failure must keep failover semantics: 502 stays retryable.
+    let forwarder = test_forwarder(Duration::ZERO, Duration::ZERO);
+    let provider = test_provider_with_type(None);
+    assert_eq!(
+        forwarder.categorize_proxy_error(
+            &ProxyError::UpstreamError {
+                status: 502,
+                body: None,
+            },
+            &provider,
+        ),
+        ErrorCategory::Retryable
+    );
 
     let delta = concat!(
         "event: response.output_text.delta\n",
@@ -1334,9 +1373,11 @@ fn responses_stream_start_accepts_unlabelled_whole_json() {
     let failed = inspect_responses_json_document(
         r#"{"status":"failed","error":{"message":"backend unavailable"}}"#,
     );
-    assert!(
-        matches!(failed, Some(Err(ProxyError::TransformError(message))) if message.contains("backend unavailable"))
-    );
+    assert!(matches!(
+        failed,
+        Some(Err(ProxyError::UpstreamError { status: 502, body: Some(body) }))
+            if body.contains("backend unavailable")
+    ));
 }
 
 #[test]
@@ -2050,32 +2091,48 @@ fn copilot_transport_selects_protocol_by_vendor_and_endpoints() {
     let messages = vec!["/v1/messages".to_string(), "/chat/completions".to_string()];
     let chat_only = vec!["/chat/completions".to_string()];
     assert_eq!(
-        copilot_api_format_for_model(Some("OpenAI"), &chat_only),
+        copilot_api_format_for_model(None, Some("OpenAI"), &chat_only),
         "openai_responses"
     );
     assert_eq!(
-        copilot_api_format_for_model(Some("Anthropic"), &messages),
+        copilot_api_format_for_model(None, Some("Anthropic"), &messages),
         "anthropic"
     );
     assert_eq!(
-        copilot_api_format_for_model(Some("Anthropic"), &chat_only),
+        copilot_api_format_for_model(None, Some("Anthropic"), &chat_only),
         "openai_chat"
     );
     assert_eq!(
-        copilot_api_format_for_model(Some("Anthropic"), &[]),
+        copilot_api_format_for_model(None, Some("Anthropic"), &[]),
         "openai_chat"
     );
-    assert_eq!(copilot_api_format_for_model(None, &messages), "openai_chat");
+    assert_eq!(
+        copilot_api_format_for_model(None, None, &messages),
+        "openai_chat"
+    );
     for responses_only in [["/responses"], ["/v1/responses"]] {
         let endpoints = responses_only.map(String::from);
         assert_eq!(
-            copilot_api_format_for_model(Some("xAI"), &endpoints),
+            copilot_api_format_for_model(None, Some("xAI"), &endpoints),
             "openai_responses"
         );
     }
     let both = ["/v1/chat/completions", "/responses"].map(String::from);
     assert_eq!(
-        copilot_api_format_for_model(Some("xAI"), &both),
+        copilot_api_format_for_model(Some("grok-code-fast-1"), Some("xAI"), &both),
+        "openai_chat"
+    );
+    // MAI Code lists chat completions too, but Copilot only serves it on /responses.
+    let both = ["/chat/completions", "/responses"].map(String::from);
+    for model in ["mai-code-2", "MAI-Code-2-Flash"] {
+        assert_eq!(
+            copilot_api_format_for_model(Some(model), Some("Microsoft"), &both),
+            "openai_responses"
+        );
+    }
+    let chat_only = ["/chat/completions"].map(String::from);
+    assert_eq!(
+        copilot_api_format_for_model(Some("mai-code-2"), Some("Microsoft"), &chat_only),
         "openai_chat"
     );
 }
@@ -3483,14 +3540,14 @@ mod codex_stack {
             body
         };
 
-        // GLM 的原生 Responses 网关不认托管 web_search：去掉工具和指向它的 tool_choice。
+        // MiMo 的原生 Responses 网关不认托管 web_search：去掉工具和指向它的 tool_choice。
         for endpoint in ["/responses", "/responses/compact"] {
             let seen = send(
                 &forwarder(true),
                 &upstream,
                 provider(&upstream, "openai_responses"),
                 endpoint,
-                with_choice("glm-5.2"),
+                with_choice("mimo-v2.6-pro"),
             )
             .await;
             assert_eq!(seen.body["tools"], json!([function.clone()]), "{endpoint}");
@@ -3503,13 +3560,13 @@ mod codex_stack {
             &upstream,
             provider(&upstream, "openai_responses"),
             "/responses",
-            body("glm-5.2", json!([{ "type": "web_search" }])),
+            body("mimo-v2.6-pro", json!([{ "type": "web_search" }])),
         )
         .await;
         assert!(seen.body.get("tools").is_none(), "{}", seen.body);
 
         // 对照：支持的上游、路由请求都原样转发。
-        for (stack, model) in [(true, "deepseek-v4-pro"), (false, "glm-5.2")] {
+        for (stack, model) in [(true, "deepseek-v4-pro"), (false, "mimo-v2.6-pro")] {
             let seen = send(
                 &forwarder(stack),
                 &upstream,
@@ -3666,11 +3723,13 @@ mod codex_stack {
             &AppType::Codex,
             &third_party,
             false,
+            false,
             false
         ));
         assert!(!should_strip_codex_openai_only_fields(
             &AppType::Codex,
             &official,
+            false,
             false,
             false
         ));
@@ -3684,18 +3743,28 @@ mod codex_stack {
             &AppType::Codex,
             &managed,
             false,
+            false,
             false
         ));
-        // 转 Chat / 转 Anthropic 的路径不带原生 Responses 字段。
+        // 转 Chat / 转 Anthropic / 转 Gemini Native 的路径不带原生 Responses 字段。
         assert!(!should_strip_codex_openai_only_fields(
             &AppType::Codex,
             &third_party,
+            true,
+            false,
+            false
+        ));
+        assert!(!should_strip_codex_openai_only_fields(
+            &AppType::Codex,
+            &third_party,
+            false,
             true,
             false
         ));
         assert!(!should_strip_codex_openai_only_fields(
             &AppType::Codex,
             &third_party,
+            false,
             false,
             true
         ));
@@ -3813,6 +3882,36 @@ mod codex_stack {
             error.error,
             ProxyError::UpstreamError { status: 400, .. }
         ));
+        assert_eq!(upstream.seen.lock().await.len(), 2);
+    }
+
+    /// 经 LiteLLM 转发的 Bedrock 验不了别家的推理密文（#10421）：同样去掉推理条目，只重试一次。
+    #[tokio::test]
+    async fn litellm_bedrock_invalid_encrypted_reasoning_is_retried_once() {
+        let rejection = (
+            400,
+            json!({ "error": {
+                "message": "litellm.BadRequestError: BedrockException - {\"error\":{\"message\":\"invalid encrypted reasoning\",\"type\":\"invalid_request_error\",\"param\":null,\"code\":\"validation_error\"}}",
+                "type": null, "param": null, "code": "400"
+            } }),
+        );
+        let upstream = scripted_upstream(vec![rejection.clone(), response_ok()]).await;
+        forward_codex(&forwarder(true), provider(&upstream, "openai_responses"))
+            .await
+            .map_err(|error| error.error)
+            .expect("retried");
+        let seen = upstream.seen.lock().await;
+        assert_eq!(seen.len(), 2);
+        assert!(carries_reasoning(&seen[0]));
+        assert!(!carries_reasoning(&seen[1]));
+        drop(seen);
+
+        let upstream = scripted_upstream(vec![rejection.clone(), rejection]).await;
+        assert!(
+            forward_codex(&forwarder(true), provider(&upstream, "openai_responses"))
+                .await
+                .is_err()
+        );
         assert_eq!(upstream.seen.lock().await.len(), 2);
     }
 
@@ -4682,7 +4781,11 @@ mod bookkeeping {
             requests[0].get("max_tool_calls").and_then(Value::as_u64),
             Some(8)
         );
-        assert!(requests[1].get("max_tool_calls").is_none(), "{}", requests[1]);
+        assert!(
+            requests[1].get("max_tool_calls").is_none(),
+            "{}",
+            requests[1]
+        );
         // The hosted search tool itself must stay so the retry can still search.
         assert!(
             requests[1]
@@ -4846,6 +4949,26 @@ mod bookkeeping {
                 "status={status} body={body:?}"
             );
         }
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn stalled_error_body_without_auto_deadline_keeps_status() {
+        let stalled = ProxyResponse::streamed(
+            StatusCode::SERVICE_UNAVAILABLE,
+            HeaderMap::new(),
+            futures::stream::pending::<Result<Bytes, std::io::Error>>(),
+        );
+        let err = tokio::time::timeout(Duration::from_secs(11), upstream_error(stalled, None))
+            .await
+            .expect("error details must not block failover")
+            .unwrap();
+        assert!(matches!(
+            err,
+            ProxyError::UpstreamError {
+                status: 503,
+                body: None
+            }
+        ));
     }
 
     #[tokio::test]
@@ -5495,8 +5618,8 @@ mod bookkeeping {
 
     const DISABLED_ERROR: &str = r#"invalid params, model "MiniMax-M3.1-Flash" requires adaptive thinking; thinking.type="disabled" (including reasoning.effort=none) is not allowed (2013)"#;
 
-    async fn assert_thinking_disabled_rejection_retries(app_type: AppType) {
-        let up = upstream(vec![error(400, DISABLED_ERROR), ok()]).await;
+    async fn assert_thinking_disabled_rejection_retries(app_type: AppType, message: &str) {
+        let up = upstream(vec![error(400, message), ok()]).await;
         let fwd = forwarder(1, "p1");
 
         let result = send_as(
@@ -5515,25 +5638,38 @@ mod bookkeeping {
         let requests = up.requests.lock().await;
         assert_eq!(requests.len(), 2);
         assert_eq!(requests[0]["thinking"]["type"], "disabled");
-        assert!(requests[1].get("thinking").is_none());
-        assert_eq!(requests[1]["max_tokens"], requests[0]["max_tokens"]);
+        let mut expected = requests[0].clone();
+        expected.as_object_mut().unwrap().remove("thinking");
+        assert_eq!(requests[1], expected);
     }
 
     #[tokio::test]
     async fn thinking_disabled_rejection_retries_without_thinking() {
         // Issue #8887：auto mode 分类器带 thinking disabled，MiniMax-M3.1-Flash 拒绝
-        assert_thinking_disabled_rejection_retries(AppType::Claude).await;
+        assert_thinking_disabled_rejection_retries(AppType::Claude, DISABLED_ERROR).await;
     }
 
     #[tokio::test]
     async fn thinking_disabled_rejection_retries_on_claude_desktop_route() {
         // Issue #9671：Claude Desktop 路由（/claude-desktop）同样整流
-        assert_thinking_disabled_rejection_retries(AppType::ClaudeDesktop).await;
+        assert_thinking_disabled_rejection_retries(AppType::ClaudeDesktop, DISABLED_ERROR).await;
+    }
+
+    const SONNET_ADAPTIVE_ERROR: &str = "claude-sonnet-5-5 requires adaptive thinking or thinking.type=between_tools; omit thinking or use one of those modes";
+
+    #[tokio::test]
+    async fn thinking_disabled_retries_on_adaptive_required_errors_on_claude_desktop() {
+        for message in [
+            "claude-opus-5-5 requires adaptive thinking; omit thinking or use thinking.type=adaptive and output_config.effort",
+            SONNET_ADAPTIVE_ERROR,
+        ] {
+            assert_thinking_disabled_rejection_retries(AppType::ClaudeDesktop, message).await;
+        }
     }
 
     #[tokio::test]
     async fn thinking_disabled_rejection_without_disabled_thinking_is_not_retried() {
-        let up = upstream(vec![error(400, DISABLED_ERROR), ok()]).await;
+        let up = upstream(vec![error(400, SONNET_ADAPTIVE_ERROR), ok()]).await;
         let fwd = forwarder(1, "p1");
 
         let result = send(
@@ -5739,6 +5875,69 @@ mod bookkeeping {
         let requests = up.requests.lock().await;
         assert_eq!(requests[0]["model"], "kimi-k2");
         assert_eq!(requests[1]["model"], "kimi-k3");
+    }
+
+    /// Claude Desktop 的路由和聚合请求都应用供应商的 body 覆写，直连卡也一样（#10358）。
+    #[tokio::test]
+    async fn claude_desktop_requests_apply_local_body_overrides() {
+        use crate::provider::{
+            ClaudeDesktopMode, ClaudeDesktopModelRoute, LocalProxyRequestOverrides, ProviderMeta,
+        };
+
+        for (mode, upstream_model) in [
+            (ClaudeDesktopMode::Proxy, "kimi-k2"),
+            (ClaudeDesktopMode::Direct, "claude-sonnet-5"),
+        ] {
+            let up = upstream(vec![ok(), ok()]).await;
+            let mut card = provider("kimi", &up);
+            card.meta = Some(ProviderMeta {
+                claude_desktop_mode: Some(mode),
+                claude_desktop_model_routes: [(
+                    "claude-sonnet-5".to_string(),
+                    ClaudeDesktopModelRoute {
+                        model: upstream_model.to_string(),
+                        label_override: None,
+                        supports_1m: None,
+                    },
+                )]
+                .into_iter()
+                .collect(),
+                local_proxy_request_overrides: Some(LocalProxyRequestOverrides {
+                    headers: Default::default(),
+                    body: Some(json!({ "temperature": 1, "top_p": 0.95 })),
+                }),
+                ..Default::default()
+            });
+
+            for (fwd, model) in [
+                (forwarder(1, "kimi"), "claude-sonnet-5"),
+                (stack_forwarder(), upstream_model),
+            ] {
+                let mut body = plain_body();
+                body["model"] = json!(model);
+                body["temperature"] = json!(0.3);
+                fwd.forward_with_retry(
+                    &AppType::ClaudeDesktop,
+                    http::Method::POST,
+                    "/v1/messages",
+                    wire_body(body),
+                    HeaderMap::new(),
+                    Extensions::new(),
+                    std::slice::from_ref(&card),
+                )
+                .await
+                .map_err(|e| e.error)
+                .expect("sent");
+            }
+
+            let requests = up.requests.lock().await;
+            assert_eq!(requests.len(), 2);
+            for sent in requests.iter() {
+                assert_eq!(sent["model"], upstream_model);
+                assert_eq!(sent["temperature"], 1);
+                assert_eq!(sent["top_p"], 0.95);
+            }
+        }
     }
 
     #[tokio::test]
@@ -6132,4 +6331,25 @@ async fn stack_mode_subagent_effort_off_disables_thinking_for_subagents() {
     let requests = requests.lock().await;
     assert_eq!(requests[0]["thinking"], json!({ "type": "disabled" }));
     assert!(requests[0].get("output_config").is_none());
+}
+
+#[test]
+fn thinking_rectifiers_allow_openrouter_but_signature_gate_unchanged() {
+    use crate::proxy::providers::ProviderType;
+    // OpenRouter 走 Anthropic Messages 透传：budget/disabled 整流放行，
+    // 签名整流维持原门控（不放行 OpenRouter）。
+    assert!(thinking_rectifiers_allowed(Some(ProviderType::OpenRouter)));
+    assert!(!uses_anthropic_rectifiers(Some(ProviderType::OpenRouter)));
+    for ty in [
+        ProviderType::Claude,
+        ProviderType::ClaudeAuth,
+        ProviderType::GitHubCopilot,
+    ] {
+        assert!(thinking_rectifiers_allowed(Some(ty)), "{ty:?}");
+        assert!(uses_anthropic_rectifiers(Some(ty)), "{ty:?}");
+    }
+    for ty in [ProviderType::Gemini, ProviderType::CodexOAuth] {
+        assert!(!thinking_rectifiers_allowed(Some(ty)), "{ty:?}");
+    }
+    assert!(!thinking_rectifiers_allowed(None));
 }

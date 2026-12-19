@@ -3,6 +3,19 @@ import type { DeepLinkImportRequest } from "@/lib/api/deeplink";
 import { decodeBase64Utf8 } from "@/lib/utils/base64";
 import { isSensitiveConfigKey, maskSensitiveValue } from "@/utils/deeplinkRisk";
 
+function agyDefaultEffortLevels(id: string): readonly string[] {
+  switch (id) {
+    case "gemini-4-hydrogen":
+    case "gemini-4-neon":
+      return ["low", "medium", "high", "xhigh"];
+    case "gemini-4-carbon":
+    case "gemini-4-argon":
+      return ["low", "medium", "high"];
+    default:
+      return [];
+  }
+}
+
 export interface ParsedDeepLinkConfig {
   type: "claude" | "codex" | "agy" | "copilot";
   env?: Record<string, string>;
@@ -120,4 +133,55 @@ export function parseDeepLinkConfigPreview(
     console.error("Failed to parse deep link config preview:", error);
     return null;
   }
+}
+
+export interface AgyLinkModel {
+  id: string;
+  displayName?: string;
+  /** 思考等级；没有就是不能切 */
+  levels: string[];
+}
+
+const isRecord = (value: unknown): value is Record<string, unknown> =>
+  !!value && typeof value === "object" && !Array.isArray(value);
+
+/**
+ * Antigravity 链接会导入的模型，默认模型在最前。规则同后端 `deeplink/provider.rs` 的
+ * `agy_model_table`；`request` 要先经 `merge_deeplink_config`，`model` 就是默认模型。
+ */
+export function agyLinkModels(
+  request: Pick<DeepLinkImportRequest, "config" | "model">,
+): AgyLinkModel[] {
+  let gateway: Record<string, unknown> = {};
+  if (request.config) {
+    try {
+      const parsed: unknown = JSON.parse(decodeBase64Utf8(request.config));
+      if (isRecord(parsed) && isRecord(parsed.gateway)) {
+        gateway = parsed.gateway;
+      }
+    } catch {
+      // 配置解不开时后端已经报错，这里只显示链接里的模型
+    }
+  }
+  const listed = Array.isArray(gateway.models) ? gateway.models : [];
+  const ids = [request.model, ...listed]
+    .filter((id): id is string => typeof id === "string")
+    .map((id) => id.trim())
+    .filter(Boolean);
+  const all = isRecord(gateway.modelOptions) ? gateway.modelOptions : {};
+  return [...new Set(ids)].map((id) => {
+    const own = all[id];
+    const options = isRecord(own) ? own : {};
+    const { displayName, effortVariants } = options;
+    return {
+      id,
+      displayName:
+        typeof displayName === "string" && displayName.trim()
+          ? displayName.trim()
+          : undefined,
+      levels: Array.isArray(effortVariants)
+        ? effortVariants.filter((level) => typeof level === "string")
+        : [...agyDefaultEffortLevels(id)],
+    };
+  });
 }

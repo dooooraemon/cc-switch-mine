@@ -1314,6 +1314,57 @@ fn test_anthropic_to_responses_url_image_and_document() {
 }
 
 #[test]
+fn test_anthropic_to_responses_keeps_text_document_body_and_title() {
+    // Claude Code sends attached .log/.txt files as text documents (#10327).
+    let input = json!({
+        "model":"gpt-5",
+        "messages":[{"role":"user","content":[
+            {"type":"document","title":"attachment-test.log","source":{
+                "type":"text","media_type":"text/plain",
+                "data":"ATTACHMENT_MARKER_7F3A\nThis is a plain-text attachment.\n"
+            }},
+            {"type":"image","source":{"type":"base64","media_type":"image/png","data":"abc123"}},
+            {"type":"text","text":"Return the marker."}
+        ]}]
+    });
+
+    let result = anthropic_to_responses(input, None, false, false).unwrap();
+    let content = result["input"][0]["content"].as_array().unwrap();
+    assert_eq!(content.len(), 3);
+    assert_eq!(
+        content[0],
+        json!({
+            "type":"input_text",
+            "text":"<document title=\"attachment-test.log\">\nATTACHMENT_MARKER_7F3A\nThis is a plain-text attachment.\n</document>"
+        })
+    );
+    assert_eq!(content[1]["type"], "input_image");
+    assert_eq!(content[2]["text"], "Return the marker.");
+}
+
+#[test]
+fn test_anthropic_to_responses_tool_result_text_document_becomes_text() {
+    let input = json!({
+        "model":"gpt-5",
+        "messages":[{"role":"user","content":[{
+            "type":"tool_result",
+            "tool_use_id":"call_1",
+            "is_error":true,
+            "content":[
+                {"type":"document","source":{"type":"text","media_type":"text/plain","data":"line one"}}
+            ]
+        }]}]
+    });
+
+    let result = anthropic_to_responses(input, None, false, false).unwrap();
+    let output = result["input"][0]["output"].as_array().unwrap();
+    assert_eq!(
+        output[1],
+        json!({"type":"input_text","text":"<document>\nline one\n</document>"})
+    );
+}
+
+#[test]
 fn test_responses_to_anthropic_simple() {
     let input = json!({
         "id": "resp_123",
@@ -2007,6 +2058,70 @@ fn test_encrypted_reasoning_round_trips_through_anthropic_history() {
 }
 
 #[test]
+fn test_deepseek_plaintext_reasoning_round_trips_through_anthropic_history() {
+    let original = json!({
+        "id": "fixture_reasoning",
+        "type": "reasoning",
+        "summary": [],
+        "content": [
+            {"type": "reasoning_text", "text": "Need to call lookup."}
+        ]
+    });
+    let response = json!({
+        "id": "resp_deepseek",
+        "status": "completed",
+        "model": "deepseek-flash",
+        "output": [
+            original.clone(),
+            {
+                "type": "function_call",
+                "id": "call_lookup",
+                "name": "lookup",
+                "arguments": "{}"
+            }
+        ],
+        "usage": {"input_tokens": 10, "output_tokens": 2}
+    });
+
+    let anthropic = responses_to_anthropic_with_web_search_options(response, None, None).unwrap();
+    assert_eq!(anthropic["content"].as_array().unwrap().len(), 2);
+    let thinking = anthropic["content"][0].clone();
+    assert_eq!(thinking["type"], "thinking");
+    assert_eq!(thinking["thinking"], "Need to call lookup.");
+    assert!(thinking["signature"]
+        .as_str()
+        .is_some_and(|value| value.starts_with("ccswitch-openai-reasoning-v1:")));
+
+    let replay = anthropic_to_responses(
+        json!({
+            "model": "deepseek-flash",
+            "messages": [
+                {
+                    "role": "assistant",
+                    "content": [
+                        thinking,
+                        {"type": "tool_use", "id": "call_lookup", "name": "lookup", "input": {}}
+                    ]
+                },
+                {
+                    "role": "user",
+                    "content": [
+                        {"type": "tool_result", "tool_use_id": "call_lookup", "content": "lookup result"}
+                    ]
+                }
+            ]
+        }),
+        None,
+        true,
+        false,
+    )
+    .unwrap();
+    assert_eq!(replay["input"][0], original);
+    assert_eq!(replay["input"][1]["type"], "function_call");
+    assert_eq!(replay["input"][2]["type"], "function_call_output");
+}
+
+#[test]
 fn test_replayed_legacy_envelope_omits_output_only_fields() {
     use base64::{engine::general_purpose::URL_SAFE_NO_PAD, Engine as _};
 
@@ -2473,9 +2588,9 @@ fn test_anthropic_to_responses_non_codex_keeps_max_output_tokens() {
 
 #[test]
 fn test_codex_oauth_gpt62_moves_instructions_to_leading_developer_message() {
-    // GPT-6.2 Sol / Astra 的 ChatGPT 反代后端不缓存顶层 instructions，
+    // GPT-6.2 Sol / Astra 及 GPT-6.3 Astra 的 ChatGPT 反代后端不缓存顶层 instructions，
     // 系统提示必须作为 input 首条 developer 消息才能命中前缀缓存。
-    for model in ["gpt-6.2-sol", "gpt-6.2-astra"] {
+    for model in ["gpt-6.2-sol", "gpt-6.2-astra", "gpt-6.3-astra"] {
         let input = json!({
             "model": model,
             "max_tokens": 1024,
@@ -2530,9 +2645,9 @@ fn test_codex_oauth_gpt61_keeps_top_level_instructions() {
 
 #[test]
 fn test_standard_responses_gpt62_moves_instructions_to_leading_developer_message() {
-    // 标准 openai_responses API 路由上 GPT-6.2 Sol / Astra 同样不缓存顶层
+    // 标准 openai_responses API 路由上 GPT-6.2 Sol / Astra 及 GPT-6.3 Astra 同样不缓存顶层
     // instructions，必须移入 input[0] 结构化 developer 消息并移除顶层 instructions。
-    for model in ["gpt-6.2-sol", "gpt-6.2-astra"] {
+    for model in ["gpt-6.2-sol", "gpt-6.2-astra", "gpt-6.3-astra"] {
         let input = json!({
             "model": model,
             "max_tokens": 1024,
@@ -2650,7 +2765,7 @@ fn test_standard_responses_gpt62_skips_developer_promotion_with_previous_respons
         "input": [{"role": "user", "content": [{"type": "input_text", "text": "Continue"}]}]
     });
 
-    assert!(!promote_gpt62_instructions_to_developer(
+    assert!(!promote_instructions_to_developer(
         &mut responses_body,
         false
     ));

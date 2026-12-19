@@ -561,7 +561,7 @@ describe("AppsPage layout, grouping and diagnostics", () => {
       expect(rowApps("appsPage.sectionInstalled")).toContain("claude");
       expect(rowApps("appsPage.sectionNotInstalled")).toContain("codex");
     });
-    expect(card("Codex").queryByText("common.notInstalled")).toBeNull();
+    expect(card("Codex").queryByText("appsPage.notDetected")).toBeNull();
     await act(async () => {
       pending.resolve();
     });
@@ -765,7 +765,9 @@ describe("AppsPage visibility column", () => {
       '[data-tool-row="agy"] [data-agy-desktop-subrow]',
     ) as HTMLElement;
     expect(subRow).not.toBeNull();
-    expect(within(subRow).getByText("common.notInstalled")).toBeInTheDocument();
+    expect(
+      within(subRow).getByText("appsPage.notDetected"),
+    ).toBeInTheDocument();
 
     const callsBefore = mocks.getAgyDesktopStatus.mock.calls.length;
     await userEvent.click(

@@ -15,7 +15,7 @@ source_files:
 entry_symbols: []
 related_documents:
   - "./README.md"
-last_verified: "2026-12-18"
+last_verified: "2026-12-19"
 source_revision: "unavailable"
 verified_by: "待核验"
 verification_scope: "知识库索引增量同步"
@@ -44,7 +44,8 @@ invalidated_by:
 | `FEATURE-PROVIDER-PRESET-EDIT-SYNC` | [provider-preset-and-edit-sync.md](./features/provider-preset-and-edit-sync.md) | Flexem 预设（清单下发）、`gpt-6.3-astra`、`presets/manifest.json`、编辑页按预设同步、`ApplyPresetToEditDialog`、`presetRegistry`、`ANTHROPIC_MODEL`（预设不再声明）、`syncClaudeConfigFromStackRows`、`claude_route_projection` | 通用 | `draft` | 2026-12-18 |
 | `FEATURE-PRESET-MANIFEST-HOT-UPDATE` | [preset-manifest-hot-update.md](./features/preset-manifest-hot-update.md) | 预设清单热更新、`presets/manifest.json`（7 条 Flexem 预设、`2026.12.17.1`）、`preset_sync`、ETag/304、版本仲裁、`presetRegistry`、`presets-updated` | 通用 | `draft` | 2026-12-18 |
 | `FEATURE-SKILLS-SYNC-RESYNC-CONFLICT` | [skills-sync-and-resync-conflict.md](./features/skills-sync-and-resync-conflict.md) | Skills 按应用同步方式、`skillSyncMethodByApp`、`get_skill_sync_method_for_app`、重新同步同名冲突、`SkillsResyncConflictDialog`、`overwrite_resync_skill_conflicts` | 通用 | `draft` | 2026-12-13 |
-| `FEATURE-VSCODE-CLI-DISCOVERY` | [vscode-cli-discovery-and-terminal-launch.md](./features/vscode-cli-discovery-and-terminal-launch.md) | VS Code / Insiders 插件 CLI 识别、`vscode_cli`、`copilot-runtime`、`copilot-shim` 过滤、托管保护（`Unmanaged`/禁止卸载）、终端自动定位（`CC_SWITCH_CLI_BIN`） | 通用 | `draft` | 2026-12-13 |
+| `FEATURE-VSCODE-CLI-DISCOVERY` | [vscode-cli-discovery-and-terminal-launch.md](./features/vscode-cli-discovery-and-terminal-launch.md) | VS Code / Insiders 插件 CLI 识别、`vscode_cli`、`copilot-runtime`、`copilot-shim` 过滤、托管保护（`Unmanaged`/禁止卸载）、终端自动定位（`CC_SWITCH_CLI_BIN`）、Scoop / NVM、指定副本升级及多源查询未完成 | 通用 | `draft` | 2026-12-19 |
+| `FEATURE-UPSTREAM-INCREMENTAL-SYNC` | [upstream-incremental-sync.md](./features/upstream-incremental-sync.md) | 本地上游增量同步、Gemini Native、custom 写盘边界、Fast / 长上下文、MCP 扫描导入、导入后代理刷新、Standards / Spec 未过审、TestHome / WSL ignore、指定副本升级与多源版本查询缺口 | 本地适配；完整验收未通过 | `draft` | 2026-12-19 |
 
 ## 3. 计划补充路由（planned）
 

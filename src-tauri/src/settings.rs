@@ -423,6 +423,10 @@ pub struct AppSettings {
     /// 授权中心和托盘一起变；余额、Credits、重置次数不受影响（#8024）
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub quota_display: Option<String>,
+    /// 额度消耗节奏显示范围（`"all"` / `"tray"` / `"main"` / `"off"`，缺省为 `"all"`）。
+    /// 分别控制主界面（卡片、明细弹窗、授权中心）与托盘面板是否展示时间进度提示（#10674）
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub quota_pace_display: Option<String>,
     /// 官方账号额度只在手动刷新时查询（授权中心开关，#8990）：开着时界面不自动查，托盘
     /// 悬停也不刷新官方账号额度；第三方余额脚本不受影响
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
@@ -434,6 +438,12 @@ pub struct AppSettings {
     /// 应用页和侧栏的应用顺序（应用 ID）。缺的应用由前端按默认顺序插回，不认识的忽略
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub app_order: Option<Vec<String>>,
+    /// Auth Center service section IDs explicitly hidden by the user.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub hidden_auth_sections: Option<Vec<String>>,
+    /// Custom display order for Auth Center service sections.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub auth_section_order: Option<Vec<String>>,
 
     // ===== 设备级目录覆盖 =====
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -569,9 +579,12 @@ impl Default for AppSettings {
             common_config_confirmed: None,
             language: None,
             quota_display: None,
+            quota_pace_display: None,
             official_quota_manual_only: false,
             visible_apps: None,
             app_order: None,
+            hidden_auth_sections: None,
+            auth_section_order: None,
             claude_config_dir: None,
             claude_desktop_config_dir: None,
             codex_config_dir: None,
@@ -599,6 +612,11 @@ impl AppSettings {
     /// 额度百分比按「已用」写（默认按剩余）
     pub fn quota_shows_used(&self) -> bool {
         self.quota_display.as_deref() == Some("used")
+    }
+
+    /// 托盘面板是否显示额度消耗节奏（`"all"` 或 `"tray"`；默认显示）
+    pub fn tray_shows_quota_pace(&self) -> bool {
+        !matches!(self.quota_pace_display.as_deref(), Some("main" | "off"))
     }
 
     fn settings_path() -> Option<PathBuf> {
@@ -631,6 +649,13 @@ impl AppSettings {
             .map(|s| s.trim())
             .filter(|s| LANGUAGES.contains(s))
             .map(|s| s.to_string());
+
+        self.quota_pace_display = self
+            .quota_pace_display
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| matches!(*s, "all" | "tray" | "main" | "off"))
+            .map(str::to_string);
 
         self.quota_display = self
             .quota_display
@@ -1808,5 +1833,62 @@ mod tests {
         );
         let entries = fs::read_dir(dir.path()).expect("read dir").count();
         assert_eq!(entries, 1, "no temp or backup files left behind");
+    }
+
+    #[test]
+    fn quota_pace_display_controls_tray_and_normalizes_invalid_values() {
+        let mut settings = AppSettings::default();
+        assert!(settings.tray_shows_quota_pace());
+
+        for (mode, expected_tray) in [
+            ("all", true),
+            ("tray", true),
+            ("main", false),
+            ("off", false),
+        ] {
+            settings.quota_pace_display = Some(format!(" {mode} "));
+            settings.normalize_paths();
+            assert_eq!(settings.quota_pace_display.as_deref(), Some(mode));
+            assert_eq!(settings.tray_shows_quota_pace(), expected_tray);
+        }
+
+        settings.quota_pace_display = Some("invalid".to_string());
+        settings.normalize_paths();
+        assert!(settings.quota_pace_display.is_none());
+        assert!(settings.tray_shows_quota_pace());
+    }
+    #[test]
+    fn auth_section_preferences_round_trip_as_camel_case() {
+        let settings: AppSettings = serde_json::from_value(serde_json::json!({
+            "hiddenAuthSections": ["github_copilot", "agy_oauth"],
+            "authSectionOrder": ["codex_oauth", "claude_official", "future_section"]
+        }))
+        .expect("parse settings");
+        assert_eq!(
+            settings.hidden_auth_sections.as_deref(),
+            Some(&["github_copilot".to_string(), "agy_oauth".to_string()][..])
+        );
+        assert_eq!(
+            settings.auth_section_order.as_deref(),
+            Some(
+                &[
+                    "codex_oauth".to_string(),
+                    "claude_official".to_string(),
+                    "future_section".to_string()
+                ][..]
+            )
+        );
+        let value = serde_json::to_value(&settings).expect("serialize settings");
+        assert_eq!(
+            value["hiddenAuthSections"],
+            serde_json::json!(["github_copilot", "agy_oauth"])
+        );
+        assert_eq!(
+            value["authSectionOrder"],
+            serde_json::json!(["codex_oauth", "claude_official", "future_section"])
+        );
+        let default = serde_json::to_value(AppSettings::default()).expect("serialize default");
+        assert!(default.get("hiddenAuthSections").is_none());
+        assert!(default.get("authSectionOrder").is_none());
     }
 }

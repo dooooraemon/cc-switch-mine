@@ -23,7 +23,7 @@ use tauri::{Emitter, Manager};
 
 use crate::app_config::AppType;
 use crate::error::AppError;
-use crate::provider::Provider;
+use crate::provider::{PaceWindow, Provider};
 use crate::provider_kind::ProviderKind;
 use crate::services::usage_cache::UsageCache;
 use crate::store::AppState;
@@ -148,6 +148,8 @@ pub struct TrayTexts {
     pub date_format: &'static str,
     /// 按档的额度写已用百分比（设置里「额度显示」选了已用）；不是文案，跟着文案一起传下去
     pub quota_used: bool,
+    /// 是否展示额度时间进度提示（设置里「显示额度消耗节奏」，默认开）
+    pub show_quota_pace: bool,
 }
 
 /// 将系统区域标识映射为托盘支持的语言码（仅支持简体中文 `zh`）。
@@ -159,6 +161,7 @@ fn map_locale_to_tray_language(_locale: &str) -> &'static str {
 impl TrayTexts {
     pub fn from_language(_language: &str) -> Self {
         Self {
+            show_quota_pace: true,
             show_main: "打开 CC Switch Mine",
             open_website: "打开项目主页",
             lightweight_mode: "轻量模式",
@@ -227,6 +230,7 @@ impl TrayTexts {
         let settings = crate::settings::get_settings();
         Self {
             quota_used: settings.quota_shows_used(),
+            show_quota_pace: settings.tray_shows_quota_pace(),
             ..Self::from_language("zh")
         }
     }
@@ -375,6 +379,46 @@ fn tier_short_label(texts: &TrayTexts, group: TierGroup, tier_name: &str) -> &'s
     }
 }
 
+const FIVE_HOUR_SECS: u64 = 5 * 3600;
+const DAY_SECS: u64 = 24 * 3600;
+const SEVEN_DAY_SECS: u64 = 7 * DAY_SECS;
+const THIRTY_DAY_SECS: u64 = 30 * DAY_SECS;
+
+/// 根据重置时间倒推上月同日，得到该自然月周期的总秒数（保留原 RFC3339 时区偏移，兼容 28–31 天及月末对齐）。
+fn calendar_month_window_seconds(resets_at: &str) -> Option<u64> {
+    use chrono::Datelike;
+    let reset = chrono::DateTime::parse_from_rfc3339(resets_at).ok()?;
+    let start = reset.checked_sub_months(chrono::Months::new(1))?;
+    // 短月月末可能是上个月多个账单日顺延后的结果。
+    if reset.date_naive().succ_opt()?.day() == 1 && start.date_naive().succ_opt()?.day() != 1 {
+        return None;
+    }
+    let secs = (reset - start).num_seconds();
+    (secs > 0).then_some(secs as u64)
+}
+
+/// 托盘额度档位的周期总秒数（供托盘面板绘制时间进度闸刀）；非周期档位返回 `None`。
+fn tier_window_seconds(group: TierGroup, tier_name: &str, resets_at: Option<&str>) -> Option<u64> {
+    match group {
+        TierGroup::FiveHour | TierGroup::AgyGeminiFiveHour | TierGroup::AgyThirdPartyFiveHour => {
+            Some(FIVE_HOUR_SECS)
+        }
+        TierGroup::Weekly
+        | TierGroup::Fable
+        | TierGroup::AgyGeminiWeekly
+        | TierGroup::AgyThirdPartyWeekly
+        | TierGroup::AgyArgon => Some(SEVEN_DAY_SECS),
+        TierGroup::Monthly if tier_name == crate::services::subscription::TIER_THIRTY_DAY => {
+            Some(THIRTY_DAY_SECS)
+        }
+        TierGroup::Monthly
+        | TierGroup::KimiMonthlyTotal
+        | TierGroup::KimiMonthlyCode
+        | TierGroup::Premium => resets_at.and_then(calendar_month_window_seconds),
+        TierGroup::Credits => None,
+    }
+}
+
 #[derive(Debug, Clone, PartialEq)]
 struct QuotaLine {
     text: String,
@@ -385,6 +429,8 @@ struct QuotaLine {
     /// 托盘面板用的紧凑短档名（`5h`、`7d`、`30d`、`Gemini`、`Claude` 等）。
     short_label: Option<&'static str>,
     resets_at: Option<String>,
+    /// 这一档的周期总秒数（用于绘制时间进度闸刀）；非周期档位为空。
+    window_seconds: Option<u64>,
     /// 要上色的那段数值（还有余额时的金额，照卡片 `balanceLine` 的 `emphasis`）；其余为空。
     emphasis: Option<String>,
 }
@@ -400,11 +446,16 @@ enum QuotaFailure {
 
 #[derive(Debug, Clone, PartialEq)]
 enum QuotaView {
-    Lines(Vec<QuotaLine>),
+    Lines {
+        lines: Vec<QuotaLine>,
+        queried_at: Option<i64>,
+        reset_credits: Option<usize>,
+    },
     Failed(QuotaFailure),
 }
 
 struct TierEntry<'a> {
+    pace_window: PaceWindow,
     name: &'a str,
     utilization: f64,
     resets_at: Option<String>,
@@ -416,6 +467,7 @@ fn tier_line(
     short_label: &'static str,
     utilization: f64,
     resets_at: Option<String>,
+    window_seconds: Option<u64>,
 ) -> QuotaLine {
     let left = (100.0 - utilization).round().max(0.0);
     let text = if left <= 0.0 {
@@ -433,6 +485,7 @@ fn tier_line(
         label: Some(label),
         short_label: Some(short_label),
         resets_at,
+        window_seconds,
         emphasis: None,
     }
 }
@@ -450,12 +503,20 @@ fn grouped_tier_lines(texts: &TrayTexts, entries: &[TierEntry<'_>]) -> Vec<Quota
                     .unwrap_or(std::cmp::Ordering::Equal)
             });
         if let Some(entry) = worst {
+            let window_seconds = match entry.pace_window {
+                PaceWindow::ByTier => {
+                    tier_window_seconds(group, entry.name, entry.resets_at.as_deref())
+                }
+                PaceWindow::Unknown => None,
+                PaceWindow::Seconds(seconds) => Some(seconds),
+            };
             lines.push(tier_line(
                 texts,
                 tier_label(texts, group, entry.name),
                 tier_short_label(texts, group, entry.name),
                 entry.utilization,
                 entry.resets_at.clone(),
+                window_seconds,
             ));
         }
     }
@@ -486,13 +547,18 @@ fn format_subscription_quota(
         .tiers
         .iter()
         .map(|tier| TierEntry {
+            pace_window: tier.pace_window,
             name: tier.name.as_str(),
             utilization: tier.utilization,
             resets_at: tier.resets_at.clone(),
         })
         .collect();
     let lines = grouped_tier_lines(texts, &entries);
-    (!lines.is_empty()).then_some(QuotaView::Lines(lines))
+    (!lines.is_empty()).then_some(QuotaView::Lines {
+        lines,
+        queried_at: quota.queried_at,
+        reset_credits: quota.reset_credits.as_ref().map(|c| c.expires_at.len()),
+    })
 }
 
 fn tier_pct(data: &crate::provider::UsageData) -> Option<f64> {
@@ -536,6 +602,7 @@ fn plan_line(texts: &TrayTexts, data: &crate::provider::UsageData) -> Option<Quo
             label: None,
             short_label: None,
             resets_at: None,
+            window_seconds: None,
             emphasis: None,
         });
     }
@@ -550,12 +617,29 @@ fn plan_line(texts: &TrayTexts, data: &crate::provider::UsageData) -> Option<Quo
             return None;
         }
         let utilization = (total - remaining) / total * 100.0;
+        let reset = data
+            .extra
+            .as_deref()
+            .and_then(|s| s.strip_prefix("Reset: "))
+            .and_then(|s| {
+                chrono::DateTime::parse_from_rfc3339(s)
+                    .ok()
+                    .map(|dt| dt.to_rfc3339())
+                    .or_else(|| {
+                        chrono::NaiveDate::parse_from_str(s, "%Y-%m-%d")
+                            .ok()?
+                            .and_hms_opt(0, 0, 0)
+                            .map(|dt| dt.and_utc().to_rfc3339())
+                    })
+            });
+        let window = reset.as_deref().and_then(calendar_month_window_seconds);
         return Some(tier_line(
             texts,
             texts.tier_premium,
             tier_short_label(texts, TierGroup::Premium, ""),
             utilization,
-            None,
+            reset,
+            window,
         ));
     }
     if let Some(remaining) = data.remaining {
@@ -571,6 +655,7 @@ fn plan_line(texts: &TrayTexts, data: &crate::provider::UsageData) -> Option<Quo
             label: None,
             short_label: None,
             resets_at: None,
+            window_seconds: None,
             emphasis,
         });
     }
@@ -580,6 +665,7 @@ fn plan_line(texts: &TrayTexts, data: &crate::provider::UsageData) -> Option<Quo
         label: None,
         short_label: None,
         resets_at: None,
+        window_seconds: None,
         emphasis: None,
     })
 }
@@ -587,6 +673,7 @@ fn plan_line(texts: &TrayTexts, data: &crate::provider::UsageData) -> Option<Quo
 fn format_script_result(
     texts: &TrayTexts,
     result: &crate::provider::UsageResult,
+    queried_at: i64,
 ) -> Option<QuotaView> {
     if !result.success {
         return Some(QuotaView::Failed(QuotaFailure::Other));
@@ -603,6 +690,7 @@ fn format_script_result(
             }
             Some(TierEntry {
                 name,
+                pace_window: d.pace_window,
                 utilization: tier_pct(d)?,
                 resets_at: resets_at_from_extra(d.extra.as_deref()),
             })
@@ -614,7 +702,11 @@ fn format_script_result(
             .filter(|d| !d.plan_name.as_deref().is_some_and(is_known_tier))
             .filter_map(|d| plan_line(texts, d)),
     );
-    (!lines.is_empty()).then_some(QuotaView::Lines(lines))
+    (!lines.is_empty()).then_some(QuotaView::Lines {
+        lines,
+        queried_at: Some(queried_at),
+        reset_credits: None,
+    })
 }
 
 fn worst_left(lines: &[QuotaLine]) -> f64 {
@@ -627,7 +719,7 @@ fn worst_left(lines: &[QuotaLine]) -> f64 {
 /// 应用行标题里的额度：`(文字, 快用完)`。每档都写（#8011：只留剩余最少的两档时，
 /// 5 小时 / 周 / 月三档的 5 小时几乎总被挤掉）。查询失败时标题不写额度，原因写在子菜单里。
 fn quota_title(view: &QuotaView) -> Option<(String, bool)> {
-    let QuotaView::Lines(lines) = view else {
+    let QuotaView::Lines { lines, .. } = view else {
         return None;
     };
     let text = lines
@@ -657,7 +749,7 @@ fn quota_note(
                 .to_string(),
             )
         }
-        QuotaView::Lines(lines) => lines,
+        QuotaView::Lines { lines, .. } => lines,
     };
     let worst = lines
         .iter()
@@ -693,6 +785,21 @@ fn managed_codex_account_id(provider: &Provider) -> Option<String> {
             .filter(|id| !id.is_empty());
     }
     None
+}
+
+/// Codex OAuth 卡（Claude Code、Claude Desktop 等经路由用授权中心 ChatGPT 账号的卡）的额度
+/// 属于哪个账号：绑定的账号，没绑时同卡片（`CodexOauthQuotaFooter`）用授权中心的默认账号。
+/// 卡片查到的额度由 `get_codex_oauth_quota` 按解析出的账号写进托盘缓存（#10548）。
+fn codex_oauth_account_id(provider: &Provider) -> Option<String> {
+    if !provider.is_codex_oauth() {
+        return None;
+    }
+    trimmed_managed_account_id(provider, "codex_oauth").or_else(|| {
+        crate::proxy::providers::codex_oauth_auth::labels_on_disk(
+            &crate::config::get_app_config_dir(),
+        )
+        .1
+    })
 }
 
 /// Claude 官方卡绑了授权中心的账号（同前端 ProviderCard 的 `claudeBoundAccountId`）。
@@ -768,6 +875,9 @@ fn tray_usage_source(app_type: &AppType, provider: &Provider) -> Option<TrayUsag
     // 绑了托管账号的卡（Codex、Claude 官方）按账号取额度
     let bound = match app_type {
         AppType::Codex => managed_codex_account_id(provider).map(TrayUsageSource::ManagedCodex),
+        _ if provider.is_codex_oauth() => {
+            codex_oauth_account_id(provider).map(TrayUsageSource::ManagedCodex)
+        }
         _ => claude_bound_account_id(app_type, provider).map(TrayUsageSource::ClaudeAccount),
     };
     if let Some(source) = bound {
@@ -780,6 +890,9 @@ fn tray_usage_source(app_type: &AppType, provider: &Provider) -> Option<TrayUsag
             .map(|script| script.enabled)
             .unwrap_or(true);
         return enabled.then_some(source);
+    }
+    if provider.is_codex_oauth() && *app_type != AppType::Codex {
+        return None;
     }
     if provider_uses_official_subscription(provider) {
         return Some(TrayUsageSource::Subscription);
@@ -852,8 +965,8 @@ fn cached_usage_view(
     source?;
     // 脚本缓存（Copilot/coding_plan/balance/自定义脚本），借用访问避免克隆整条 UsageResult。
     usage_cache
-        .with_script(app_type, provider_id, |result| {
-            format_script_result(texts, result)
+        .with_script(app_type, provider_id, |result, queried_at| {
+            format_script_result(texts, result, queried_at)
         })
         .flatten()
 }
@@ -918,7 +1031,10 @@ pub(crate) fn provider_needs_routing(app: &AppType, provider: &Provider) -> bool
         AppType::Codex => {
             managed_oauth
                 || full_url
-                || matches!(api_format, Some("openai_chat" | "anthropic"))
+                || matches!(
+                    api_format,
+                    Some("openai_chat" | "anthropic" | "gemini_native")
+                )
                 || provider
                     .settings_config
                     .get("config")
@@ -927,6 +1043,7 @@ pub(crate) fn provider_needs_routing(app: &AppType, provider: &Provider) -> bool
                     .is_some_and(|wire_api| {
                         crate::codex_config::is_chat_wire_api(&wire_api)
                             || crate::codex_config::is_anthropic_wire_api(&wire_api)
+                            || crate::codex_config::is_gemini_native_wire_api(&wire_api)
                     })
         }
         _ => false,
@@ -2173,6 +2290,12 @@ pub struct PanelQuota {
     /// 百分比是否按「已用」展示（同设置 `quota_shows_used`）。
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub shows_used: bool,
+    /// 是否隐藏时间进度提示（同设置 `show_quota_pace == false`）；默认显示时不序列化。
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub hide_pace: bool,
+    /// 这份额度快照的查询时间戳（Unix 毫秒），前端用它固定已过时间避免旧数据漂移。
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub queried_at: Option<i64>,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -2187,6 +2310,9 @@ pub struct PanelQuotaLine {
     pub warn: bool,
     /// 这一档什么时候重置（ISO 8601），前端按本地时间写。
     pub resets_at: Option<String>,
+    /// 这一档的周期总秒数（供前端绘制时间进度闸刀）；非周期档位为空。
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub window_seconds: Option<u64>,
     /// `text` 里要上绿色的那段数值（还有余额时的金额）；其余为空。
     pub emphasis: Option<String>,
 }
@@ -2217,10 +2343,13 @@ fn panel_quota(
     texts: &TrayTexts,
     view: &QuotaView,
     now: chrono::DateTime<chrono::Local>,
-    reset_credits: Option<usize>,
 ) -> PanelQuota {
     match view {
-        QuotaView::Lines(lines) => PanelQuota {
+        QuotaView::Lines {
+            lines,
+            queried_at,
+            reset_credits,
+        } => PanelQuota {
             lines: lines
                 .iter()
                 .map(|line| PanelQuotaLine {
@@ -2229,42 +2358,24 @@ fn panel_quota(
                     left: line.left.is_finite().then(|| line.left.clamp(0.0, 100.0)),
                     warn: line.left < WARN_BELOW_PERCENT,
                     resets_at: line.resets_at.clone(),
+                    window_seconds: line.window_seconds,
                     emphasis: line.emphasis.clone(),
                 })
                 .collect(),
             note: None,
-            reset_credits,
+            reset_credits: *reset_credits,
             shows_used: texts.quota_used,
+            hide_pace: !texts.show_quota_pace,
+            queried_at: *queried_at,
         },
         QuotaView::Failed(_) => PanelQuota {
             lines: Vec::new(),
             note: quota_note(texts, view, now),
             reset_credits: None,
             shows_used: texts.quota_used,
+            hide_pace: !texts.show_quota_pace,
+            queried_at: None,
         },
-    }
-}
-
-/// 缓存里 ChatGPT 订阅（客户端登录或托管 Codex 账号）还能用几次额度重置。
-fn cached_reset_credits(
-    usage_cache: &UsageCache,
-    app_type: &AppType,
-    source: Option<&TrayUsageSource>,
-) -> Option<usize> {
-    let count = |quota: &crate::services::subscription::SubscriptionQuota| {
-        quota
-            .reset_credits
-            .as_ref()
-            .map(|credits| credits.expires_at.len())
-    };
-    match source? {
-        TrayUsageSource::ManagedCodex(account_id) => {
-            usage_cache.with_codex_oauth(account_id, count).flatten()
-        }
-        TrayUsageSource::Subscription => usage_cache.with_subscription(app_type, count).flatten(),
-        TrayUsageSource::ClaudeAccount(_)
-        | TrayUsageSource::AgyAccount(_)
-        | TrayUsageSource::Script => None,
     }
 }
 
@@ -2335,11 +2446,7 @@ fn panel_rows(
                         provider_id,
                         source.as_ref(),
                     )
-                    .map(|view| {
-                        let credits =
-                            cached_reset_credits(usage_cache, &snapshot.app, source.as_ref());
-                        panel_quota(texts, &view, now, credits)
-                    }),
+                    .map(|view| panel_quota(texts, &view, now)),
                 })
             });
             let kind = if provider.is_some() {
@@ -2372,18 +2479,10 @@ pub(crate) fn collect_panel_model(app_state: &AppState) -> Result<PanelModel, Ap
         let app = snapshot.app.as_str();
         let providers = app_state.db.get_provider_rows(&snapshot.app)?.readable;
         let (header, rows) = panel_rows(&app_state.usage_cache, &texts, snapshot, &providers, now);
-        let credits = snapshot
-            .current_id
-            .as_deref()
-            .and_then(|id| providers.get(id))
-            .and_then(|provider| {
-                let source = tray_usage_source(&snapshot.app, provider);
-                cached_reset_credits(&app_state.usage_cache, &snapshot.app, source.as_ref())
-            });
         let quota = snapshot
             .quota
             .as_ref()
-            .map(|view| panel_quota(&texts, view, now, credits));
+            .map(|view| panel_quota(&texts, view, now));
         apps.push(PanelApp {
             app: app.to_string(),
             name: snapshot.app.display_name(),
@@ -2962,6 +3061,9 @@ fn navigate(app: &tauri::AppHandle, navigation: TrayNavigation) {
 }
 
 pub(crate) fn hide_main_to_tray(window: &tauri::Window) -> bool {
+    // 隐藏后读到的几何不可信（macOS 会报 1×1），退出时也不再保存隐藏的主窗口，
+    // 所以趁还可见先落盘一次（#7562）。
+    crate::save_window_state_before_exit(window.app_handle());
     if let Err(err) = window.hide() {
         log::warn!("主窗口隐藏失败: {err}");
         return false;
@@ -3211,7 +3313,9 @@ pub fn handle_tray_menu_event(app: &tauri::AppHandle, event_id: &str) {
             });
         }
         "open_website" => {
-            if let Err(e) = crate::host_open::open_url(app, "https://github.com/dooooraemon/cc-switch-mine") {
+            if let Err(e) =
+                crate::host_open::open_url(app, "https://github.com/dooooraemon/cc-switch-mine")
+            {
                 log::error!("打开项目主页失败: {e}");
             }
         }
@@ -3382,11 +3486,11 @@ pub(crate) async fn refresh_all_usage_in_tray(app: &tauri::AppHandle) {
                             Err(e) => Err(e),
                         }
                     }
-                    TrayUsageSource::Subscription => {
-                        crate::commands::get_subscription_quota(app_clone, state, app_str)
-                            .await
-                            .map(|_| ())
-                    }
+                    TrayUsageSource::Subscription => crate::commands::get_subscription_quota(
+                        app_clone, state, app_str, None, None,
+                    )
+                    .await
+                    .map(|_| ()),
                     TrayUsageSource::Script => crate::commands::queryProviderUsage(
                         app_clone,
                         state,
@@ -3492,7 +3596,7 @@ pub(crate) async fn refresh_panel_provider_usage(app: &tauri::AppHandle) {
             let interval = std::time::Duration::from_secs(interval_minutes * 60);
             let cached = app_state
                 .usage_cache
-                .with_script(app_type, id, |_| ())
+                .with_script(app_type, id, |_, _| ())
                 .is_some();
             let key = (app_type.clone(), id.clone());
             let mut queried = PANEL_SCRIPT_QUERIES.lock_recover();

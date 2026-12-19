@@ -545,7 +545,10 @@ const UsageScriptModal: React.FC<UsageScriptModalProps> = ({
           ? await subscriptionApi.getCodexOauthQuota(accountId)
           : claudeBoundAccountId
             ? await subscriptionApi.getClaudeAccountQuota(claudeBoundAccountId)
-            : await subscriptionApi.getQuota(appId);
+            : await subscriptionApi.getQuota(
+                appId,
+                appId === "agy" ? { force: true } : undefined,
+              );
         if (quota.success && quota.tiers.length > 0) {
           const summary = quota.tiers
             .map((tier) => `${tier.name}: ${Math.round(tier.utilization)}%`)
@@ -635,6 +638,8 @@ const UsageScriptModal: React.FC<UsageScriptModalProps> = ({
           // 将结果转换为 UsageResult 格式更新缓存
           const usageData = quota.tiers.map((tier) => ({
             planName: tier.name,
+            extra: tier.resetsAt ?? undefined,
+            paceWindow: tier.paceWindow,
             remaining: 100 - tier.utilization,
             total: 100,
             used: tier.utilization,

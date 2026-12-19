@@ -361,10 +361,7 @@ mod tests {
                     None,
                 );
                 provider.category = Some("custom".into());
-                state
-                    .db
-                    .save_provider(&AppType::Claude, &provider)
-                    .unwrap();
+                state.db.save_provider(&AppType::Claude, &provider).unwrap();
             }
             let stored = break_stored_settings(state, "claude", "broken");
 
@@ -546,10 +543,7 @@ mod tests {
                 let preview: toml::Value =
                     toml::from_str(view.settings["config"].as_str().unwrap()).unwrap();
                 assert_eq!(preview["model"].as_str(), Some("claude-sonnet-5"));
-                assert_eq!(
-                    preview["model_context_window"].as_integer(),
-                    Some(400000)
-                );
+                assert_eq!(preview["model_context_window"].as_integer(), Some(400000));
                 assert_eq!(view.settings["auth"], json!({}));
 
                 let mut preview_provider = Provider::with_id(
@@ -699,7 +693,6 @@ mod tests {
         });
         provider
     }
-
 
     #[test]
     #[serial]
@@ -2326,9 +2319,8 @@ wire_api = "responses"
                 Some("cli-refresh-b1"),
                 "B's CLI generation must be adopted before the third-party switch removes auth.json"
             );
-            let live_auth: Value =
-                read_json_file(&crate::codex_config::get_codex_auth_path())
-                    .expect("read third-party auth.json");
+            let live_auth: Value = read_json_file(&crate::codex_config::get_codex_auth_path())
+                .expect("read third-party auth.json");
             assert_eq!(
                 live_auth,
                 json!({ "OPENAI_API_KEY": "sk-third-party" }),
@@ -3474,10 +3466,7 @@ wire_api = "responses"
             ProviderService::sync_universal_to_apps(state, &universal.id).unwrap();
 
             let mut expected = Vec::new();
-            for (index, app) in [AppType::Claude, AppType::Codex]
-                .iter()
-                .enumerate()
-            {
+            for (index, app) in [AppType::Claude, AppType::Codex].iter().enumerate() {
                 let id = format!("universal-{app}-metadata");
                 let mut child = state.db.get_provider_by_id(&id, app).unwrap().unwrap();
                 assert_eq!(
@@ -3518,10 +3507,7 @@ wire_api = "responses"
                 universal.meta = parent_meta;
                 state.db.save_universal_provider(&universal).unwrap();
                 ProviderService::sync_universal_to_apps(state, &universal.id).unwrap();
-                for (app, before) in [AppType::Claude, AppType::Codex]
-                    .iter()
-                    .zip(&expected)
-                {
+                for (app, before) in [AppType::Claude, AppType::Codex].iter().zip(&expected) {
                     let after = state
                         .db
                         .get_provider_by_id(&before.id, app)
@@ -4764,7 +4750,6 @@ impl ProviderService {
         Self::keep_row_if_written(state, &app_type, &provider.id, existing.as_ref(), written)
     }
 
-
     /// 编辑器保存先存行、再写 live（`written`）。写 live 失败时：文件已经发布、只是落定
     /// 状态失败的，pending 会在下次操作或启动时补完，行要留着；还没发布就失败（没有
     /// pending），撤回刚存的行。
@@ -5157,11 +5142,18 @@ impl ProviderService {
 
         // Stack 名单里的先移出（和客户端文件同一个操作提交，key 留在登记簿里），成功了再删行。
         // 删行失败时它已经不在名单里，重新加入即可。
+        // Antigravity 这时已经拿着原生锁，也就是它的切换锁（不可重入），只能走持锁版（#10426）。
         if crate::mode::stack::is_member(&app_type, id)? {
-            futures::executor::block_on(crate::mode::controller::set_stack_member(
-                state, &app_type, id, false,
-            ))
-            .map_err(|error| AppError::Message(error.message))?;
+            let removed = if uses_native_lock(&app_type) {
+                futures::executor::block_on(crate::mode::controller::set_stack_member_holding_lock(
+                    state, &app_type, id, false,
+                ))
+            } else {
+                futures::executor::block_on(crate::mode::controller::set_stack_member(
+                    state, &app_type, id, false,
+                ))
+            };
+            removed.map_err(|error| AppError::Message(error.message))?;
         }
 
         state.db.delete_provider(&app_type, id)?;
@@ -5536,7 +5528,6 @@ impl ProviderService {
         }
         Ok(result)
     }
-
 
     /// Sync current provider to live configuration (re-export)
     pub fn sync_current_to_live(state: &AppState) -> Result<(), AppError> {
@@ -6046,9 +6037,7 @@ impl ProviderService {
                     }
                 }
             }
-            AppType::Agy => {
-                crate::agy_config::validate_agy_settings(&provider.settings_config)?
-            }
+            AppType::Agy => crate::agy_config::validate_agy_settings(&provider.settings_config)?,
             AppType::Copilot => {
                 crate::copilot_config::validate_provider(&provider.id, &provider.settings_config)?
             }
@@ -6296,24 +6285,32 @@ impl ProviderService {
     }
 }
 
-fn parse_json_object_or_empty(text: &str, label: &str) -> Result<serde_json::Map<String, Value>, AppError> {
+fn parse_json_object_or_empty(
+    text: &str,
+    label: &str,
+) -> Result<serde_json::Map<String, Value>, AppError> {
     if text.trim().is_empty() {
         return Ok(serde_json::Map::new());
     }
-    let val: Value = serde_json::from_str(text).map_err(|e| {
-        AppError::InvalidInput(format!("{label} 不是合法的 JSON: {e}"))
-    })?;
+    let val: Value = serde_json::from_str(text)
+        .map_err(|e| AppError::InvalidInput(format!("{label} 不是合法的 JSON: {e}")))?;
     val.as_object()
         .cloned()
         .ok_or_else(|| AppError::InvalidInput(format!("{label} 必须是 JSON 对象")))
 }
 
-fn read_live_json_object(path: &std::path::Path, label: &str) -> Result<serde_json::Map<String, Value>, AppError> {
+fn read_live_json_object(
+    path: &std::path::Path,
+    label: &str,
+) -> Result<serde_json::Map<String, Value>, AppError> {
     if !path.exists() {
         return Err(AppError::localized(
             "provider.merge_live.file_not_found",
             format!("当前配置文件不存在：{}", path.display()),
-            format!("Current configuration file does not exist: {}", path.display()),
+            format!(
+                "Current configuration file does not exist: {}",
+                path.display()
+            ),
         ));
     }
     let content = std::fs::read_to_string(path).map_err(|e| AppError::io(path, e))?;
@@ -6410,7 +6407,10 @@ fn merge_codex_config_live_shared(current_content: &str) -> Result<String, AppEr
         return Err(AppError::localized(
             "provider.merge_live.file_not_found",
             format!("当前配置文件不存在：{}", path.display()),
-            format!("Current configuration file does not exist: {}", path.display()),
+            format!(
+                "Current configuration file does not exist: {}",
+                path.display()
+            ),
         ));
     }
     let live_text = std::fs::read_to_string(&path).map_err(|e| AppError::io(&path, e))?;
@@ -6434,8 +6434,9 @@ fn merge_codex_config_live_shared(current_content: &str) -> Result<String, AppEr
     }
     for segments in floor::CODEX_FLOOR_NESTED {
         if segments.len() == 2 {
-            let remove_parent = if let Some(table) =
-                live_root.get_mut(segments[0]).and_then(Item::as_table_like_mut)
+            let remove_parent = if let Some(table) = live_root
+                .get_mut(segments[0])
+                .and_then(Item::as_table_like_mut)
             {
                 table.remove(segments[1]);
                 table.is_empty()
@@ -6594,10 +6595,7 @@ mod merge_live_shared_tests {
             parsed["model_providers"]["custom"]["base_url"].as_str(),
             Some("https://card.example")
         );
-        assert_eq!(
-            parsed["mcp_servers"]["fs"]["command"].as_str(),
-            Some("npx")
-        );
+        assert_eq!(parsed["mcp_servers"]["fs"]["command"].as_str(), Some("npx"));
     }
 
     #[test]

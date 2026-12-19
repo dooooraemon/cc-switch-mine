@@ -28,6 +28,8 @@ interface AppConfigSectionProps {
   settings: SettingsFormState;
   savedSettings?: Settings;
   resolvedDirs: ResolvedDirectories;
+  dirtyApps?: ReadonlySet<DirectoryAppId>;
+  orderedApps?: readonly DirectoryAppId[];
   isSaving: boolean;
   onAutoSave: (updates: Partial<SettingsFormState>) => Promise<boolean>;
   onDirectoryChange: (app: DirectoryAppId, value?: string) => void;
@@ -40,10 +42,27 @@ interface AppConfigSectionProps {
  * 设置 → 应用配置：每个应用一节，放只属于它的开关和配置目录。
  * 目录改动要点「保存」才写入（各节自己的保存按钮，保存时一并写入所有改过的目录）。
  */
+export function getDirtyDirectoryApps(
+  settings: SettingsFormState,
+  savedSettings?: Settings,
+  _language?: string,
+): Set<DirectoryAppId> {
+  return new Set(
+    DIRECTORY_APPS.filter(({ app }) => {
+      const field = directoryFieldForApp(app);
+      return (
+        sanitizeDir(settings[field]) !== sanitizeDir(savedSettings?.[field])
+      );
+    }).map(({ app }) => app),
+  );
+}
+
 export function AppConfigSection({
   settings,
   savedSettings,
   resolvedDirs,
+  dirtyApps,
+  orderedApps,
   isSaving,
   onAutoSave,
   onDirectoryChange,
@@ -53,10 +72,10 @@ export function AppConfigSection({
 }: AppConfigSectionProps) {
   const { t } = useTranslation();
 
-  const isDirty = (app: DirectoryAppId) => {
-    const field = directoryFieldForApp(app);
-    return sanitizeDir(settings[field]) !== sanitizeDir(savedSettings?.[field]);
-  };
+  const appList = orderedApps ?? DIRECTORY_APPS.map(({ app }) => app);
+  const resolvedDirtyApps =
+    dirtyApps ?? getDirtyDirectoryApps(settings, savedSettings);
+  const isDirty = (app: DirectoryAppId) => resolvedDirtyApps.has(app);
 
   const placeholderForApp = (app: DirectoryAppId) =>
     t(DIRECTORY_APP[app].placeholderKey);
@@ -103,11 +122,11 @@ export function AppConfigSection({
 
   return (
     <>
-      {DIRECTORY_APPS.map(({ app }) => (
+      {appList.map((app) => (
         <SettingsBlock
           key={app}
           id={`app-config-${app}`}
-          className="rounded-panel"
+          className="scroll-mt-6 rounded-panel"
           title={blockTitle(app)}
           actions={saveButton(app)}
         >

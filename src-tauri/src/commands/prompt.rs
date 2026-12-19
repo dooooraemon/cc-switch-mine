@@ -1,8 +1,9 @@
 use crate::error::AppError;
 use indexmap::IndexMap;
+use std::path::PathBuf;
 use std::str::FromStr;
 
-use tauri::State;
+use tauri::{AppHandle, State};
 
 use crate::app_config::AppType;
 use crate::prompt::Prompt;
@@ -80,4 +81,26 @@ pub async fn get_prompt_file_location(app: String) -> Result<PromptFileLocation,
         path: path.to_string_lossy().to_string(),
         display_path: crate::prompt_files::display_path(&path),
     })
+}
+
+/// 在系统文件管理器里打开应用提示词文件所在的目录（不存在就先建）。
+#[tauri::command]
+pub async fn open_prompt_folder(handle: AppHandle, app: String) -> Result<bool, String> {
+    let app_type = AppType::from_str(&app)?;
+    let prompt_dir = prepare_prompt_folder(&app_type)?;
+
+    crate::host_open::open_path(&handle, &prompt_dir)
+        .map_err(|e| format!("打开文件夹失败: {e}"))?;
+
+    Ok(true)
+}
+
+fn prepare_prompt_folder(app_type: &AppType) -> Result<PathBuf, String> {
+    let prompt_dir = crate::prompt_files::prompt_dir(app_type)?;
+
+    if !prompt_dir.is_dir() {
+        std::fs::create_dir_all(&prompt_dir).map_err(|e| format!("创建目录失败: {e}"))?;
+    }
+
+    Ok(prompt_dir)
 }

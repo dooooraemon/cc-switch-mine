@@ -234,7 +234,7 @@ fn switch_provider_internal(
     app_type: AppType,
     id: &str,
 ) -> Result<SwitchResult, AppError> {
-    // Codex：切换前后各看一次新会话落在哪组，跨组时提示（新版 Codex 会锁住另一组）。
+    // Codex：切换前后各看一次新会话落在哪组，跨组时提示（另一组的旧会话不会跟着切换）。
     let codex_bucket_before = matches!(app_type, AppType::Codex)
         .then(crate::codex_history_migration::codex_live_history_bucket)
         .flatten();
@@ -557,13 +557,8 @@ pub async fn queryProviderUsage(
     //      不写失败快照、不 emit：保留上一份托盘快照，与前端 react-query reject
     //      保留上次 data 的语义一致；否则失败快照会经 useUsageCacheBridge 盲写
     //      回 query 缓存，抹掉 reject 本该保留的旧值。
-    let inner = query_provider_usage_inner(
-        &state,
-        &copilot_state,
-        app_type.clone(),
-        &providerId,
-    )
-    .await;
+    let inner =
+        query_provider_usage_inner(&state, &copilot_state, app_type.clone(), &providerId).await;
     if let Ok(snapshot) = &inner {
         let payload = serde_json::json!({
             "kind": "script",
@@ -673,6 +668,7 @@ async fn query_provider_usage_inner(
         return Ok(crate::provider::UsageResult {
             success: true,
             data: Some(vec![crate::provider::UsageData {
+                pace_window: Default::default(),
                 plan_name: Some(usage.copilot_plan),
                 remaining: Some(premium.remaining as f64),
                 total: Some(premium.entitlement as f64),
@@ -774,6 +770,7 @@ async fn query_provider_usage_inner(
                     tier.resets_at.clone()
                 };
                 crate::provider::UsageData {
+                    pace_window: tier.pace_window,
                     plan_name: Some(tier.name.clone()),
                     remaining: Some(remaining),
                     total: Some(total),
@@ -829,6 +826,7 @@ async fn query_provider_usage_inner(
             .tiers
             .iter()
             .map(|tier| crate::provider::UsageData {
+                pace_window: tier.pace_window,
                 plan_name: Some(tier.name.clone()),
                 remaining: Some(100.0 - tier.utilization),
                 total: Some(100.0),

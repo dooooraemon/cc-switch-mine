@@ -11,7 +11,6 @@ import {
   creditsLine,
   failedLines,
   resetCreditsLine,
-  resetText,
   tierLine,
   type QuotaBreakdown,
   type QuotaDisplay,
@@ -154,21 +153,27 @@ export function tierBreakdown(
   t: TFunction,
   tiers: QuotaTier[],
   display: QuotaDisplay = "left",
+  {
+    queriedAt,
+    paceDisabled = false,
+  }: { queriedAt?: number | null; paceDisabled?: boolean } = {},
 ): QuotaBreakdown | null {
   const known = tiers.filter((tier) => tier.name in TIER_I18N_KEYS);
   if (collapseInlineGroups(known).length === known.length) return null;
   return {
     title: t("quota.windows.title"),
     openLabel: t("quota.windows.showAll"),
+    queriedAt,
     items: known.map((tier) => {
       const label = tierLabel(t, tier.name);
-      const line = tierLine(t, tier, label, { display });
+      const line = tierLine(t, tier, label, { display, paceDisabled });
       return {
         key: tier.name,
         label,
-        hint: resetText(t, line) ?? undefined,
         value: line.value ?? line.text,
         tone: line.tone,
+        paceLine: line,
+        resetsAt: line.resetsAt,
       };
     }),
   };
@@ -197,7 +202,12 @@ export function tierLines(
   {
     inline = false,
     display = "left",
-  }: { inline?: boolean; display?: QuotaDisplay } = {},
+    paceDisabled = false,
+  }: {
+    inline?: boolean;
+    display?: QuotaDisplay;
+    paceDisabled?: boolean;
+  } = {},
 ): { label: string; line: QuotaLine }[] {
   const known = tiers
     .filter((tier) => tier.name in TIER_I18N_KEYS)
@@ -216,6 +226,7 @@ export function tierLines(
         short: compact ? label : group ? label : tierShortLabel(t, tier.name),
         display,
         compact,
+        paceDisabled,
       }),
     };
   });
@@ -235,7 +246,11 @@ export function quotaRows(
     display = "left",
   }: { inline?: boolean; display?: QuotaDisplay } = {},
 ): { label: string; line: QuotaLine }[] {
-  const rows = tierLines(t, quota.tiers || [], { inline, display });
+  const rows = tierLines(t, quota.tiers || [], {
+    inline,
+    display,
+    paceDisabled: false,
+  });
   // 一档都没有时额度整块不显示，重置次数、余额也不单独出来
   if (rows.length === 0) return rows;
   const balance = creditsLine(t, quota.creditsBalance, { locale });
@@ -417,7 +432,12 @@ export const SubscriptionQuotaView: React.FC<SubscriptionQuotaViewProps> = ({
         queriedAt={quota.queriedAt}
         loading={loading}
         onRefresh={refetch}
-        breakdown={tierBreakdown(t, quota.tiers || [], display) ?? undefined}
+        breakdown={
+          tierBreakdown(t, quota.tiers || [], display, {
+            queriedAt: quota.queriedAt,
+            paceDisabled: false,
+          }) ?? undefined
+        }
       />
     );
   }

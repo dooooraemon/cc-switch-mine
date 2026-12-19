@@ -103,6 +103,11 @@ pub struct PanelTexts {
     pub duration_sep: &'static str,
     /// 可用的额度重置次数：`{count}`
     pub reset_credits: &'static str,
+    /// 额度时间进度对比提示：`{elapsed}` 时间已过百分比，`{diff}` 差值百分点
+    pub pace_behind: &'static str,
+    pub pace_ahead: &'static str,
+    pub pace_fast: &'static str,
+    pub pace_on_pace: &'static str,
 }
 
 impl PanelTexts {
@@ -125,6 +130,10 @@ impl PanelTexts {
             duration_minutes: "{n}分",
             duration_sep: "",
             reset_credits: "可重置 {count} 次",
+            pace_behind: "时间进度 {elapsed}%（低于进度 {diff}%）",
+            pace_ahead: "时间进度 {elapsed}%（超出进度 {diff}%）",
+            pace_fast: "时间进度 {elapsed}%（超出进度 {diff}%，消耗极快）",
+            pace_on_pace: "时间进度 {elapsed}%（与进度持平）",
         }
     }
 

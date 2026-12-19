@@ -1,3 +1,5 @@
+import type { PaceWindow } from "./types/subscription";
+
 export type ProviderCategory =
   | "official" // 官方
   | "cn_official" // 开源官方（原"国产官方"）
@@ -98,6 +100,7 @@ export function createUsageScript(
 
 // 单个套餐用量数据
 export interface UsageData {
+  paceWindow?: PaceWindow;
   planName?: string; // 套餐名称（可选）
   extra?: string; // 扩展字段，可自由补充需要展示的文本（可选）
   isValid?: boolean; // 套餐是否有效（可选）
@@ -170,6 +173,9 @@ export interface CodexChatReasoning {
 
 export type PromptCacheRoutingMode = "auto" | "enabled" | "disabled";
 
+/** 本地路由发给上游时用不用流式（#10139、#8884）；缺省 = 跟随客户端。 */
+export type UpstreamStreamMode = "stream" | "nonStream";
+
 export interface LocalProxyRequestOverrides {
   headers?: Record<string, string>;
   body?: Record<string, unknown>;
@@ -237,6 +243,8 @@ export interface ProviderMeta {
   customUserAgent?: string;
   // Local proxy request overrides. Only applied by the local proxy after route transforms.
   localProxyRequestOverrides?: LocalProxyRequestOverrides;
+  // Upstream streaming for the local proxy; the proxy restores the client's own shape.
+  upstreamStreamMode?: UpstreamStreamMode;
   // Whether this provider is currently projected into an additive app's live config.
   liveConfigManaged?: boolean;
   // 供应商类型（用于识别 Copilot 等特殊供应商）
@@ -294,9 +302,18 @@ export type ClaudeReasoningEffortMode = "off" | "passthrough";
 // - "openai_responses": OpenAI Responses API 格式，直接透传
 // - "openai_chat": OpenAI Chat Completions 格式，需要本地路由转换
 // - "anthropic": native Anthropic Messages format, needs local routing to convert to Responses
-export type CodexApiFormat = "openai_responses" | "openai_chat" | "anthropic";
+// - "gemini_native": Gemini Native generateContent format, needs local routing to convert to Responses
+export type CodexApiFormat =
+  | "openai_responses"
+  | "openai_chat"
+  | "anthropic"
+  | "gemini_native";
 
 export type CodexCopilotApiFormat = "auto" | "openai_responses" | "openai_chat";
+
+// Codex 用工具的方式（目录行的 `tool_mode`）：直接调用每个工具，或只给一个 exec 工具、
+// 由模型写代码调用其余工具。不选就跟随生成目录的默认值。
+export type CodexToolMode = "direct" | "code_mode_only";
 
 export interface CodexCatalogModel {
   model: string;
@@ -304,6 +321,7 @@ export interface CodexCatalogModel {
   contextWindow?: string | number;
   fast?: boolean;
   lite?: boolean;
+  toolMode?: CodexToolMode;
   // Hidden provider capability metadata for the generated model catalog.
   // supportsParallelToolCalls is native-profile-only; inputModalities wins over
   // automatic text-only model detection for every profile.
@@ -454,6 +472,8 @@ export interface Settings {
   language?: Language;
   // 按档的额度百分比写剩余还是已用（默认剩余；余额、Credits 不受影响）
   quotaDisplay?: "left" | "used";
+  // 额度消耗节奏显示范围（默认全部显示；可仅在托盘或主界面显示，或关闭，#10674）
+  quotaPaceDisplay?: "all" | "tray" | "main" | "off";
   // 官方账号额度只在手动刷新时查询（授权中心开关，#8990；默认自动查询）
   officialQuotaManualOnly?: boolean;
 
@@ -461,6 +481,10 @@ export interface Settings {
   visibleApps?: VisibleApps;
   // 应用页和侧栏的应用顺序（应用 ID，拖动排序后写入；缺的应用按默认顺序插回）
   appOrder?: string[];
+  // Auth Center section IDs explicitly hidden by the user
+  hiddenAuthSections?: string[];
+  // Custom display order for Auth Center sections
+  authSectionOrder?: string[];
 
   // ===== 设备级目录覆盖 =====
   // 覆盖 Claude Code 配置目录（可选）

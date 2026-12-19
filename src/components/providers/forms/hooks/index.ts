@@ -14,3 +14,6 @@ export {
   useDraftEditorProjection,
   type EditorBaseChange,
 } from "./useDraftEditorProjection";
+
+export { useFormIssues } from "./useFormIssues";
+export { useSoftSaveConfirm } from "./useSoftSaveConfirm";

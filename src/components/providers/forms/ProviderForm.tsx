@@ -85,6 +85,11 @@ import {
   toClaudeReasoningEffortChoice,
   type ClaudeReasoningEffortChoice,
 } from "./ClaudeReasoningEffortField";
+import {
+  toUpstreamStreamModeChoice,
+  upstreamStreamModeMeta,
+  type UpstreamStreamModeChoice,
+} from "./UpstreamStreamModeField";
 import type { DirectModeFormatNotice } from "./shared";
 import {
   claudeModelsFromConfig,
@@ -190,6 +195,7 @@ export const normalizeCodexCatalogModelsForSave = (
       ...(contextWindow && contextWindow > 0 ? { contextWindow } : {}),
       ...(typeof item.fast === "boolean" ? { fast: item.fast } : {}),
       ...(typeof item.lite === "boolean" ? { lite: item.lite } : {}),
+      ...(item.toolMode ? { toolMode: item.toolMode } : {}),
       // Native Responses profile overrides (ignored by the chat/proxy profile).
       ...(typeof item.supportsParallelToolCalls === "boolean"
         ? { supportsParallelToolCalls: item.supportsParallelToolCalls }
@@ -556,6 +562,9 @@ function ProviderFormFull({
         initialData?.meta?.localProxyRequestOverrides?.body,
       ),
     );
+    setUpstreamStreamMode(
+      toUpstreamStreamModeChoice(initialData?.meta?.upstreamStreamMode),
+    );
     setClaudeStackRows(initialClaudeStackRows(initialData?.meta?.stackModels));
     setClaudeCardSubagentReasoningEffort(
       initialData?.meta?.claudeSubagentReasoningEffort ?? "",
@@ -814,6 +823,10 @@ function ProviderFormFull({
         initialData?.meta?.localProxyRequestOverrides?.body,
       ),
   );
+  const [upstreamStreamMode, setUpstreamStreamMode] =
+    useState<UpstreamStreamModeChoice>(() =>
+      toUpstreamStreamModeChoice(initialData?.meta?.upstreamStreamMode),
+    );
   // Stack 模式：Claude Code 的模型列表存在 meta.stackModels；Codex 复用模型目录。`null` 表示
   // 没配列表，显示（后端也按它发布）模型映射里的模型，跟着映射变；动过列表才存。
   const [claudeStackRows, setClaudeStackRows] = useState<
@@ -976,15 +989,17 @@ function ProviderFormFull({
         ? "openai_chat"
         : initialData?.meta?.apiFormat === "anthropic"
           ? "anthropic"
-          : initialData?.meta?.apiFormat === "openai_responses"
-            ? "openai_responses"
-            : (codexApiFormatFromWireApi(
-                extractCodexWireApi(
-                  typeof initialData?.settingsConfig?.config === "string"
-                    ? initialData.settingsConfig.config
-                    : "",
-                ),
-              ) ?? "openai_responses");
+          : initialData?.meta?.apiFormat === "gemini_native"
+            ? "gemini_native"
+            : initialData?.meta?.apiFormat === "openai_responses"
+              ? "openai_responses"
+              : (codexApiFormatFromWireApi(
+                  extractCodexWireApi(
+                    typeof initialData?.settingsConfig?.config === "string"
+                      ? initialData.settingsConfig.config
+                      : "",
+                  ),
+                ) ?? "openai_responses");
 
   const initialCodexCopilotApiFormat =
     initialData?.meta?.codexCopilotApiFormat ?? "auto";
@@ -1022,8 +1037,11 @@ function ProviderFormFull({
         : "",
     );
 
-  const { configError: codexConfigError, debouncedValidate } =
-    useCodexTomlValidation();
+  const {
+    configError: codexConfigError,
+    debouncedValidate,
+    validateToml: validateCodexToml,
+  } = useCodexTomlValidation();
 
   const handleCodexConfigChange = useCallback(
     (value: string) => {
@@ -1218,6 +1236,7 @@ function ProviderFormFull({
   const {
     geminiEnv,
     geminiConfig,
+    configError: geminiConfigError,
     geminiApiKey,
     geminiBaseUrl,
     geminiModel,
@@ -1315,10 +1334,7 @@ function ProviderFormFull({
   const handleGeminiBaseUrlChange = useCallback(
     (url: string) => {
       originalHandleGeminiBaseUrlChange(url);
-      updateGeminiEnvField(
-        "GOOGLE_GEMINI_BASE_URL",
-        url.trim().replace(/\/+$/, ""),
-      );
+      updateGeminiEnvField("GOOGLE_GEMINI_BASE_URL", url.trim());
     },
     [originalHandleGeminiBaseUrlChange, updateGeminiEnvField],
   );
@@ -1334,18 +1350,26 @@ function ProviderFormFull({
   const shouldApplyLocalProxyRequestOverrides =
     (appId === "claude" || appId === "codex") && category !== "official";
 
+  const [saveErrors, setSaveErrors] = useState<string[]>([]);
   const handleSubmit = async (values: ProviderFormData) => {
+    const hardIssues: string[] = [];
+    setSaveErrors([]);
+    if (usesGeminiStyleForm(appId) && geminiConfigError) {
+      hardIssues.push(t("providerForm.configJsonError"));
+    }
+    if (appId === "codex" && !validateCodexToml(codexConfig ?? "")) {
+      hardIssues.push(t("providerForm.configTomlError"));
+    }
     if (
       supportsBillingMultiplier &&
       !isValidBillingMultiplier(billingMultiplier)
     ) {
-      toast.error(
+      hardIssues.push(
         t("providerForm.billingMultiplierInvalid", {
           defaultValue:
             "Enter a decimal from 0 to 1000, or leave blank for 1×.",
         }),
       );
-      return;
     }
     const overridesResult = shouldApplyLocalProxyRequestOverrides
       ? buildLocalProxyRequestOverrides(
@@ -1354,18 +1378,16 @@ function ProviderFormFull({
         )
       : {};
     if (overridesResult.error) {
-      toast.error(
+      hardIssues.push(
         t("providerForm.localProxyRequestOverridesInvalid", {
           defaultValue: `本地代理请求覆盖格式错误：${overridesResult.error}`,
           error: overridesResult.error,
         }),
       );
-      return;
     }
 
     if (agyLiveConfigError) {
-      toast.error(agyLiveConfigError);
-      return;
+      hardIssues.push(agyLiveConfigError);
     }
 
     // agy 收到不合要求的上下文 / 输出上限时每次对话都报错，保存前拦下
@@ -1374,13 +1396,12 @@ function ProviderFormFull({
         ? agyGatewayIssue(agyGateway)
         : null;
     if (agyIssue) {
-      toast.error(
+      hardIssues.push(
         t("provider.form.agy.modelIssue", {
           model: agyIssue.model,
           reason: t(AGY_MODEL_ISSUE_KEYS[agyIssue.issue]),
         }),
       );
-      return;
     }
 
     // 软性问题（业务约束，用户可选择仍要保存）
@@ -1419,60 +1440,49 @@ function ProviderFormFull({
 
     // OAuth 未登录：B 类（token 根本不存在，保存了也没法建立）
     if (isCopilotProviderAtSubmit && isCopilotStatusError) {
-      toast.error(
+      hardIssues.push(
         t("copilot.statusLoadFailed", {
           defaultValue: "无法加载 GitHub Copilot 账号状态，请重试。",
         }),
       );
-      return;
-    }
-    if (isCopilotProviderAtSubmit && !isCopilotStatusSuccess) {
-      toast.error(
+    } else if (isCopilotProviderAtSubmit && !isCopilotStatusSuccess) {
+      hardIssues.push(
         t("copilot.statusLoading", {
           defaultValue: "正在加载 GitHub Copilot 账号状态，请稍后再试。",
         }),
       );
-      return;
-    }
-    if (isCopilotProviderAtSubmit && !isCopilotAuthenticated) {
-      toast.error(
+    } else if (isCopilotProviderAtSubmit && !isCopilotAuthenticated) {
+      hardIssues.push(
         t("copilot.loginRequired", {
           defaultValue: "请先登录 GitHub Copilot",
         }),
       );
-      return;
     }
     if (requiresExplicitCodexOfficialSelection) {
-      toast.error(
+      hardIssues.push(
         t("codexOauth.explicitSelectionRequired", {
           defaultValue: "请先选择登录方式",
         }),
       );
-      return;
     }
     if (requiresCodexOauthLogin && isCodexOauthStatusError) {
-      toast.error(
+      hardIssues.push(
         t("codexOauth.statusLoadFailed", {
           defaultValue: "无法加载 ChatGPT 账号状态，请重试。",
         }),
       );
-      return;
-    }
-    if (requiresCodexOauthLogin && !isCodexOauthStatusSuccess) {
-      toast.error(
+    } else if (requiresCodexOauthLogin && !isCodexOauthStatusSuccess) {
+      hardIssues.push(
         t("codexOauth.statusLoading", {
           defaultValue: "正在加载 ChatGPT 账号状态，请稍后再试。",
         }),
       );
-      return;
-    }
-    if (requiresCodexOauthLogin && !isCodexOauthAuthenticated) {
-      toast.error(
+    } else if (requiresCodexOauthLogin && !isCodexOauthAuthenticated) {
+      hardIssues.push(
         t("codexOauth.loginRequired", {
           defaultValue: "请先登录 ChatGPT 账号",
         }),
       );
-      return;
     }
 
     const selectedAccountExists = (
@@ -1497,25 +1507,27 @@ function ProviderFormFull({
     };
     if (
       isCopilotProviderAtSubmit &&
+      isCopilotStatusSuccess &&
+      isCopilotAuthenticated &&
       !selectedAccountExists(selectedGitHubAccountId, copilotAccounts)
     ) {
-      toast.error(
+      hardIssues.push(
         t("managedAuth.selectedAccountUnavailable", {
           defaultValue: "已绑定账号不存在，请重新选择账号",
         }),
       );
-      return;
     }
     if (
       requiresCodexOauthLogin &&
+      isCodexOauthStatusSuccess &&
+      isCodexOauthAuthenticated &&
       !selectedCodexAccountIsUsable(selectedCodexAccountId)
     ) {
-      toast.error(
+      hardIssues.push(
         t("managedAuth.selectedAccountNeedsReauth", {
           defaultValue: "已绑定账号不存在或需要重新登录",
         }),
       );
-      return;
     }
 
     // 非官方供应商端点 / API Key 空：A 类
@@ -1592,6 +1604,15 @@ function ProviderFormFull({
           );
         }
       }
+    }
+
+    if (hardIssues.length > 0) {
+      setSaveErrors([...new Set([...hardIssues, ...issues])]);
+      toast.error(hardIssues.join("\n"));
+      requestAnimationFrame(() =>
+        document.getElementById("provider-save-errors")?.focus(),
+      );
+      return;
     }
 
     if (issues.length > 0) {
@@ -1889,6 +1910,9 @@ function ProviderFormFull({
           : undefined,
       localProxyRequestOverrides: shouldApplyLocalProxyRequestOverrides
         ? overridesResult.overrides
+        : undefined,
+      upstreamStreamMode: shouldApplyLocalProxyRequestOverrides
+        ? upstreamStreamModeMeta(upstreamStreamMode)
         : undefined,
       apiFormat:
         appId === "claude" && category !== "official"
@@ -2383,6 +2407,20 @@ function ProviderFormFull({
           onSubmit={form.handleSubmit(handleSubmit)}
           className="space-y-6"
         >
+          {saveErrors.length > 0 && (
+            <div
+              id="provider-save-errors"
+              role="alert"
+              tabIndex={-1}
+              className="rounded-control border border-danger p-3 text-danger-text"
+            >
+              <ul>
+                {saveErrors.map((message) => (
+                  <li key={message}>{message}</li>
+                ))}
+              </ul>
+            </div>
+          )}
           {!initialData ? (
             <ProviderPresetSelector
               selectedPresetId={selectedPresetId}
@@ -2479,6 +2517,12 @@ function ProviderFormFull({
               onLocalProxyHeadersOverrideChange={setLocalProxyHeadersOverride}
               localProxyBodyOverride={localProxyBodyOverride}
               onLocalProxyBodyOverrideChange={setLocalProxyBodyOverride}
+              upstreamStreamMode={upstreamStreamMode}
+              onUpstreamStreamModeChange={
+                shouldApplyLocalProxyRequestOverrides
+                  ? setUpstreamStreamMode
+                  : undefined
+              }
               variant={useStackLayout ? "stack" : "classic"}
               directModeFormatNotice={directModeFormatNotice}
               stackModelRows={shownClaudeStackRows}
@@ -2608,6 +2652,12 @@ function ProviderFormFull({
               onLocalProxyHeadersOverrideChange={setLocalProxyHeadersOverride}
               localProxyBodyOverride={localProxyBodyOverride}
               onLocalProxyBodyOverrideChange={setLocalProxyBodyOverride}
+              upstreamStreamMode={upstreamStreamMode}
+              onUpstreamStreamModeChange={
+                shouldApplyLocalProxyRequestOverrides
+                  ? setUpstreamStreamMode
+                  : undefined
+              }
               variant={useStackLayout ? "stack" : "classic"}
               directModeFormatNotice={directModeFormatNotice}
             />
@@ -2650,6 +2700,10 @@ function ProviderFormFull({
               onChange={setAgyGateway}
               apiKey={geminiApiKey}
               baseUrl={geminiBaseUrl}
+              billingMultiplier={billingMultiplier}
+              onBillingMultiplierChange={
+                supportsBillingMultiplier ? setBillingMultiplier : undefined
+              }
             />
           )}
 

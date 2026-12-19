@@ -24,10 +24,14 @@ import {
 } from "@/components/ui/select";
 import { ConfirmDialog } from "@/components/ConfirmDialog";
 import { AppGlyph, APP_DISPLAY_NAME } from "@/components/shell/AppGlyph";
-import { useModelPricing, useDeleteModelPricing } from "@/lib/query/usage";
+import {
+  useModelPricing,
+  useDeleteModelPricing,
+  usePricingSyncConfig,
+} from "@/lib/query/usage";
 import { TablePagination, useClientPagination } from "./TablePagination";
 import { proxyApi } from "@/lib/api/proxy";
-import type { ModelPricing } from "@/types/usage";
+import { normalizeModelCatalogSource, type ModelPricing } from "@/types/usage";
 import { cn } from "@/lib/utils";
 import { PricingEditModal } from "./PricingEditModal";
 import { ModelsDevAutoSyncPanel } from "./ModelsDevAutoSyncPanel";
@@ -348,6 +352,12 @@ function BillingDefaultsRow() {
 export function PricingConfigPanel() {
   const { t } = useTranslation();
   const { data: pricing, isLoading, error } = useModelPricing();
+  const { data: syncState } = usePricingSyncConfig();
+  const [isSwitchingSource, setIsSwitchingSource] = useState(false);
+  const catalogSource =
+    syncState && !isSwitchingSource
+      ? normalizeModelCatalogSource(syncState.config.source)
+      : undefined;
   const deleteMutation = useDeleteModelPricing();
   const [editingModel, setEditingModel] = useState<ModelPricing | null>(null);
   const [isAddingNew, setIsAddingNew] = useState(false);
@@ -382,7 +392,7 @@ export function PricingConfigPanel() {
 
   return (
     <div className="flex flex-col gap-3 pt-3">
-      <ModelsDevAutoSyncPanel />
+      <ModelsDevAutoSyncPanel onSourceSavingChange={setIsSwitchingSource} />
       <BillingDefaultsRow />
 
       <div className="mt-2 flex flex-wrap items-center gap-x-3 gap-y-2">
@@ -423,15 +433,17 @@ export function PricingConfigPanel() {
             else handleAddNew(trimmedQuery);
           }}
         />
-        <Button
-          type="button"
-          variant="neutral"
-          size="compact"
-          onClick={() => setPickerOpen(true)}
-        >
-          <Globe className="h-3.5 w-3.5" />
-          {t("usage.importFromModelsDev")}
-        </Button>
+        {catalogSource && (
+          <Button
+            type="button"
+            variant="neutral"
+            size="compact"
+            onClick={() => setPickerOpen(true)}
+          >
+            <Globe className="h-3.5 w-3.5" />
+            {t("usage.importFromModelsDev", { source: catalogSource })}
+          </Button>
+        )}
         <Button
           type="button"
           variant="neutral"
@@ -586,6 +598,7 @@ export function PricingConfigPanel() {
           open={!!editingModel}
           model={editingModel}
           isNew={isAddingNew}
+          source={catalogSource}
           onClose={() => {
             setEditingModel(null);
             setIsAddingNew(false);
@@ -593,9 +606,10 @@ export function PricingConfigPanel() {
         />
       )}
 
-      {pickerOpen && (
+      {catalogSource && pickerOpen && (
         <ModelsDevPickerDialog
           open={pickerOpen}
+          source={catalogSource}
           onClose={() => setPickerOpen(false)}
           onImported={() => setPickerOpen(false)}
         />

@@ -41,6 +41,18 @@ pub fn prompt_file_path(app: &AppType) -> Result<PathBuf, AppError> {
     Ok(base_dir.join(filename))
 }
 
+/// 返回指定应用提示词文件所在的目录。
+pub fn prompt_dir(app: &AppType) -> Result<PathBuf, AppError> {
+    prompt_dir_from_path(&prompt_file_path(app)?)
+}
+
+fn prompt_dir_from_path(path: &Path) -> Result<PathBuf, AppError> {
+    path.parent()
+        .filter(|parent| !parent.as_os_str().is_empty())
+        .map(Path::to_path_buf)
+        .ok_or_else(|| AppError::Message(format!("无法解析提示词目录: {}", path.display())))
+}
+
 /// 把用户主目录前缀换成 `~`，给界面显示用（复制路径仍用完整路径）。
 pub fn display_path(path: &Path) -> String {
     display_path_with_home(path, &crate::config::get_home_dir())

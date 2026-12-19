@@ -74,10 +74,8 @@ export function mergeClaudePresetDraft(
     preset.settingsConfig,
     preset.templateValues,
   ) as Record<string, unknown>;
-  const presetEnv = ((templated.env as Record<string, unknown>) ?? {}) as Record<
-    string,
-    unknown
-  >;
+  const presetEnv = ((templated.env as Record<string, unknown>) ??
+    {}) as Record<string, unknown>;
 
   const currentSettings = structuredClone(current.settingsConfig ?? {});
   const nextEnv = {
@@ -145,7 +143,7 @@ export interface CodexDraftSnapshot {
   auth: Record<string, unknown>;
   config: string;
   modelCatalog: CodexCatalogModel[];
-  apiFormat: "anthropic" | "openai_chat" | "openai_responses";
+  apiFormat: "anthropic" | "openai_chat" | "openai_responses" | "gemini_native";
   codexChatReasoning: CodexChatReasoning;
   promptCacheRouting: PromptCacheRoutingMode;
 }

@@ -11,7 +11,7 @@ export type SettingsFormState = Omit<Settings, "language"> & {
 
 const normalizeLanguage = (_lang?: string | null): Language => DEFAULT_LANGUAGE;
 
-function normalizeSettings(data: Settings): SettingsFormState {
+export function normalizeSettings(data: Settings): SettingsFormState {
   return {
     ...data,
     showInTray: data.showInTray ?? true,

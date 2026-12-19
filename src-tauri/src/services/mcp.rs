@@ -1,3 +1,4 @@
+use std::collections::HashSet;
 use indexmap::IndexMap;
 
 use crate::app_config::{AppType, McpServer, MultiAppConfig};
@@ -25,7 +26,95 @@ fn commits_with_db(app: &AppType) -> bool {
     matches!(app, AppType::Agy | AppType::Copilot)
 }
 
+/// 一个还没纳入 CC Switch 的本机 MCP：名字和在哪些应用里找到。连接定义和凭据留在原生文件里，不传给页面。
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct UnmanagedMcpServer {
+    pub id: String,
+    pub apps: Vec<String>,
+}
+
+/// 只读发现的结果：按名字排序的未纳管条目，以及读失败的应用
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct McpDiscoveryResult {
+    pub servers: Vec<UnmanagedMcpServer>,
+    pub failed_apps: Vec<String>,
+}
+
+/// 从应用导入 MCP 的范围和顺序，导入和发现共用这一张表。
+/// 新应用支持 MCP 时加在这里，再在 `import_from_app` / `discover_from_app` 的 match 里各补一支
+/// （两处都不写兜底分支，漏写编译不过）。
+const MCP_IMPORT_APPS: [AppType; 4] = [
+    AppType::Claude,
+    AppType::Codex,
+    AppType::Agy,
+    AppType::Copilot,
+];
+
+
 impl McpService {
+    /// 只读扫描导入会读的那些用户级配置，列出库里还没有的名字。不写数据库，不改任何应用的文件；
+    /// 一个应用读失败只记进 `failed_apps`，不影响其他应用。
+    pub fn scan_unmanaged(state: &AppState) -> Result<McpDiscoveryResult, AppError> {
+        let rows = state.db.get_mcp_server_rows()?;
+        let managed: HashSet<&str> = rows
+            .readable
+            .keys()
+            .map(String::as_str)
+            .chain(rows.unreadable.iter().map(|entry| entry.id.as_str()))
+            .collect();
+        let mut found: IndexMap<String, Vec<String>> = IndexMap::new();
+        let mut failed_apps = Vec::new();
+        for app in MCP_IMPORT_APPS {
+            match Self::discover_from_app(&app, &rows.readable) {
+                Ok(ids) => {
+                    for id in ids {
+                        if !managed.contains(id.as_str()) {
+                            found.entry(id).or_default().push(app.as_str().to_string());
+                        }
+                    }
+                }
+                Err(err) => {
+                    log::warn!("扫描 {} 的 MCP 配置失败: {err}", app.as_str());
+                    failed_apps.push(app.as_str().to_string());
+                }
+            }
+        }
+        found.sort_keys();
+        Ok(McpDiscoveryResult {
+            servers: found
+                .into_iter()
+                .map(|(id, apps)| UnmanagedMcpServer { id, apps })
+                .collect(),
+            failed_apps,
+        })
+    }
+
+    /// 单个应用里导入会收下的名字（只读）。规则与 [`Self::import_from_app`] 一致，
+    /// 否则提示「可导入」的条目导入时会被跳过，提示一直消不掉。
+    fn discover_from_app(
+        app: &AppType,
+        _managed: &IndexMap<String, McpServer>,
+    ) -> Result<Vec<String>, AppError> {
+        let read_live: fn(&mut MultiAppConfig) -> Result<usize, AppError> = match app {
+            AppType::Claude => mcp::import_from_claude,
+            AppType::Codex => mcp::import_from_codex,
+            AppType::Agy => return mcp::agy::discover_ids(),
+            AppType::Copilot => return mcp::copilot::discover_ids(),
+            AppType::ClaudeDesktop => return Ok(Vec::new()),
+        };
+        // 这几个读取器只填内存里的临时结构，不碰原生文件和数据库
+        let mut config = MultiAppConfig::default();
+        read_live(&mut config)?;
+        Ok(config
+            .mcp
+            .servers
+            .map(|servers| servers.into_keys().collect())
+            .unwrap_or_default())
+    }
+
+
     /// 获取所有 MCP 服务器（统一结构）
     /// 读不出来的行不在这里，见 [`Self::list_unreadable`]。
     pub fn get_all_servers(state: &AppState) -> Result<IndexMap<String, McpServer>, AppError> {
@@ -369,11 +458,15 @@ impl McpService {
     /// 已存在的服务器只启用该应用，不覆盖其他字段。导入只读 live 配置，
     /// 不反向写回任何应用；显式编辑、启用/禁用或手动同步时再写回。
     pub fn import_from_app(state: &AppState, app: &AppType) -> Result<usize, AppError> {
+        Self::import_selected_from_app(state, app, None)
+    }
+
+    fn import_selected_from_app(state: &AppState, app: &AppType, selection: Option<&HashSet<String>>) -> Result<usize, AppError> {
         let read_live: fn(&mut MultiAppConfig) -> Result<usize, AppError> = match app {
             AppType::Claude => mcp::import_from_claude,
             AppType::Codex => mcp::import_from_codex,
-            AppType::Agy => return mcp::agy::import(state),
-            AppType::Copilot => return mcp::copilot::import(state),
+            AppType::Agy => return mcp::agy::import(state, selection),
+            AppType::Copilot => return mcp::copilot::import(state, selection),
             AppType::ClaudeDesktop => return Ok(0),
         };
 
@@ -390,6 +483,7 @@ impl McpService {
             .into_readable_and_unreadable_ids();
         let mut new_count = 0;
         for server in servers.values() {
+            if mcp::outside_selection(selection, &server.id) { continue; }
             if unreadable.contains(&server.id) {
                 log::warn!(
                     "从 {} 导入 MCP 时跳过 '{}'：库里同名的这一行读不出来",
@@ -419,16 +513,15 @@ impl McpService {
     /// `unwrap_or(0)` 吞错，坏文件只会表现为"导入成功 0 个"，用户
     /// 无从得知哪个应用出了问题。
     pub fn import_from_all_apps(state: &AppState) -> Result<usize, AppError> {
+        Self::import_selected(state, None)
+    }
+
+    pub fn import_selected(state: &AppState, selection: Option<&HashSet<String>>) -> Result<usize, AppError> {
         let mut total = 0;
         let mut failures: Vec<String> = Vec::new();
 
-        for app in [
-            AppType::Claude,
-            AppType::Codex,
-            AppType::Agy,
-            AppType::Copilot,
-        ] {
-            match Self::import_from_app(state, &app) {
+        for app in MCP_IMPORT_APPS {
+            match Self::import_selected_from_app(state, &app, selection) {
                 Ok(count) => total += count,
                 Err(err) => {
                     log::warn!("从 {} 导入 MCP 失败: {err}", app.as_str());
@@ -623,5 +716,70 @@ mod tests {
         assert_eq!(result.failed.len(), 1);
         assert_eq!(result.failed[0].id, "broken");
         assert_eq!(stored(&state, "broken"), bytes);
+    }
+}
+
+#[cfg(test)]
+mod discovery_tests {
+    use super::*;
+    use crate::database::Database;
+    use crate::test_support::TestHome;
+    use serde_json::json;
+    use std::{fs, sync::Arc};
+
+    #[test]
+    #[serial_test::serial]
+    fn discovery_and_selected_import_preserve_live_files_and_managed_rows() {
+        let home = TestHome::new();
+        let _env = crate::test_support::EnvVars::new().set("COPILOT_HOME", home.path().join(".copilot"));
+        let state = AppState::new(Arc::new(Database::memory().unwrap()));
+        let claude = crate::config::get_claude_mcp_path();
+        let codex = crate::codex_config::get_codex_config_path();
+        fs::create_dir_all(codex.parent().unwrap()).unwrap();
+        let original = json!({"mcpServers": {
+            "managed": {"command":"node"}, "shared": {"command":"node", "env":{"API_KEY":"test-secret"}},
+            "unselected": {"command":"node"}
+        }}).to_string();
+        fs::write(&claude, &original).unwrap();
+        let toml = "# preserve\n[mcp_servers.shared]\ncommand = 'node'\n";
+        fs::write(&codex, toml).unwrap();
+        let managed: McpServer = serde_json::from_value(json!({"id":"managed", "name":"Original", "server":{"command":"original"},"apps":{"codex":true}})).unwrap();
+        state.db.save_mcp_server(&managed).unwrap();
+        for _ in 0..2 {
+            let result = McpService::scan_unmanaged(&state).unwrap();
+            assert!(result.failed_apps.is_empty());
+            assert_eq!(result.servers.iter().map(|item| item.id.as_str()).collect::<Vec<_>>(), ["shared", "unselected"]);
+            assert_eq!(result.servers[0].apps, ["claude", "codex"]);
+            assert!(!serde_json::to_string(&result).unwrap().contains("test-secret"));
+            assert_eq!(state.db.get_all_mcp_servers().unwrap().len(), 1);
+            assert_eq!(fs::read_to_string(&claude).unwrap(), original);
+            assert_eq!(fs::read_to_string(&codex).unwrap(), toml);
+        }
+        let selection = HashSet::from(["shared".to_string()]);
+        assert_eq!(McpService::import_selected(&state, Some(&selection)).unwrap(), 1);
+        assert_eq!(McpService::import_selected(&state, Some(&selection)).unwrap(), 0);
+        let rows = state.db.get_all_mcp_servers().unwrap();
+        assert_eq!(rows.len(), 2);
+        assert!(rows["shared"].apps.claude && rows["shared"].apps.codex);
+        assert_eq!(rows["managed"].server, managed.server);
+        assert!(!rows["managed"].apps.claude);
+        assert_eq!(fs::read_to_string(claude).unwrap(), original);
+        assert_eq!(fs::read_to_string(codex).unwrap(), toml);
+    }
+
+    #[test]
+    #[serial_test::serial]
+    fn discovery_reports_broken_sources_without_losing_other_apps() {
+        let home = TestHome::new();
+        let _env = crate::test_support::EnvVars::new().set("COPILOT_HOME", home.path().join(".copilot"));
+        let state = AppState::new(Arc::new(Database::memory().unwrap()));
+        let codex = crate::codex_config::get_codex_config_path();
+        fs::create_dir_all(codex.parent().unwrap()).unwrap();
+        fs::write(codex, "[broken").unwrap();
+        fs::write(crate::config::get_claude_mcp_path(), r#"{"mcpServers":{"valid":{"command":"node"}}}"#).unwrap();
+        let result = McpService::scan_unmanaged(&state).unwrap();
+        assert_eq!(result.failed_apps, ["codex"]);
+        assert_eq!(result.servers[0].id, "valid");
+        assert!(state.db.get_all_mcp_servers().unwrap().is_empty());
     }
 }

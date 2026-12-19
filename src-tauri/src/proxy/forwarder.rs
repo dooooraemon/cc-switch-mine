@@ -37,9 +37,8 @@ use super::{
     thinking_rectifier::{
         normalize_thinking_type, rectify_anthropic_request, should_rectify_thinking_signature,
     },
-    types::{
-        CopilotOptimizerConfig, OptimizerConfig, ProxyStatus, RectifierConfig,
-    },
+    types::{CopilotOptimizerConfig, OptimizerConfig, ProxyStatus, RectifierConfig},
+    upstream_stream_mode::{self, UpstreamStreamMode, UpstreamWire},
     ProxyError,
 };
 use crate::commands::{CodexOAuthState, CopilotAuthState};
@@ -76,6 +75,7 @@ pub enum CodexUpstreamFormat {
     NativeResponses,
     ChatCompletions,
     Anthropic,
+    GeminiNative,
 }
 
 pub struct ForwardResult {
@@ -879,10 +879,14 @@ impl RequestForwarder {
                     };
 
                     // 检测是否需要触发整流器（上游为 Anthropic Messages 的供应商）
-                    let is_anthropic_provider = uses_anthropic_rectifiers(
+                    let provider_type =
                         matches!(app_type, AppType::Claude | AppType::ClaudeDesktop)
-                            .then(|| ClaudeAdapter::new().provider_type(provider)),
-                    );
+                            .then(|| ClaudeAdapter::new().provider_type(provider));
+                    let is_anthropic_provider = uses_anthropic_rectifiers(provider_type);
+                    // OpenRouter 的 /v1/messages 同样是 Anthropic Messages 透传：
+                    // budget/disabled 整流（关键词匹配 + 可整流才重试）一并放行，
+                    // 签名整流仍只走 uses_anthropic_rectifiers 的原门控。
+                    let thinking_rectifier_provider = thinking_rectifiers_allowed(provider_type);
                     let mut signature_rectifier_non_retryable_client_error = false;
 
                     if self.media_retry_should_trigger(
@@ -1207,9 +1211,10 @@ impl RequestForwarder {
                         }
                     }
 
-                    // 检测是否需要触发 budget 整流器（上游为 Anthropic Messages 的供应商）；
+                    // 检测是否需要触发 budget 整流器（上游为 Anthropic Messages 的供应商，
+                    // 以及透传该协议的 OpenRouter）；
                     // 上游拒绝关思考（#8887、#9671）也走这条重试路径
-                    if is_anthropic_provider {
+                    if thinking_rectifier_provider {
                         let error_message = extract_error_message(&e);
                         let budget_hit = should_rectify_thinking_budget(
                             error_message.as_deref(),
@@ -1446,6 +1451,23 @@ impl RequestForwarder {
         } = *attempt;
         *codex_upstream_format_out = None;
         self.set_last_outbound_model(None);
+
+        // 卡片选了上游流式模式（#10139、#8884）：在任何协议转换之前改 `stream`
+        // （Gemini CLI 改端点），成功响应在下方还原成客户端要的形态。
+        let stream_mode = UpstreamStreamMode::for_provider(provider)
+            .filter(|_| upstream_stream_mode::is_conversation_endpoint(app_type, endpoint));
+        let client_streaming = upstream_stream_mode::client_wants_streaming(endpoint, &body);
+        let mut body = body;
+        let stream_mode_endpoint;
+        let endpoint: &str = match stream_mode {
+            Some(mode) => {
+                stream_mode_endpoint =
+                    upstream_stream_mode::rewrite_request(mode, app_type, endpoint, &mut body);
+                &stream_mode_endpoint
+            }
+            None => endpoint,
+        };
+
         // 使用适配器提取 base_url
         let mut base_url = adapter.extract_base_url(provider)?;
 
@@ -1467,16 +1489,17 @@ impl RequestForwarder {
         // catalog matching and to the transform's own strip+beta detection).
         let mut codex_responses_to_chat = matches!(app_type, AppType::Codex)
             && super::providers::should_convert_codex_responses_to_chat(provider, endpoint);
-        let mut codex_responses_to_anthropic =
-            matches!(app_type, AppType::Codex)
-                && super::providers::should_convert_codex_responses_to_anthropic(
-                    provider, endpoint,
-                );
+        let mut codex_responses_to_anthropic = matches!(app_type, AppType::Codex)
+            && super::providers::should_convert_codex_responses_to_anthropic(provider, endpoint);
+        let mut codex_responses_to_gemini_native = matches!(app_type, AppType::Codex)
+            && super::providers::should_convert_codex_responses_to_gemini_native(
+                provider, endpoint,
+            );
         let mut copilot_endpoint_override: Option<String> = None;
         let codex_official_auth_passthrough = matches!(app_type, AppType::Codex)
             && super::providers::is_codex_official_provider(provider);
         let codex_stack_request = self.stack_request && matches!(app_type, AppType::Codex);
-        let mut quota_token = None;
+        let mut quota_request = None;
 
         if codex_official_auth_passthrough {
             // 暂停使用官方登录时 Codex 带的是占位 Key，没有官方凭据可透传：本地拒绝并说明
@@ -1531,7 +1554,7 @@ impl RequestForwarder {
                 })?;
                 let request_model = body.get("model").and_then(|value| value.as_str());
                 super::codex_quota_protection::admit(token, headers, request_model).await?;
-                quota_token = Some(token);
+                quota_request = Some((token, request_model.map(str::to_owned)));
             }
         }
 
@@ -1779,12 +1802,15 @@ impl RequestForwarder {
             copilot_endpoint_override = Some(transport.endpoint);
             codex_responses_to_chat = matches!(transport.protocol, CopilotProtocol::Chat);
             codex_responses_to_anthropic = false;
+            codex_responses_to_gemini_native = false;
         }
 
         let codex_upstream_format = if matches!(app_type, AppType::Codex)
             && super::providers::is_codex_responses_endpoint(endpoint)
         {
-            Some(if codex_responses_to_anthropic {
+            Some(if codex_responses_to_gemini_native {
+                CodexUpstreamFormat::GeminiNative
+            } else if codex_responses_to_anthropic {
                 CodexUpstreamFormat::Anthropic
             } else if codex_responses_to_chat {
                 CodexUpstreamFormat::ChatCompletions
@@ -1876,6 +1902,19 @@ impl RequestForwarder {
                 .as_ref()
                 .and_then(|meta| meta.impersonate_claude_code)
                 == Some(true);
+        // Gemini Native embeds the model id in the request URL, so resolve the
+        // provider's upstream model before building `effective_endpoint` and `url`.
+        if codex_responses_to_gemini_native {
+            if !self.keeps_resolved_model() {
+                super::providers::apply_codex_upstream_model(provider, &mut mapped_body);
+            }
+            if split_endpoint_and_query(endpoint).0.ends_with("/compact") {
+                super::providers::transform_codex_gemini::prepare_standalone_compaction(
+                    &mut mapped_body,
+                )?;
+            }
+        }
+
         let (effective_endpoint, passthrough_query) =
             if let Some(copilot_endpoint) = copilot_endpoint_override.as_deref() {
                 rewrite_codex_endpoint_for_copilot(endpoint, copilot_endpoint)
@@ -1883,6 +1922,8 @@ impl RequestForwarder {
                 rewrite_codex_responses_endpoint_to_chat(endpoint)
             } else if codex_responses_to_anthropic {
                 rewrite_codex_responses_endpoint_to_anthropic(endpoint)
+            } else if codex_responses_to_gemini_native {
+                rewrite_codex_responses_endpoint_to_gemini_native(endpoint, &mapped_body)
             } else if needs_transform && adapter.name() == "Claude" {
                 let api_format = resolved_claude_api_format
                     .as_deref()
@@ -1917,7 +1958,9 @@ impl RequestForwarder {
                 "/chat/completions" | "/responses" | "/responses/compact"
             );
 
-        let url = if matches!(resolved_claude_api_format.as_deref(), Some("gemini_native")) {
+        let url = if matches!(resolved_claude_api_format.as_deref(), Some("gemini_native"))
+            || codex_responses_to_gemini_native
+        {
             super::gemini_url::resolve_gemini_native_url(
                 &base_url,
                 &effective_endpoint,
@@ -2083,6 +2126,14 @@ impl RequestForwarder {
                 &codex_anthropic_cache_config(&self.optimizer_config),
             );
             anthropic_body
+        } else if codex_responses_to_gemini_native {
+            super::providers::transform_codex_gemini::responses_request_to_gemini_with_shadow(
+                mapped_body,
+                Some(self.gemini_shadow.as_ref()),
+                Some(&provider.id),
+                self.session_client_provided
+                    .then_some(self.session_id.as_str()),
+            )?
         } else if needs_transform {
             if adapter.name() == "Claude" {
                 let api_format = resolved_claude_api_format
@@ -2124,6 +2175,7 @@ impl RequestForwarder {
         if matches!(app_type, AppType::Codex)
             && !codex_responses_to_chat
             && !codex_responses_to_anthropic
+            && !codex_responses_to_gemini_native
         {
             if codex_official_auth_passthrough {
                 if super::providers::codex_compaction::scrub_ccswitch_state_for_official(
@@ -2202,6 +2254,7 @@ impl RequestForwarder {
         if matches!(app_type, AppType::Codex)
             && !codex_responses_to_chat
             && !codex_responses_to_anthropic
+            && !codex_responses_to_gemini_native
             && (!provider.is_github_copilot() || is_copilot_codex_responses)
         {
             apply_native_responses_request_compat(
@@ -2218,6 +2271,7 @@ impl RequestForwarder {
             provider,
             codex_responses_to_chat,
             codex_responses_to_anthropic,
+            codex_responses_to_gemini_native,
         ) && super::providers::strip_codex_openai_only_request_fields(&mut request_body)
         {
             log::debug!(
@@ -2229,7 +2283,11 @@ impl RequestForwarder {
         // Stack 请求发往禁用或拒收托管 `web_search` 的原生 Responses 上游时，去掉这个工具，
         // 和 Chat、Anthropic 转换丢掉托管工具是同一件事。仅检查 Stack 成员的配置和兼容性规则；
         // 路由请求和其他 Stack 请求逐字节不变。
-        if codex_stack_request && !codex_responses_to_chat && !codex_responses_to_anthropic {
+        if codex_stack_request
+            && !codex_responses_to_chat
+            && !codex_responses_to_anthropic
+            && !codex_responses_to_gemini_native
+        {
             let request_model = request_body
                 .get("model")
                 .and_then(|model| model.as_str())
@@ -2302,12 +2360,27 @@ impl RequestForwarder {
             &filtered_body,
             self.session_client_provided,
         );
-        let request_is_streaming =
-            is_streaming_request(&effective_endpoint, &filtered_body, headers);
+        // 选了模式时以它为准：客户端的 `Accept: text/event-stream` 头会原样带给
+        // 上游，不能让它把强制非流式的请求又算成流式（超时按流式首包算）。
+        let request_is_streaming = match stream_mode {
+            Some(mode) => mode.upstream_streaming(),
+            None => is_streaming_request(&effective_endpoint, &filtered_body, headers),
+        };
+        // 还原响应要读正文，压缩过的上游响应省得再解一遍。
         let force_identity_encoding = needs_transform
             || codex_responses_to_chat
             || codex_responses_to_anthropic
-            || request_is_streaming;
+            || codex_responses_to_gemini_native
+            || request_is_streaming
+            || stream_mode.is_some();
+        let stream_mode_wire = stream_mode.and_then(|_| {
+            stream_mode_wire(
+                app_type,
+                resolved_claude_api_format.as_deref(),
+                codex_upstream_format,
+                &effective_endpoint,
+            )
+        });
 
         // Codex OAuth 需要注入的 ChatGPT-Account-Id（在动态 token 获取期间填充）
         let mut codex_oauth_account_id: Option<String> = None;
@@ -2443,6 +2516,7 @@ impl RequestForwarder {
             codex_official_auth_passthrough,
             codex_impersonate_claude_code,
             codex_responses_to_anthropic,
+            codex_responses_to_gemini_native,
             codex_unmanaged_upstream: matches!(app_type, AppType::Codex)
                 && !provider.is_codex_oauth(),
             force_identity_encoding,
@@ -2577,8 +2651,13 @@ impl RequestForwarder {
 
         // Official responses (errors included) carry the account's usage headers;
         // they feed the next request's quota check without an extra lookup.
-        if let Some(token) = quota_token {
-            super::codex_quota_protection::observe_response(token, headers, response.headers());
+        if let Some((token, request_model)) = &quota_request {
+            super::codex_quota_protection::observe_response(
+                token,
+                headers,
+                request_model.as_deref(),
+                response.headers(),
+            );
         }
 
         // Some Responses gateways reject optional fields; strip the named field
@@ -2658,6 +2737,15 @@ impl RequestForwarder {
                     auto_deadline,
                 )
                 .await?;
+            if let Some(wire) = stream_mode_wire {
+                response = upstream_stream_mode::restore_client_shape(
+                    response,
+                    client_streaming,
+                    wire,
+                    Some(self.non_streaming_timeout),
+                )
+                .await?;
+            }
             if let Some(route) = auto_route {
                 if route.compaction {
                     let sessions = self.copilot_auto_sessions.clone();
@@ -2746,5 +2834,43 @@ fn uses_anthropic_rectifiers(provider_type: Option<ProviderType>) -> bool {
     )
 }
 
+/// budget/disabled 整流的供应商门控：除签名整流的原门控外，额外放行 OpenRouter。
+/// OpenRouter 以 Anthropic Messages 透传 `/v1/messages`，其常开思考模型拒绝
+/// `thinking: disabled`（如返回 "Reasoning is mandatory … cannot be disabled"），
+/// 与原生 Anthropic 供应商走同一条关键词匹配 + 可整流才重试的路径。
+fn thinking_rectifiers_allowed(provider_type: Option<ProviderType>) -> bool {
+    uses_anthropic_rectifiers(provider_type) || provider_type == Some(ProviderType::OpenRouter)
+}
+
 #[cfg(test)]
 mod tests;
+
+/// 选了上游流式模式的对话请求实际发出的协议，决定成功响应怎么还原。
+fn stream_mode_wire(
+    app_type: &AppType,
+    resolved_claude_api_format: Option<&str>,
+    codex_upstream_format: Option<CodexUpstreamFormat>,
+    effective_endpoint: &str,
+) -> Option<UpstreamWire> {
+    if let Some(api_format) = resolved_claude_api_format {
+        return UpstreamWire::from_claude_api_format(api_format);
+    }
+    if let Some(format) = codex_upstream_format {
+        return Some(match format {
+            CodexUpstreamFormat::NativeResponses => UpstreamWire::OpenAiResponses,
+            CodexUpstreamFormat::ChatCompletions => UpstreamWire::OpenAiChat,
+            CodexUpstreamFormat::Anthropic => UpstreamWire::AnthropicMessages,
+            CodexUpstreamFormat::GeminiNative => UpstreamWire::GeminiNative,
+        });
+    }
+    match app_type {
+        AppType::Codex
+            if split_endpoint_and_query(effective_endpoint)
+                .0
+                .ends_with("/chat/completions") =>
+        {
+            Some(UpstreamWire::OpenAiChat)
+        }
+        _ => None,
+    }
+}

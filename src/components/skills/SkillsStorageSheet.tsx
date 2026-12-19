@@ -1,3 +1,5 @@
+import { useQueryClient } from "@tanstack/react-query";
+import type { Settings } from "@/types";
 import { useEffect, useState } from "react";
 import { useTranslation } from "react-i18next";
 import { Loader2, RefreshCw } from "lucide-react";
@@ -65,6 +67,7 @@ export function SkillsStorageSheet({
   onOpenChange,
 }: SkillsStorageSheetProps) {
   const { t } = useTranslation();
+  const queryClient = useQueryClient();
   const { settings, updateSettings, autoSaveSettings } = useSettings({
     loadDirectories: false,
     loadMetadata: false,
@@ -123,6 +126,10 @@ export function SkillsStorageSheet({
           { closeButton: true },
         );
       }
+      queryClient.setQueryData<Settings>(["settings"], (current) =>
+        current ? { ...current, skillStorageLocation: target } : current,
+      );
+      await queryClient.invalidateQueries({ queryKey: ["settings"] });
       updateSettings({ skillStorageLocation: target });
     } catch (error) {
       toast.error(t("common.error"), {

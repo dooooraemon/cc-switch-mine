@@ -18,3 +18,9 @@ pub use claude::{import_from_claude, remove_server_from_claude, sync_single_serv
 pub use codex::{import_from_codex, remove_server_from_codex, sync_single_server_to_codex};
 
 pub(crate) mod copilot;
+
+pub(crate) type ImportSelection<'a> = Option<&'a std::collections::HashSet<String>>;
+
+pub(crate) fn outside_selection(selection: ImportSelection<'_>, id: &str) -> bool {
+    selection.is_some_and(|ids| !ids.contains(id))
+}
