@@ -74,7 +74,7 @@ export interface ProviderPreset extends PresetFamilyFields {
   modelsUrl?: string;
 
   // 预设自带的 Claude Code 多模型列表：选中预设时写入 `meta.stackModels`，并同步生成
-  // `settingsConfig.modelPicker` / `modelSettings` / `env.ANTHROPIC_MODEL`。缺省时保持
+  // `settingsConfig.modelPicker` / `modelSettings`。缺省时保持
   // 现状（列表跟着模型映射走）。
   stackModels?: ClaudeStackModel[];
   // 预设的请求地址是否已是完整端点（true 时保存进 `meta.isFullUrl`，不再拼接路径）。
@@ -106,7 +106,6 @@ export const providerPresets: ProviderPreset[] = [
     settingsConfig: {
       env: {
         ANTHROPIC_BASE_URL: "https://api.githubcopilot.com",
-        ANTHROPIC_MODEL: "claude-sonnet-5",
         ANTHROPIC_DEFAULT_HAIKU_MODEL: "claude-haiku-4.5",
         ANTHROPIC_DEFAULT_SONNET_MODEL: "claude-sonnet-5",
         ANTHROPIC_DEFAULT_OPUS_MODEL: "claude-sonnet-5",
@@ -127,7 +126,6 @@ export const providerPresets: ProviderPreset[] = [
         // base_url 由代理后端强制重写为 chatgpt.com/backend-api/codex
         // 用户无需配置
         ANTHROPIC_BASE_URL: "https://chatgpt.com/backend-api/codex",
-        ANTHROPIC_MODEL: "gpt-5.6-sol",
         ANTHROPIC_DEFAULT_HAIKU_MODEL: "gpt-5.6-luna",
         ANTHROPIC_DEFAULT_SONNET_MODEL: "gpt-5.6-sol",
         ANTHROPIC_DEFAULT_OPUS_MODEL: "gpt-5.6-sol",

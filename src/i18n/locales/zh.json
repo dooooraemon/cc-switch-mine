@@ -1683,7 +1683,7 @@
     "addStackModel": "手动添加",
     "autoCompactWindowLabel": "自动压缩阈值",
     "autoCompactWindowPlaceholder": "可选",
-    "stackModelDefaultHelp": "这些模型会出现在 Claude Code 的 /model 里，选中后请求直达这家。第一行是默认模型，也会写成这张卡的 ANTHROPIC_MODEL。",
+    "stackModelDefaultHelp": "这些模型会出现在 Claude Code 的 /model 里，选中后请求直达这家。第一行是默认模型。",
     "stackModelsEmpty": "未配置模型：把这家加入聚合后，模型选择器里不会多出它的模型",
     "stackModelPlaceholder": "例如 deepseek-v4-pro",
     "stackModelDefault": "默认模型",

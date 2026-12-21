@@ -858,23 +858,34 @@ impl UniversalProvider {
 
         let models = self.models.claude.as_ref();
         let model = models
-            .and_then(|m| m.model.clone())
+            .and_then(|m| m.model.as_deref())
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(str::to_string)
             .unwrap_or_else(|| "claude-sonnet-4-20250514".to_string());
         let haiku = models
-            .and_then(|m| m.haiku_model.clone())
+            .and_then(|m| m.haiku_model.as_deref())
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(str::to_string)
             .unwrap_or_else(|| model.clone());
         let sonnet = models
-            .and_then(|m| m.sonnet_model.clone())
+            .and_then(|m| m.sonnet_model.as_deref())
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(str::to_string)
             .unwrap_or_else(|| model.clone());
         let opus = models
-            .and_then(|m| m.opus_model.clone())
+            .and_then(|m| m.opus_model.as_deref())
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(str::to_string)
             .unwrap_or_else(|| model.clone());
 
         let settings_config = serde_json::json!({
             "env": {
                 "ANTHROPIC_BASE_URL": self.base_url,
                 "ANTHROPIC_AUTH_TOKEN": self.api_key,
-                "ANTHROPIC_MODEL": model,
                 "ANTHROPIC_DEFAULT_HAIKU_MODEL": haiku,
                 "ANTHROPIC_DEFAULT_SONNET_MODEL": sonnet,
                 "ANTHROPIC_DEFAULT_OPUS_MODEL": opus,
@@ -1240,13 +1251,10 @@ mod tests {
         assert_eq!(provider.id, "universal-claude-u1");
         assert_eq!(provider.name, "Universal");
         assert_eq!(provider.category.as_deref(), Some("aggregator"));
-        assert_eq!(
-            provider
-                .settings_config
-                .pointer("/env/ANTHROPIC_MODEL")
-                .and_then(|item| item.as_str()),
-            Some("claude-main")
-        );
+        assert!(provider
+            .settings_config
+            .pointer("/env/ANTHROPIC_MODEL")
+            .is_none());
         assert_eq!(
             provider
                 .settings_config
@@ -1268,6 +1276,79 @@ mod tests {
                 .and_then(|item| item.as_str()),
             Some("claude-opus")
         );
+    }
+
+    #[test]
+    fn universal_provider_to_claude_provider_falls_back_on_blank_and_none_models() {
+        let mut with_main = UniversalProvider::new(
+            "u2".to_string(),
+            "Universal".to_string(),
+            "custom_gateway".to_string(),
+            "https://api.example.com".to_string(),
+            "api-key".to_string(),
+        );
+        with_main.apps.claude = true;
+        with_main.models.claude = Some(ClaudeModelConfig {
+            model: Some("  claude-main  ".to_string()),
+            haiku_model: Some("".to_string()),
+            sonnet_model: Some("   ".to_string()),
+            opus_model: None,
+        });
+
+        let provider = with_main.to_claude_provider().expect("claude provider");
+        assert!(provider
+            .settings_config
+            .pointer("/env/ANTHROPIC_MODEL")
+            .is_none());
+        for key in [
+            "/env/ANTHROPIC_DEFAULT_HAIKU_MODEL",
+            "/env/ANTHROPIC_DEFAULT_SONNET_MODEL",
+            "/env/ANTHROPIC_DEFAULT_OPUS_MODEL",
+        ] {
+            assert_eq!(
+                provider
+                    .settings_config
+                    .pointer(key)
+                    .and_then(|item| item.as_str()),
+                Some("claude-main"),
+                "{key}"
+            );
+        }
+
+        let mut all_blank = UniversalProvider::new(
+            "u3".to_string(),
+            "Universal".to_string(),
+            "custom_gateway".to_string(),
+            "https://api.example.com".to_string(),
+            "api-key".to_string(),
+        );
+        all_blank.apps.claude = true;
+        all_blank.models.claude = Some(ClaudeModelConfig {
+            model: Some("   ".to_string()),
+            haiku_model: Some("".to_string()),
+            sonnet_model: None,
+            opus_model: Some("  ".to_string()),
+        });
+
+        let fallback_provider = all_blank.to_claude_provider().expect("claude provider");
+        assert!(fallback_provider
+            .settings_config
+            .pointer("/env/ANTHROPIC_MODEL")
+            .is_none());
+        for key in [
+            "/env/ANTHROPIC_DEFAULT_HAIKU_MODEL",
+            "/env/ANTHROPIC_DEFAULT_SONNET_MODEL",
+            "/env/ANTHROPIC_DEFAULT_OPUS_MODEL",
+        ] {
+            assert_eq!(
+                fallback_provider
+                    .settings_config
+                    .pointer(key)
+                    .and_then(|item| item.as_str()),
+                Some("claude-sonnet-4-20250514"),
+                "{key}"
+            );
+        }
     }
 
     #[test]

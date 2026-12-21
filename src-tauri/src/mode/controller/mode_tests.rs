@@ -4356,6 +4356,93 @@ async fn routing_mode_omits_anthropic_model_when_route_card_omits_it() {
 
 #[tokio::test]
 #[serial]
+async fn routing_mode_preserves_explicit_anthropic_model_and_skips_blank() {
+    let _home = Home::new();
+    seed_settings(USER_SETTINGS);
+
+    let mut explicit_card = Provider::with_id(
+        "explicit-model".to_string(),
+        "Explicit".to_string(),
+        json!({
+            "env": {
+                "ANTHROPIC_BASE_URL": "https://explicit.example",
+                "ANTHROPIC_AUTH_TOKEN": "sk-explicit",
+                "ANTHROPIC_MODEL": "custom-pinned-model"
+            }
+        }),
+        None,
+    );
+    explicit_card.meta = Some(crate::provider::ProviderMeta {
+        stack_models: serde_json::from_value(json!([
+            { "model": "gpt-6.3-astra", "displayName": "gpt-6.3-astra", "oneM": true },
+            { "model": "gpt-6.2-sol", "displayName": "gpt-6.2-sol", "oneM": true }
+        ]))
+        .unwrap(),
+        ..Default::default()
+    });
+
+    let mut blank_card = Provider::with_id(
+        "blank-model".to_string(),
+        "Blank".to_string(),
+        json!({
+            "env": {
+                "ANTHROPIC_BASE_URL": "https://blank.example",
+                "ANTHROPIC_AUTH_TOKEN": "sk-blank",
+                "ANTHROPIC_MODEL": ""
+            }
+        }),
+        None,
+    );
+    blank_card.meta = Some(crate::provider::ProviderMeta {
+        stack_models: serde_json::from_value(json!([
+            { "model": "gpt-6.3-astra", "displayName": "gpt-6.3-astra", "oneM": true }
+        ]))
+        .unwrap(),
+        ..Default::default()
+    });
+
+    let state = state_with(
+        AppType::Claude,
+        &[explicit_card, blank_card],
+        "explicit-model",
+    )
+    .await;
+
+    // 卡片显式配置了与首行不同的非空 ANTHROPIC_MODEL：路由模式应原样透传，不被首行覆写。
+    enter(&state, &AppType::Claude, false)
+        .await
+        .expect("routing explicit");
+    let live = settings();
+    let env = live["env"].as_object().expect("env object");
+    assert_eq!(
+        env.get("ANTHROPIC_MODEL"),
+        Some(&json!("custom-pinned-model")),
+        "explicit ANTHROPIC_MODEL must be passed through untouched: {live}"
+    );
+    for role in ["HAIKU", "SONNET", "OPUS", "FABLE"] {
+        assert_eq!(
+            env.get(&format!("ANTHROPIC_DEFAULT_{role}_MODEL")),
+            Some(&json!("gpt-6.3-astra[1m]"))
+        );
+    }
+
+    // 切换到 ANTHROPIC_MODEL 为空串的卡片：路由模式不注入该键，同时清除 live 遗留旧值。
+    {
+        let _guard = lock_settled(&state, &AppType::Claude).await.unwrap();
+        switch_route_for_failover_locked(&state, &AppType::Claude, "blank-model")
+            .await
+            .expect("switch route to blank-model");
+    }
+    let live = settings();
+    let env = live["env"].as_object().expect("env object");
+    assert!(
+        !env.contains_key("ANTHROPIC_MODEL"),
+        "blank ANTHROPIC_MODEL must not be written into live settings: {live}"
+    );
+}
+
+#[tokio::test]
+#[serial]
 async fn routing_mode_only_non_floor_changes_trigger_a_rewrite() {
     let _home = Home::new();
     seed_settings(USER_SETTINGS);

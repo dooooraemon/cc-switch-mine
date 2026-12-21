@@ -145,7 +145,7 @@ describe("Claude Copilot provider form", () => {
       },
     );
 
-    // 多模型列表按卡片 env 导入：Auto 仍是卡片默认模型（列表第一行，写回 ANTHROPIC_MODEL）。
+    // 多模型列表按卡片 env 导入：Auto 仍是卡片默认模型（列表第一行），不主动改写 env.ANTHROPIC_MODEL。
     expect(
       await screen.findByRole("textbox", { name: "实际请求模型" }),
     ).toHaveDisplayValue("copilot-fusion-auto");
@@ -171,7 +171,11 @@ describe("Claude Copilot provider form", () => {
 
     fireEvent.click(screen.getByRole("button", { name: "save" }));
     await waitFor(() => expect(onSubmit).toHaveBeenCalledTimes(1));
-    expect(savedEnv(0, onSubmit).ANTHROPIC_MODEL).toBe("claude-sonnet-4-6");
+    const submitted = onSubmit.mock.calls[0][0] as ProviderFormValues;
+    const settings = JSON.parse(submitted.settingsConfig);
+    expect(submitted.meta?.stackModels?.[0]?.model).toBe("claude-sonnet-4-6");
+    expect(settings.modelPicker.options[0].model).toBe("claude-sonnet-4-6");
+    expect(savedEnv(0, onSubmit).ANTHROPIC_MODEL).toBe("copilot-fusion-auto");
   });
 
   it("legacy fusion strategy meta is inert: no strategy UI, the model list mirrors the env value", async () => {
@@ -195,6 +199,10 @@ describe("Claude Copilot provider form", () => {
     fireEvent.change(modelInput, { target: { value: "claude-opus-4" } });
     fireEvent.click(screen.getByRole("button", { name: "save" }));
     await waitFor(() => expect(onSubmit).toHaveBeenCalledTimes(1));
-    expect(savedEnv(0, onSubmit).ANTHROPIC_MODEL).toBe("claude-opus-4");
+    const submitted = onSubmit.mock.calls[0][0] as ProviderFormValues;
+    const settings = JSON.parse(submitted.settingsConfig);
+    expect(submitted.meta?.stackModels?.[0]?.model).toBe("claude-opus-4");
+    expect(settings.modelPicker.options[0].model).toBe("claude-opus-4");
+    expect(savedEnv(0, onSubmit).ANTHROPIC_MODEL).toBe("copilot-fusion-auto");
   });
 });

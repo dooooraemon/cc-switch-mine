@@ -241,9 +241,9 @@ struct ClaudeRouteModels {
 /// 路由模式（Stack 模式关闭）下的代理投影。
 ///
 /// 聚合模式会把每张卡片的模型编码成 `ccs-claude-<key>--<model>` 发布，路由模式没有这层
-/// 前缀：`/model` 选择器列的就是卡片自己的模型 ID，四档别名（以及卡片原 `env` 自带
-/// `ANTHROPIC_MODEL` 时该键）都指向卡片的默认模型（第一个），用户选中的其他模型由代理
-/// 按原模型名转发（见 `proxy::model_mapper`）。
+/// 前缀：`/model` 选择器列的就是卡片自己的模型 ID，四档别名指向卡片的默认模型（第一个），
+/// 卡片原 `env` 若显式配置非空 `ANTHROPIC_MODEL` 则原样透传（不自动注入也不按首行改写），
+/// 用户选中的其他模型由代理按原模型名转发（见 `proxy::model_mapper`）。
 ///
 /// - `meta.stackModels` 非空：按列表生成 `modelPicker` 与合并后的 `modelSettings`；
 /// - 否则卡片 `modelPicker.options` 非空：原样保留卡片自己的选择器和设置；
@@ -267,11 +267,11 @@ fn claude_route_projection(route: &Provider, proxy_url: &str) -> ClaudeProjectio
             && !key.starts_with("ANTHROPIC_SMALL_FAST_")
             && key != "CLAUDE_CODE_SUBAGENT_MODEL"
     });
-    // 仅当卡片原 env 中有 ANTHROPIC_MODEL 时才写入，否则跳过。
-    if route_projection.env.contains_key("ANTHROPIC_MODEL") {
+    // 仅当卡片原 env 显式配置了非空 ANTHROPIC_MODEL 时原样透传，不自动注入也不按首行改写。
+    if let Some(model) = env_string(&route_projection.env, "ANTHROPIC_MODEL") {
         projection.env.insert(
             "ANTHROPIC_MODEL".to_string(),
-            Value::String(models.default_model.clone()),
+            Value::String(model.to_string()),
         );
     }
     for role in ["HAIKU", "SONNET", "OPUS", "FABLE"] {

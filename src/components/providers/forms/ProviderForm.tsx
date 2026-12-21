@@ -265,8 +265,6 @@ const syncClaudeConfigFromStackRows = (
   rawConfig: string,
   previousRows: ClaudeStackModelRow[],
   nextRows: ClaudeStackModelRow[],
-  // 从预设初始化或应用预设更新时不主动写入 env.ANTHROPIC_MODEL，让默认模型只由列表首行决定。
-  omitAnthropicModel = false,
 ): string => {
   let parsed: Record<string, unknown>;
   try {
@@ -345,17 +343,6 @@ const syncClaudeConfigFromStackRows = (
     parsed.modelSettings = existingModelSettings;
   } else {
     delete parsed.modelSettings;
-  }
-
-  const envObj =
-    parsed.env && typeof parsed.env === "object" && !Array.isArray(parsed.env)
-      ? { ...(parsed.env as Record<string, unknown>) }
-      : {};
-  if (normalized.length > 0) {
-    if (!omitAnthropicModel) {
-      envObj.ANTHROPIC_MODEL = claudeModelWith1m(normalized[0]);
-    }
-    parsed.env = envObj;
   }
 
   return JSON.stringify(parsed, null, 2);
@@ -929,7 +916,7 @@ function ProviderFormFull({
   ] = useState<string>(
     () => initialData?.meta?.claudeSubagentReasoningEffort ?? "",
   );
-  // 列表变更时同步更新卡片 JSON：modelPicker、modelSettings.<id>.autoCompactWindow 与 env.ANTHROPIC_MODEL。
+  // 列表变更时同步更新卡片 JSON：modelPicker 与 modelSettings.<id>.autoCompactWindow（不触碰 env.ANTHROPIC_MODEL）。
   const handleClaudeStackRowsChange = (rows: ClaudeStackModelRow[]) => {
     setClaudeStackRows(rows);
     const nextConfig = syncClaudeConfigFromStackRows(
@@ -2185,7 +2172,7 @@ function ProviderFormFull({
     );
 
     // 预设自带模型清单时，把 modelPicker / modelSettings 写进当前显示中的配置
-    // （预设顶层只允许 env，这几项只能由表单生成），并跳过自动写入 ANTHROPIC_MODEL。
+    // （预设顶层只允许 env，这几项只能由表单生成）。
     // 空列表不算自带清单，仍按模型映射走。
     let settingsConfigJson = JSON.stringify(config, null, 2);
     if (preset.stackModels?.length) {
@@ -2195,7 +2182,6 @@ function ProviderFormFull({
         settingsConfigJson,
         [],
         rows,
-        true,
       );
     } else {
       // Stack 模型是这家自己的：换预设后回到跟着新预设的模型映射。
@@ -2360,7 +2346,6 @@ function ProviderFormFull({
           settingsConfigJson,
           [],
           rows,
-          true,
         );
       } else {
         setClaudeStackRows(null);

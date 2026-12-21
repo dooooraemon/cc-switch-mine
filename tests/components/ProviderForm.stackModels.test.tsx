@@ -68,6 +68,7 @@ function renderForm(
   options: {
     meta?: ProviderMeta;
     category?: ProviderCategory;
+    claudeEnv?: Record<string, string>;
     codexCatalog?: Array<{ model: string; displayName?: string }>;
     modeView?: AppMode;
     onStackLayoutChange?: (stackLayout: boolean) => void;
@@ -75,7 +76,7 @@ function renderForm(
 ) {
   const settingsConfig =
     appId === "claude"
-      ? { env: CLAUDE_ENV }
+      ? { env: options.claudeEnv ?? CLAUDE_ENV }
       : {
           auth: {},
           config: CODEX_CONFIG,
@@ -167,7 +168,7 @@ describe("ProviderForm Stack layout (Claude Code)", () => {
     expect(settings.env.ANTHROPIC_MODEL).toBe("m-a");
   });
 
-  it("删掉第一行，保存时 ANTHROPIC_MODEL 跟着新的第一行", async () => {
+  it("删掉第一行，保存时更新 modelPicker 与 stackModels，不改写已有 ANTHROPIC_MODEL", async () => {
     const onSubmit = vi.fn();
     renderForm("claude", onSubmit);
 
@@ -179,11 +180,12 @@ describe("ProviderForm Stack layout (Claude Code)", () => {
     expect(values.meta?.stackModels).toEqual([
       { model: "m-s", displayName: "Model S", oneM: true },
     ]);
-    expect(settings.env.ANTHROPIC_MODEL).toBe("m-s[1m]");
+    expect(settings.modelPicker.options[0].model).toBe("m-s[1m]");
+    expect(settings.env.ANTHROPIC_MODEL).toBe("m-a");
     expect(settings.env.ANTHROPIC_DEFAULT_SONNET_MODEL).toBe("m-s[1M]");
   });
 
-  it("行里配了列表就用它；编辑后保存，第一行没变时 ANTHROPIC_MODEL 也不变", async () => {
+  it("行里配了列表就用它；编辑后保存，modelPicker 同步更新且原 ANTHROPIC_MODEL 保持不变", async () => {
     const onSubmit = vi.fn();
     renderForm("claude", onSubmit, {
       meta: { stackModels: [{ model: "m-b", displayName: "B" }] },
@@ -201,9 +203,55 @@ describe("ProviderForm Stack layout (Claude Code)", () => {
       // 手动添加的新行默认带 170000；直接输入带 [1M] 的模型名不算切换 1M 勾选，阈值保留
       { model: "m-c", oneM: true, autoCompactWindow: 170000 },
     ]);
+    expect(settings.modelPicker.options[0].model).toBe("m-b");
     expect(settings.modelSettings["m-c[1m]"].autoCompactWindow).toBe(170000);
-    // 现有行为：动过列表后 ANTHROPIC_MODEL 跟着列表第一行（m-b）
-    expect(settings.env.ANTHROPIC_MODEL).toBe("m-b");
+    // 已有 ANTHROPIC_MODEL 完全不碰：保持卡片原值 m-a，不按列表首行改写
+    expect(settings.env.ANTHROPIC_MODEL).toBe("m-a");
+  });
+
+  it("卡片原无 ANTHROPIC_MODEL 时，编辑模型列表任意操作都不自动写入 ANTHROPIC_MODEL", async () => {
+    const onSubmit = vi.fn();
+    renderForm("claude", onSubmit, {
+      claudeEnv: {
+        ANTHROPIC_BASE_URL: "https://relay.example",
+        ANTHROPIC_AUTH_TOKEN: "sk-test",
+      },
+      meta: {
+        stackModels: [{ model: "m-first", displayName: "First" }],
+      },
+    });
+
+    // 新增第二行并修改显示名、模型名、勾选 1M、调整自动压缩阈值，再删除原第一行
+    fireEvent.click(screen.getByRole("button", { name: "手动添加" }));
+    const displayInputs = screen.getAllByLabelText("显示名称");
+    const modelInputs = screen.getAllByLabelText("实际请求模型");
+    const compactInputs = screen.getAllByLabelText("自动压缩阈值");
+    const oneMCheckboxes = screen.getAllByRole("checkbox", { name: "1M" });
+
+    fireEvent.change(displayInputs[1], { target: { value: "Second Pro" } });
+    fireEvent.change(modelInputs[1], { target: { value: "m-second" } });
+    fireEvent.click(oneMCheckboxes[1]);
+    fireEvent.change(compactInputs[1], { target: { value: "900000" } });
+    fireEvent.click(
+      screen.getAllByRole("button", { name: "common.delete" })[0],
+    );
+
+    const { values, settings } = await save(onSubmit);
+    expect(values.meta?.stackModels).toEqual([
+      {
+        model: "m-second",
+        displayName: "Second Pro",
+        oneM: true,
+        autoCompactWindow: 900000,
+      },
+    ]);
+    expect(settings.modelPicker.options).toEqual([
+      { model: "m-second[1m]", label: "Second Pro" },
+    ]);
+    expect(settings.modelSettings["m-second[1m]"].autoCompactWindow).toBe(
+      900000,
+    );
+    expect(settings.env?.ANTHROPIC_MODEL).toBeUndefined();
   });
 
   it("清空列表后保存为空列表，不再回落到模型映射", async () => {

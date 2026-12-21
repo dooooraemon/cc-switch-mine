@@ -15,10 +15,10 @@ source_files:
 entry_symbols: []
 related_documents:
   - "./README.md"
-last_verified: "2026-12-19"
+last_verified: "2026-12-21"
 source_revision: "unavailable"
 verified_by: "待核验"
-verification_scope: "2026-12-19 仅增量静态核对；测试结论引用任务归档，未重跑或进行实机验证"
+verification_scope: "2026-12-21 仅增量静态核对；测试与效果验证结论引用任务归档，本轮未重跑或进行实机验证"
 invalidated_by:
   - "docs/knowledge/**"
 ---
@@ -41,7 +41,7 @@ invalidated_by:
 |---|---|---|---|---|---|
 | `DOC-KNOWLEDGE-README` | [README.md](./README.md) | 知识库使用、状态与维护规范 | 通用 | `draft` | 2026-12-06 |
 | `FEATURE-MODEL-CONNECTIVITY-PROBE` | [model-connectivity-probe.md](./features/model-connectivity-probe.md) | Helium 候选、模型级最小推理连通性探测、`model_probe`、卡片测试弹窗、测试可用模型、`commonProbeModels`、`useCommonProbeModelGroups` | 通用 | `draft` | 2026-12-19 |
-| `FEATURE-PROVIDER-PRESET-EDIT-SYNC` | [provider-preset-and-edit-sync.md](./features/provider-preset-and-edit-sync.md) | Helium 顺序、路由、思考档位与定价；Flexem 预设（清单下发）、`gpt-6.3-astra`、`presets/manifest.json`、编辑页按预设同步、`ApplyPresetToEditDialog`、`presetRegistry`、`ANTHROPIC_MODEL`（预设不再声明）、`syncClaudeConfigFromStackRows`、`claude_route_projection` | 通用 | `draft` | 2026-12-19 |
+| `FEATURE-PROVIDER-PRESET-EDIT-SYNC` | [provider-preset-and-edit-sync.md](./features/provider-preset-and-edit-sync.md) | Helium 顺序、路由、思考档位与定价；Flexem 预设（清单下发）、`gpt-6.3-astra`、`presets/manifest.json`、编辑页按预设同步、`ApplyPresetToEditDialog`、`presetRegistry`、`ANTHROPIC_MODEL`（全自动路径取消写入/已有值原样保留）、`syncClaudeConfigFromStackRows`、`UniversalProvider::to_claude_provider`、`claude_route_projection` | 通用 | `draft` | 2026-12-21 |
 | `FEATURE-PRESET-MANIFEST-HOT-UPDATE` | [preset-manifest-hot-update.md](./features/preset-manifest-hot-update.md) | 预设清单热更新、`presets/manifest.json`（7 条 Flexem 预设、`2026.12.19.1`）、`preset_sync`、ETag/304、版本仲裁、`presetRegistry`、`presets-updated` | 通用 | `draft` | 2026-12-19 |
 | `FEATURE-SKILLS-SYNC-RESYNC-CONFLICT` | [skills-sync-and-resync-conflict.md](./features/skills-sync-and-resync-conflict.md) | Skills 按应用同步方式、`skillSyncMethodByApp`、`get_skill_sync_method_for_app`、重新同步同名冲突、`SkillsResyncConflictDialog`、`overwrite_resync_skill_conflicts` | 通用 | `draft` | 2026-12-13 |
 | `FEATURE-VSCODE-CLI-DISCOVERY` | [vscode-cli-discovery-and-terminal-launch.md](./features/vscode-cli-discovery-and-terminal-launch.md) | VS Code / Insiders 插件 CLI 识别、`vscode_cli`、`copilot-runtime`、`copilot-shim` 过滤、托管保护（`Unmanaged`/禁止卸载）、终端自动定位（`CC_SWITCH_CLI_BIN`）、Scoop / NVM、指定副本升级、锁内重核、Scoop 归属；多源查询未完成 | 通用 | `draft` | 2026-12-19 |
