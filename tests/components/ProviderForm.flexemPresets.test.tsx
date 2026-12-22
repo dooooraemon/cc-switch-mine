@@ -154,7 +154,7 @@ describe("Flexem 预设接线", () => {
     };
     expect(config.env?.ANTHROPIC_MODEL).toBeUndefined();
     expect(config.modelPicker?.options.map((option) => option.model)).toEqual([
-      "claude-opus-5-5[1m]",
+      "claude-opus-5-6[1m]",
       "claude-fable-5-2[1m]",
       "claude-sonnet-5-5[1m]",
       "gemini-4-argon[1m]",
@@ -263,10 +263,10 @@ describe("Flexem 预设接线", () => {
     });
   });
 
-  it("同步混合预设后 Opus 5.5 仍为首选，列表包含 Helium", async () => {
+  it("同步混合预设后 Opus 5.6 仍为首选，列表包含 Helium", async () => {
     const config = await syncPreset(/Flexem-Claude\/Gemini\/DS/);
     const models = config.modelPicker?.options.map(({ model }) => model);
-    expect(models?.[0]).toBe("claude-opus-5-5[1m]");
+    expect(models?.[0]).toBe("claude-opus-5-6[1m]");
     expect(models).toContain("gemini-helium[1m]");
   });
 });

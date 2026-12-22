@@ -32,6 +32,11 @@ pub const GOOGLE_GEMINI_API_URL: &str = "https://generativelanguage.googleapis.c
 pub const WIRE_GENAI: &str = "genai";
 pub const WIRE_OPENAI: &str = "openai";
 
+/// OpenAI 协议下代理层的上游接口格式：`passthrough`（默认透传 Chat Completions）或
+/// `openai_responses`（将 Chat Completions 双向转换为 OpenAI Responses API）。
+pub const UPSTREAM_API_FORMAT_PASSTHROUGH: &str = "passthrough";
+pub const UPSTREAM_API_FORMAT_RESPONSES: &str = "openai_responses";
+
 /// agy 在网关模式下把 `apiKey` 发成 `Authorization: Bearer`；只认 `x-goog-api-key` 的 Gemini
 /// 中转靠这个头兜底。实测 agy 原样转发，不当作保留头丢掉。Google 自己的 API 只能发这个头，见
 /// [`key_only_in_goog_header`]。
@@ -101,8 +106,7 @@ pub struct AgyProjection {
     /// 顶层独有字段（`caCertPath`）。
     pub exclusive: Map<String, Value>,
     /// 当路由时发布的模型表：选了档位的模型换成 `<模型>@effort-<档位>` 变体，由代理去掉标记、覆盖
-    /// 强度。直连不写它（上游不认带 `@` 的名字），只有 [`DIRECT_EFFORT_MODELS`] 换成 agy 自己
-    /// 认的 `<模型>-<档位>`，其他模型照写原模型。
+    /// 强度。直连模式不展开任何后缀（上游只认裸模型名）。
     pub route_models: Option<Value>,
 }
 
@@ -116,11 +120,15 @@ impl AgyProjection {
         };
         let options = settings.get("gateway").and_then(Value::as_object);
         let protocol = wire_protocol(options);
-        let url = gateway_url(
-            env_text(env, "GOOGLE_GEMINI_BASE_URL")
-                .as_deref()
-                .unwrap_or(GOOGLE_GEMINI_API_URL),
-        );
+        let raw_url = env_text(env, "GOOGLE_GEMINI_BASE_URL")
+            .unwrap_or_else(|| GOOGLE_GEMINI_API_URL.to_string());
+        // OpenAI 协议下直连保留用户填写的路径（含末尾 /v1），仅去首尾空白与末尾 /；
+        // genai 协议维持去除 /v1beta、/v1 的既有规则。
+        let url = if protocol == WIRE_OPENAI {
+            raw_url.trim().trim_end_matches('/').to_string()
+        } else {
+            gateway_url(&raw_url)
+        };
 
         let mut gateway = Map::new();
         gateway.insert("enabled".into(), json!(true));
@@ -326,10 +334,15 @@ fn models_block(options: Option<&Map<String, Value>>, route: bool) -> Option<Val
     for id in &ids {
         let own = per_model.and_then(|all| all.get(id));
         let entry = model_entry(id, own, !openai);
-        let levels: &[&str] = match (route, openai) {
-            (false, _) => direct_effort_levels(id, openai),
-            (true, true) => &EFFORT_LEVELS,
-            (true, false) => &GENAI_EFFORT_LEVELS,
+        // 直连模式始终保留裸 modelId 与裸 defaultModelId，不再强加 -low/-medium/-high/-xhigh 后缀。
+        if !route {
+            list.push(entry);
+            continue;
+        }
+        let levels: &[&str] = if openai {
+            &EFFORT_LEVELS
+        } else {
+            &GENAI_EFFORT_LEVELS
         };
         let picked = own
             .and_then(|own| own.get("effortVariants"))
@@ -347,7 +360,7 @@ fn models_block(options: Option<&Map<String, Value>>, route: bool) -> Option<Val
         }
         // 有变体就不发原模型：桌面版只把 `<主干> (<档位>)` 收进一行，原模型名不带档位，
         // 会单独多出一行。默认模型改指它的默认档位。
-        let marker = if route { EFFORT_MARKER } else { "-" };
+        let marker = EFFORT_MARKER;
         if *id == default {
             let level = default_effort(own, &chosen);
             default_id = format!("{id}{marker}{level}");
@@ -355,7 +368,7 @@ fn models_block(options: Option<&Map<String, Value>>, route: bool) -> Option<Val
         list.extend(
             chosen
                 .iter()
-                // 直连的变体 ID 可能和用户自己列的同名（`gemini-4-argon-high`），以用户列的为准。
+                // 避免与用户自己列的同名条目重复。
                 .filter(|level| !ids.contains(&format!("{id}{marker}{level}")))
                 .map(|level| variant_entry(&entry, id, marker, level)),
         );
@@ -443,6 +456,19 @@ pub fn split_effort_marker(model: &str) -> Option<(&str, &'static str)> {
 /// 行里配的网关协议（没配是 genai）。
 pub fn row_wire_protocol(settings: &Value) -> &'static str {
     wire_protocol(settings.get("gateway").and_then(Value::as_object))
+}
+
+/// 行里配的上游接口格式（仅 OpenAI 协议下生效；缺失或非 `"openai_responses"` 返回 `"passthrough"`）。
+pub fn row_upstream_api_format(settings: &Value) -> &'static str {
+    match option_text(
+        settings.get("gateway").and_then(Value::as_object),
+        "upstreamApiFormat",
+    )
+    .as_deref()
+    {
+        Some(UPSTREAM_API_FORMAT_RESPONSES) => UPSTREAM_API_FORMAT_RESPONSES,
+        _ => UPSTREAM_API_FORMAT_PASSTHROUGH,
+    }
 }
 
 /// 行里用户配的请求头（去掉空名、空值）。路由模式下由代理加到上游请求上；不含直连时自动补的
@@ -554,6 +580,25 @@ fn model_entry(id: &str, options: Option<&Value>, images: bool) -> Value {
             == Some(true)
     {
         entry.insert("supportsImages".into(), json!(true));
+    }
+    // 原样保留扩展字段（如 provider、thinkingBudget、supportsThoughtCirculation 等）。
+    if let Some(options) = options {
+        for (key, value) in options {
+            if matches!(
+                key.as_str(),
+                "displayName"
+                    | "maxTokens"
+                    | "maxOutputTokens"
+                    | "supportsThinking"
+                    | "supportsImages"
+                    | "effortVariants"
+                    | "defaultEffort"
+                    | "modelId"
+            ) {
+                continue;
+            }
+            entry.insert(key.clone(), value.clone());
+        }
     }
     Value::Object(entry)
 }
@@ -906,73 +951,118 @@ mod tests {
     }
 
     #[test]
-    fn gemini_4_publishes_suffixed_levels_when_direct() {
-        let direct = |protocol: &str, gateway: Value| {
+    fn gemini_4_keeps_bare_model_ids_when_direct_and_expands_when_routing() {
+        let row = |protocol: &str, gateway: Value| {
             let mut row = relay(gateway);
             row["gateway"]["wireProtocol"] = json!(protocol);
-            AgyProjection::of(&row, false).top["models"].clone()
+            row
         };
         let all = json!(["low", "medium", "high", "xhigh", "max"]);
-        // 换成 `-<档位>` 的条目，选项照带；没填显示名就不写，填了的去掉原档位再加新的。
-        assert_eq!(
-            direct(
+        // 直连模式下无论什么协议和模型，均不展开带后缀的条目，且扩展字段完整保留。
+        let direct_proj = AgyProjection::of(
+            &row(
                 WIRE_OPENAI,
                 json!({
                     "models": ["gemini-4-argon", "gemini-4-neon"],
                     "modelOptions": {
-                        "gemini-4-argon": {"maxTokens": 1048576,
-                            "effortVariants": ["high", "low"], "defaultEffort": "low"},
-                        "gemini-4-neon": {"displayName": "Neon (Medium)",
-                            "effortVariants": ["high"]},
+                        "gemini-4-argon": {
+                            "provider": "google",
+                            "maxTokens": 1048576,
+                            "maxOutputTokens": 65536,
+                            "supportsThinking": true,
+                            "thinkingBudget": 16384,
+                            "effortVariants": ["high", "low"],
+                            "defaultEffort": "low",
+                        },
+                        "gemini-4-neon": {
+                            "displayName": "Neon (Medium)",
+                            "supportsThoughtCirculation": true,
+                            "effortVariants": all,
+                        },
                     },
-                })
+                }),
             ),
-            json!({"defaultModelId": "gemini-4-argon-low", "list": [
-                {"modelId": "gemini-4-argon-low", "maxTokens": 1048576},
-                {"modelId": "gemini-4-argon-high", "maxTokens": 1048576},
-                {"modelId": "gemini-4-neon-high", "displayName": "Neon (High)"},
+            false,
+        );
+        assert_eq!(
+            direct_proj.top["models"],
+            json!({"defaultModelId": "gemini-4-argon", "list": [
+                {
+                    "modelId": "gemini-4-argon",
+                    "maxTokens": 1048576,
+                    "maxOutputTokens": 65536,
+                    "supportsThinking": true,
+                    "provider": "google",
+                    "thinkingBudget": 16384,
+                },
+                {
+                    "modelId": "gemini-4-neon",
+                    "displayName": "Neon (Medium)",
+                    "supportsThoughtCirculation": true,
+                },
             ]})
         );
-        // xhigh 只有 Hydrogen / Neon 在 genai 下发布，max 都不发布。
-        let last = |protocol: &str, id: &str| {
-            let models = direct(
-                protocol,
-                json!({"models": [id], "modelOptions": {id: {"effortVariants": all}}}),
-            );
-            let list = models["list"].as_array().unwrap().clone();
-            list.last().unwrap()["modelId"]
-                .as_str()
-                .unwrap()
-                .to_string()
-        };
-        assert_eq!(
-            last(WIRE_GENAI, "gemini-4-hydrogen"),
-            "gemini-4-hydrogen-xhigh"
-        );
-        assert_eq!(last(WIRE_GENAI, "gemini-4-neon"), "gemini-4-neon-xhigh");
-        assert_eq!(last(WIRE_OPENAI, "gemini-4-neon"), "gemini-4-neon-high");
-        assert_eq!(last(WIRE_GENAI, "gemini-4-argon"), "gemini-4-argon-high");
-        assert_eq!(last(WIRE_GENAI, "gemini-4-carbon"), "gemini-4-carbon-high");
-        // 选的档位直连都用不了：照写原模型。
-        assert_eq!(
-            direct(
-                WIRE_OPENAI,
-                json!({"models": ["gemini-4-argon"],
-                    "modelOptions": {"gemini-4-argon": {"effortVariants": ["max"]}}})
+        // genai 直连同样保持裸模型名。
+        let genai_direct = AgyProjection::of(
+            &row(
+                WIRE_GENAI,
+                json!({"models": ["gemini-4-hydrogen"], "modelOptions": {"gemini-4-hydrogen": {"effortVariants": all}}}),
             ),
-            json!({"defaultModelId": "gemini-4-argon", "list": [{"modelId": "gemini-4-argon"}]})
-        );
-        // 用户自己也列了同名的档位模型：不重复。
-        let models = direct(
-            WIRE_GENAI,
-            json!({"models": ["gemini-4-argon", "gemini-4-argon-high"],
-                "modelOptions": {"gemini-4-argon": {"effortVariants": ["low", "high"]}}}),
+            false,
         );
         assert_eq!(
-            models["list"],
-            json!([{"modelId": "gemini-4-argon-low"}, {"modelId": "gemini-4-argon-high"}])
+            genai_direct.top["models"],
+            json!({"defaultModelId": "gemini-4-hydrogen", "list": [{"modelId": "gemini-4-hydrogen"}]})
         );
-        assert_eq!(models["defaultModelId"], "gemini-4-argon-high");
+        // 路由/代理模式下仍按 effortVariants 展开 @effort-<level> 并保留扩展字段。
+        let route_list = direct_proj.route_models.as_ref().unwrap()["list"]
+            .as_array()
+            .unwrap();
+        assert_eq!(route_list[0]["modelId"], "gemini-4-argon@effort-low");
+        assert_eq!(route_list[0]["provider"], "google");
+        assert_eq!(route_list[0]["thinkingBudget"], 16384);
+        assert_eq!(route_list[1]["modelId"], "gemini-4-argon@effort-high");
+        assert_eq!(
+            direct_proj.route_models.as_ref().unwrap()["defaultModelId"],
+            "gemini-4-argon@effort-low"
+        );
+        let neon_route_ids: Vec<&str> = route_list[2..]
+            .iter()
+            .map(|e| e["modelId"].as_str().unwrap())
+            .collect();
+        assert_eq!(
+            neon_route_ids,
+            [
+                "gemini-4-neon@effort-low",
+                "gemini-4-neon@effort-medium",
+                "gemini-4-neon@effort-high",
+                "gemini-4-neon@effort-xhigh",
+                "gemini-4-neon@effort-max",
+            ]
+        );
+        assert_eq!(route_list[2]["supportsThoughtCirculation"], true);
+    }
+
+    #[test]
+    fn openai_direct_preserves_v1_url_and_upstream_api_format_defaults() {
+        let settings = json!({
+            "env": {"GEMINI_API_KEY": "fixture", "GOOGLE_GEMINI_BASE_URL": "https://ag.fbox360.com/v1/"},
+            "gateway": {"wireProtocol": "openai", "upstreamApiFormat": "openai_responses"},
+        });
+        let proj = AgyProjection::of(&settings, false);
+        assert_eq!(proj.top["gateway"]["url"], "https://ag.fbox360.com/v1");
+        assert_eq!(
+            row_upstream_api_format(&settings),
+            UPSTREAM_API_FORMAT_RESPONSES
+        );
+        assert_eq!(
+            row_upstream_api_format(&json!({"gateway": {"wireProtocol": "openai"}})),
+            UPSTREAM_API_FORMAT_PASSTHROUGH
+        );
+        assert_eq!(
+            row_upstream_api_format(&json!({"gateway": {"upstreamApiFormat": "other"}})),
+            UPSTREAM_API_FORMAT_PASSTHROUGH
+        );
     }
 
     /// 前端深链预览和这份选项必须一致，由 `deepLinkConfigPreview.test.ts` 比对同一个

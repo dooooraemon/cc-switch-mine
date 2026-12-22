@@ -107,10 +107,10 @@ pub(crate) fn adaptive_thinking_is_default(model: &str) -> bool {
 }
 
 /// Models that reject `thinking: {"type":"disabled"}` at every effort level
-/// (Fable / Mythos 5.x, Opus 5.5 and Sonnet 5.5).
+/// (Fable / Mythos 5.x, Opus 5.6 / 5.5 and Sonnet 5.5).
 pub(crate) fn thinking_cannot_be_disabled(model: &str) -> bool {
     let normalized = normalize_model_name(model);
-    ["fable-5", "mythos-5", "opus-5-5", "sonnet-5-5"]
+    ["fable-5", "mythos-5", "opus-5-6", "opus-5-5", "sonnet-5-5"]
         .iter()
         .any(|needle| normalized.contains(needle))
 }
@@ -122,7 +122,7 @@ pub(crate) fn thinking_cannot_be_disabled(model: &str) -> bool {
 /// Fable / Mythos generations stay on the local rejection until verified.
 pub(crate) fn accepts_unsigned_tool_history(model: &str) -> bool {
     let normalized = normalize_model_name(model);
-    ["opus-5-5", "sonnet-5-5"]
+    ["opus-5-6", "opus-5-5", "sonnet-5-5"]
         .iter()
         .any(|needle| normalized.contains(needle))
         // `fable-5-2` is also a prefix of dated Fable 5 snapshots such as
@@ -183,6 +183,7 @@ mod tests {
             "claude-sonnet-5",
             "claude-sonnet-5-5",
             "claude-opus-5",
+            "claude-opus-5-6",
             "claude-opus-5-5",
             "claude-fable-5-1",
             "claude-mythos-5-1",
@@ -196,6 +197,10 @@ mod tests {
         assert!(!thinking_cannot_be_disabled("claude-sonnet-5"));
         assert!(!thinking_cannot_be_disabled("claude-opus-5"));
         for model in [
+            "claude-opus-5-6",
+            "claude-opus-5.6",
+            "claude-opus-5-6[1m]",
+            "claude-opus-5-6@20261201",
             "claude-opus-5-5",
             "claude-opus-5.5",
             "claude-opus-5-5[1m]",

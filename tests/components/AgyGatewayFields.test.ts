@@ -5,6 +5,7 @@ import {
   agyGatewayToSettings,
   agyModelIds,
   agyModelRowIssue,
+  mergeAgyModelsFromLiveConfig,
   type AgyModelRow,
 } from "@/components/providers/forms/AgyGatewayFields";
 import { fillAgyModel } from "@/components/providers/forms/modelMetadataFill";
@@ -32,6 +33,7 @@ describe("Antigravity gateway draft", () => {
     });
     expect({ ...draft, models: agyModelIds(draft) }).toEqual({
       wireProtocol: "openai",
+      upstreamApiFormat: "passthrough",
       models: ["b", "a"],
       headers: { "x-team": "1" },
       caCertPath: "/ca.pem",
@@ -43,6 +45,7 @@ describe("Antigravity gateway draft", () => {
     expect(
       agyGatewayToSettings({
         wireProtocol: "openai",
+        upstreamApiFormat: "openai_responses",
         models: [" b", "a ", "b", "", " "].map((id, index) => ({
           rowId: `r${index}`,
           id,
@@ -54,6 +57,7 @@ describe("Antigravity gateway draft", () => {
     ).toEqual({
       routeHint: "kept",
       wireProtocol: "openai",
+      upstreamApiFormat: "openai_responses",
       models: ["b", "a"],
       defaultModel: "b",
       customHeaders: { "X-Team": "1" },
@@ -163,7 +167,200 @@ describe("Antigravity gateway draft", () => {
   it("leaves no gateway object when every option is the default", () => {
     const draft = agyGatewayFromSettings({ env: {} });
     expect(draft.wireProtocol).toBe("genai");
+    expect(draft.upstreamApiFormat).toBe("passthrough");
     expect(agyGatewayToSettings(draft)).toBeUndefined();
+  });
+
+  it("merges models.list from liveConfig with replace semantics for extra fields", () => {
+    const base = agyGatewayFromSettings({
+      gateway: {
+        wireProtocol: "openai",
+        models: ["gemini-4-neon"],
+        modelOptions: {
+          "gemini-4-neon": {
+            provider: "google",
+            thinkingBudget: 16384,
+            supportsThinking: true,
+            supportsImages: true,
+            effortVariants: ["low", "high"],
+            defaultEffort: "high",
+          },
+        },
+      },
+    });
+    const edited = JSON.stringify({
+      models: {
+        defaultModelId: "deepseek-flash",
+        list: [
+          {
+            modelId: "gemini-4-neon",
+            maxTokens: 1048576,
+            maxOutputTokens: 65536,
+            supportsThinking: false,
+            provider: "google",
+          },
+          {
+            modelId: "deepseek-flash",
+            maxTokens: 1048576,
+            maxOutputTokens: 393216,
+            supportsThinking: true,
+            thinkingBudget: 8192,
+            supportsThoughtCirculation: true,
+          },
+        ],
+      },
+    });
+    const merged = mergeAgyModelsFromLiveConfig(base, edited);
+    expect(merged.models.map((m) => m.id)).toEqual([
+      "deepseek-flash",
+      "gemini-4-neon",
+    ]);
+    // 已有行的代理控制字段保留，但删掉的 thinkingBudget 与 supportsThinking: false 被清除。
+    expect(merged.models[1]).toMatchObject({
+      rowId: base.models[0].rowId,
+      id: "gemini-4-neon",
+      maxTokens: "1048576",
+      maxOutputTokens: "65536",
+      supportsImages: true,
+      effortVariants: ["low", "high"],
+      defaultEffort: "high",
+      extra: { provider: "google" },
+    });
+    expect(merged.models[0].extra).toEqual({
+      supportsThinking: true,
+      thinkingBudget: 8192,
+      supportsThoughtCirculation: true,
+    });
+    // 无效 JSON 或缺失 models.list 时原样返回同一引用。
+    expect(mergeAgyModelsFromLiveConfig(base, "{bad")).toBe(base);
+    expect(mergeAgyModelsFromLiveConfig(base, '{"gateway":{}}')).toBe(base);
+  });
+
+  it("preserves invalid and empty maxTokens/maxOutputTokens so limitInvalid blocks saving", () => {
+    const base = agyGatewayFromSettings({
+      gateway: { wireProtocol: "openai", models: [] },
+    });
+    const cases: Array<[unknown, string]> = [
+      [0, "0"],
+      [-100, "-100"],
+      [12.5, "12.5"],
+      ["not-a-number", "not-a-number"],
+      ["", "invalid"],
+      ["   ", "invalid"],
+    ];
+    for (const [raw, expectedText] of cases) {
+      const json = JSON.stringify({
+        models: {
+          list: [
+            { modelId: "gemini-4-neon", maxTokens: raw },
+            {
+              modelId: "gemini-4-carbon",
+              maxTokens: 1048576,
+              maxOutputTokens: raw,
+            },
+          ],
+        },
+      });
+      const merged = mergeAgyModelsFromLiveConfig(base, json);
+      expect(merged.models[0].maxTokens).toBe(expectedText);
+      expect(agyModelRowIssue(merged.models[0])).toBe("limitInvalid");
+      expect(merged.models[1].maxOutputTokens).toBe(expectedText);
+      expect(agyModelRowIssue(merged.models[1])).toBe("limitInvalid");
+      expect(agyGatewayIssue(merged)).toEqual({
+        model: "gemini-4-neon",
+        issue: "limitInvalid",
+      });
+    }
+  });
+
+  it("returns the original gateway reference when models are semantically unchanged", () => {
+    const base = agyGatewayFromSettings({
+      gateway: {
+        wireProtocol: "openai",
+        models: ["gemini-4-neon"],
+        modelOptions: {
+          "gemini-4-neon": {
+            maxTokens: 1048576,
+            maxOutputTokens: 65536,
+            provider: "google",
+            thinkingBudget: 16384,
+            supportsThinking: true,
+            nested: { a: 1, b: 2 },
+            effortVariants: ["low", "high"],
+            defaultEffort: "high",
+          },
+        },
+      },
+    });
+    // 键顺序不同但语义一致，且包含无关键 userSettings。
+    const sameSemantics = JSON.stringify({
+      userSettings: { theme: "dark" },
+      models: {
+        defaultModelId: "gemini-4-neon",
+        list: [
+          {
+            thinkingBudget: 16384,
+            nested: { b: 2, a: 1 },
+            supportsThinking: true,
+            provider: "google",
+            maxOutputTokens: 65536,
+            maxTokens: 1048576,
+            modelId: "gemini-4-neon",
+          },
+        ],
+      },
+    });
+    expect(mergeAgyModelsFromLiveConfig(base, sameSemantics)).toBe(base);
+  });
+
+  it("restores proxy metadata from preservedRows after temporarily shortening modelId", () => {
+    const base = agyGatewayFromSettings({
+      gateway: {
+        wireProtocol: "genai",
+        models: ["gemini-4-neon"],
+        modelOptions: {
+          "gemini-4-neon": {
+            provider: "google",
+            supportsImages: true,
+            effortVariants: ["low", "high"],
+            defaultEffort: "high",
+          },
+        },
+      },
+    });
+    const backup = new Map<string, AgyModelRow>([
+      ["gemini-4-neon", base.models[0]],
+    ]);
+
+    const shortened = mergeAgyModelsFromLiveConfig(
+      base,
+      JSON.stringify({
+        models: {
+          list: [{ modelId: "gemini-4-neo", provider: "google" }],
+        },
+      }),
+      backup,
+    );
+    expect(shortened.models[0].id).toBe("gemini-4-neo");
+    expect(shortened.models[0].effortVariants).toBeUndefined();
+
+    const restored = mergeAgyModelsFromLiveConfig(
+      shortened,
+      JSON.stringify({
+        models: {
+          list: [{ modelId: "gemini-4-neon", provider: "google" }],
+        },
+      }),
+      backup,
+    );
+    expect(restored.models[0]).toMatchObject({
+      rowId: base.models[0].rowId,
+      id: "gemini-4-neon",
+      supportsImages: true,
+      effortVariants: ["low", "high"],
+      defaultEffort: "high",
+      extra: { provider: "google" },
+    });
   });
 });
 

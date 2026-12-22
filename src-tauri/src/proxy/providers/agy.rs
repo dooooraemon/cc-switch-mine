@@ -1,25 +1,28 @@
-//! Antigravity 适配器：路由模式下把 agy 的请求原样转给路由那家。
+//! Antigravity 适配器：路由模式下把 agy 的请求转给路由那家。
 //!
-//! agy 只讲两种上游协议，代理不转格式：
-//! - genai（Gemini 原生）：和直连时 agy 发出去的一样，带 `Authorization: Bearer` 和
-//!   `x-goog-api-key` 两个头（直连时后一个由 `live::project::agy` 写进网关的请求头）；上游是
-//!   Google 自己的 API 时只带 `x-goog-api-key`（[`key_only_in_goog_header`]）；
-//! - openai（Chat Completions）：只带 `Authorization: Bearer`。
+//! agy 自身只讲两种协议：
+//! - genai（Gemini 原生）：原样转发，带 `Authorization: Bearer` 和 `x-goog-api-key` 两个头
+//!   （直连时后一个由 `live::project::agy` 写进网关的请求头）；上游是 Google 自己的 API 时只带
+//!   `x-goog-api-key`（[`key_only_in_goog_header`]）；
+//! - openai（Chat Completions）：默认透传，只带 `Authorization: Bearer`；当卡片显式选择
+//!   `gateway.upstreamApiFormat == "openai_responses"` 时，代理层在 Chat Completions 与
+//!   OpenAI Responses API 之间做双向转换（见 [`transform_agy_responses`]）。
 //!
-//! 地址按直连的规则处理：去掉末尾的 `/v1beta` 或 `/v1`，再拼 agy 请求里的 `/v1beta/...` 或
-//! `/v1/...`；没填地址用 Google 自己的 Gemini API。行里用户配的请求头由转发层另外加上
-//! （[`upstream_headers`]）。
+//! 透传地址按直连的规则处理：去掉末尾的 `/v1beta` 或 `/v1`，再拼 agy 请求里的 `/v1beta/...` 或
+//! `/v1/...`；Responses 转换地址由 [`resolve_responses_url`] 与模型探测共享。没填地址用 Google
+//! 自己的 Gemini API。行里用户配的请求头由转发层另外加上（[`upstream_headers`]）。
 //!
-//! 唯一会改请求的是推理强度变体（[`rewrite_effort_variant`]）：只对用户主动选的
-//! `<模型>@effort-<档位>` 生效，去掉标记、覆盖一个生成参数，不碰对话内容，没选变体的请求一个
-//! 字节都不改。用量记录用的 ID 从请求的 `labels` 里读（[`session_usage_id`]），只读不改。
+//! 推理强度变体（[`rewrite_effort_variant`]）：只对用户主动选的 `<模型>@effort-<档位>` 生效，
+//! 去掉标记、覆盖一个生成参数，不碰对话内容，没选变体的请求一个字节都不改。用量记录用的 ID
+//! 从请求的 `labels` 里读（[`session_usage_id`]），只读不改。
 
 use serde_json::{json, Value};
 
 use super::{AuthInfo, AuthStrategy, ProviderAdapter};
 use crate::live::project::agy::{
-    gateway_url, key_only_in_goog_header, row_custom_headers, row_wire_protocol,
-    split_effort_marker, GOOGLE_GEMINI_API_URL, GOOG_API_KEY_HEADER, WIRE_OPENAI,
+    gateway_url, key_only_in_goog_header, row_custom_headers, row_upstream_api_format,
+    row_wire_protocol, split_effort_marker, GOOGLE_GEMINI_API_URL, GOOG_API_KEY_HEADER,
+    UPSTREAM_API_FORMAT_RESPONSES, WIRE_OPENAI,
 };
 use crate::provider::Provider;
 use crate::proxy::error::ProxyError;
@@ -52,6 +55,51 @@ fn env_text<'a>(provider: &'a Provider, key: &str) -> Option<&'a str> {
 /// `x-goog-api-key`，直连时也是用户的为准）。
 pub fn upstream_headers(provider: &Provider) -> Vec<(String, String)> {
     row_custom_headers(&provider.settings_config)
+}
+
+/// 判断该 Antigravity 请求是否需要从 OpenAI Chat Completions 双向转换为 OpenAI Responses API。
+pub fn should_convert_chat_to_responses(provider: &Provider, endpoint: &str) -> bool {
+    let path = endpoint.split_once('?').map_or(endpoint, |(p, _)| p);
+    path == "/v1/chat/completions"
+        && row_wire_protocol(&provider.settings_config) == WIRE_OPENAI
+        && row_upstream_api_format(&provider.settings_config) == UPSTREAM_API_FORMAT_RESPONSES
+}
+
+/// 按与模型探测 `build_probe_url(OpenAiResponses)` 完全一致的规则解析 Responses 上游地址，
+/// 并合并 `raw_base_url` 自带与入参 `query` 的查询字符串。
+pub fn resolve_responses_url(raw_base_url: &str, query: Option<&str>) -> String {
+    let trimmed = raw_base_url.trim();
+    let (raw_path, embedded_query) = match trimmed.split_once('?') {
+        Some((path, q)) => (path, Some(q.trim_start_matches('?'))),
+        None => (trimmed, None),
+    };
+    let base = raw_path.trim().trim_end_matches('/');
+    let is_origin_only = url::Url::parse(base)
+        .map(|parsed| parsed.path().is_empty() || parsed.path() == "/")
+        .unwrap_or(false);
+
+    let mut url = if base.ends_with("/responses") {
+        base.to_string()
+    } else if base.ends_with("/v1") {
+        format!("{base}/responses")
+    } else if is_origin_only {
+        format!("{base}/v1/responses")
+    } else {
+        format!("{base}/responses")
+    };
+
+    let mut queries: Vec<&str> = Vec::new();
+    if let Some(q) = embedded_query.filter(|s| !s.is_empty()) {
+        queries.push(q);
+    }
+    if let Some(q) = query.map(|s| s.trim_start_matches('?')).filter(|s| !s.is_empty()) {
+        queries.push(q);
+    }
+    if !queries.is_empty() {
+        url.push('?');
+        url.push_str(&queries.join("&"));
+    }
+    url
 }
 
 /// agy 请求的是推理强度变体时，改写成上游认的请求：返回改过的路径（去掉 `/agy` 前缀后的）
@@ -457,6 +505,52 @@ mod tests {
         assert_eq!(
             upstream_headers(&relay),
             [("X-Team".to_string(), "1".to_string())]
+        );
+    }
+
+    #[test]
+    fn detects_chat_to_responses_and_resolves_urls_consistently() {
+        let responses_card = row(json!({
+            "env": {"GEMINI_API_KEY": "k", "GOOGLE_GEMINI_BASE_URL": "https://ag.fbox360.com/v1/codex"},
+            "gateway": {"wireProtocol": "openai", "upstreamApiFormat": "openai_responses"}
+        }));
+        let passthrough_card = row(json!({
+            "env": {"GEMINI_API_KEY": "k", "GOOGLE_GEMINI_BASE_URL": "https://ag.fbox360.com/v1"},
+            "gateway": {"wireProtocol": "openai"}
+        }));
+        let genai_card = row(json!({
+            "env": {"GEMINI_API_KEY": "k"},
+            "gateway": {"wireProtocol": "genai", "upstreamApiFormat": "openai_responses"}
+        }));
+        assert!(should_convert_chat_to_responses(&responses_card, "/v1/chat/completions"));
+        assert!(should_convert_chat_to_responses(&responses_card, "/v1/chat/completions?foo=1"));
+        assert!(!should_convert_chat_to_responses(&responses_card, "/v1/models"));
+        assert!(!should_convert_chat_to_responses(&passthrough_card, "/v1/chat/completions"));
+        assert!(!should_convert_chat_to_responses(&genai_card, "/v1/chat/completions"));
+
+        assert_eq!(
+            resolve_responses_url("https://ag.fbox360.com/v1/codex", None),
+            "https://ag.fbox360.com/v1/codex/responses"
+        );
+        assert_eq!(
+            resolve_responses_url("https://relay.example/v1", None),
+            "https://relay.example/v1/responses"
+        );
+        assert_eq!(
+            resolve_responses_url("https://relay.example", None),
+            "https://relay.example/v1/responses"
+        );
+        assert_eq!(
+            resolve_responses_url("https://relay.example/api/v2/responses", None),
+            "https://relay.example/api/v2/responses"
+        );
+        assert_eq!(
+            resolve_responses_url("https://ag.fbox360.com/v1/codex?a=1", Some("b=2")),
+            "https://ag.fbox360.com/v1/codex/responses?a=1&b=2"
+        );
+        assert_eq!(
+            resolve_responses_url("https://ag.fbox360.com/v1/codex/?a=1", Some("?b=2")),
+            "https://ag.fbox360.com/v1/codex/responses?a=1&b=2"
         );
     }
 }

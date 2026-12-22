@@ -187,7 +187,7 @@ describe("Flexem presets - Claude Code", () => {
     expect(preset.isFullUrl).toBeUndefined();
     expect(preset.claudeSubagentReasoningEffort).toBeUndefined();
     expect(preset.stackModels?.map((model) => model.model)).toEqual([
-      "claude-opus-5-5",
+      "claude-opus-5-6",
       "claude-fable-5-2",
       "claude-sonnet-5-5",
       "gemini-4-argon",
@@ -262,13 +262,13 @@ describe("Flexem presets - Codex", () => {
         custom: { base_url: string; wire_api: string; name: string };
       };
     };
-    expect(config.model).toBe("claude-opus-5-5");
+    expect(config.model).toBe("claude-opus-5-6");
     expect(config.model_context_window).toBe(1000000);
     expect(config.model_auto_compact_token_limit).toBe(900000);
     expect(config.model_providers.custom.base_url).toBe(CLAUDE_URL);
     expect(config.model_providers.custom.wire_api).toBe("responses");
     expect(preset.modelCatalog?.map((model) => model.model)).toEqual([
-      "claude-opus-5-5",
+      "claude-opus-5-6",
       "claude-fable-5-2",
       "claude-sonnet-5-5",
     ]);
@@ -394,7 +394,7 @@ describe("Flexem presets - Claude Desktop", () => {
     expect(
       preset.modelRoutes?.map((route) => [route.routeId, route.upstreamModel]),
     ).toEqual([
-      ["claude-opus-5-5", "claude-opus-5-5"],
+      ["claude-opus-5-6", "claude-opus-5-6"],
       ["claude-fable-5-2", "claude-fable-5-2"],
       ["claude-sonnet-5-5", "claude-sonnet-5-5"],
     ]);
@@ -415,8 +415,8 @@ describe("Flexem presets - Claude Desktop", () => {
     expect(preset.apiKeyField).toBeUndefined();
     expect(preset.modelRoutes).toEqual([
       {
-        routeId: "claude-opus-5-5",
-        upstreamModel: "claude-opus-5-5",
+        routeId: "claude-opus-5-6",
+        upstreamModel: "claude-opus-5-6",
         supports1m: true,
       },
       {

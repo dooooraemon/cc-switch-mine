@@ -110,7 +110,9 @@ import {
   agyGatewayFromSettings,
   agyGatewayIssue,
   agyGatewayToSettings,
+  mergeAgyModelsFromLiveConfig,
   type AgyGatewayDraft,
+  type AgyModelRow,
 } from "./AgyGatewayFields";
 import { ClaudeAccountSelect } from "./ClaudeOfficialSection";
 import type { AppMode } from "@/types/proxy";
@@ -766,6 +768,61 @@ function ProviderFormFull({
   const [agyGateway, setAgyGateway] = useState<AgyGatewayDraft>(() =>
     agyGatewayFromSettings(initialData?.settingsConfig),
   );
+  const agyGatewayRef = useRef(agyGateway);
+  agyGatewayRef.current = agyGateway;
+  // 备份按 id 记录的模型行代理元数据（effortVariants / defaultEffort / supportsImages / rowId）：
+  // 底部 JSON 编辑器逐键暂改短 modelId 时不清理，上方表单显式删行/改名时同步移除对应 id。
+  const agyModelMetaBackupRef = useRef<Map<string, AgyModelRow> | null>(null);
+  if (agyModelMetaBackupRef.current === null) {
+    const initialBackup = new Map<string, AgyModelRow>();
+    for (const row of agyGateway.models) {
+      const id = row.id.trim();
+      if (id && !initialBackup.has(id)) initialBackup.set(id, row);
+    }
+    agyModelMetaBackupRef.current = initialBackup;
+  }
+  const syncAgyModelMetaBackup = useCallback(
+    (
+      prevModels: readonly AgyModelRow[],
+      nextModels: readonly AgyModelRow[],
+    ) => {
+      const backup = agyModelMetaBackupRef.current;
+      if (!backup) return;
+      const nextIds = new Set(
+        nextModels.map((row) => row.id.trim()).filter(Boolean),
+      );
+      for (const prev of prevModels) {
+        const prevId = prev.id.trim();
+        if (prevId && !nextIds.has(prevId)) backup.delete(prevId);
+      }
+      for (const row of nextModels) {
+        const id = row.id.trim();
+        if (id) backup.set(id, row);
+      }
+    },
+    [],
+  );
+  const replaceAgyModelMetaBackup = useCallback(
+    (nextModels: readonly AgyModelRow[]) => {
+      const backup = agyModelMetaBackupRef.current;
+      if (!backup) return;
+      backup.clear();
+      for (const row of nextModels) {
+        const id = row.id.trim();
+        if (id && !backup.has(id)) backup.set(id, row);
+      }
+    },
+    [],
+  );
+  const handleAgyGatewayChange = useCallback(
+    (next: AgyGatewayDraft) => {
+      const prev = agyGatewayRef.current;
+      agyGatewayRef.current = next;
+      syncAgyModelMetaBackup(prev.models, next.models);
+      setAgyGateway(next);
+    },
+    [syncAgyModelMetaBackup],
+  );
   // Antigravity 官方卡绑定的授权中心账号；null = 跟着 agy 当前的登录
   const [selectedAgyAccountId, setSelectedAgyAccountId] = useState<
     string | null
@@ -1237,28 +1294,74 @@ function ProviderFormFull({
     preferConfigModel: appId === "agy",
   });
 
+  // Antigravity：共享纯函数构造草稿行，保证 useMemo 与底部 JSON 编辑器 onChange 传给
+  // markProjectedDraft 的对象键序与 JSON.stringify 输出完全一致。
+  const buildAgyDraftRow = useCallback(
+    (
+      envText: string,
+      configText: string,
+      currentCategory: string | undefined,
+      gatewayDraft: AgyGatewayDraft,
+    ): Record<string, unknown> | null => {
+      try {
+        const row: Record<string, unknown> = {
+          env: envStringToObj(envText),
+          config: configText.trim() ? JSON.parse(configText) : {},
+        };
+        const gateway =
+          currentCategory !== "official"
+            ? agyGatewayToSettings(gatewayDraft)
+            : undefined;
+        if (gateway) row.gateway = gateway;
+        return row;
+      } catch {
+        return null;
+      }
+    },
+    [envStringToObj],
+  );
   // Antigravity：表单现在的行（不含编辑器投影），用来重新投影底部的 config.json
-  const agyDraftRow = useMemo(() => {
-    if (appId !== "agy") return null;
-    try {
-      const row: Record<string, unknown> = {
-        env: envStringToObj(geminiEnv),
-        config: geminiConfig.trim() ? JSON.parse(geminiConfig) : {},
-      };
-      const gateway =
-        category !== "official" ? agyGatewayToSettings(agyGateway) : undefined;
-      if (gateway) row.gateway = gateway;
-      return row;
-    } catch {
-      return null;
-    }
-  }, [appId, envStringToObj, geminiEnv, geminiConfig, category, agyGateway]);
-  const [agyLiveConfig, setAgyLiveConfig] = useAgyLiveConfig({
-    enabled: appId === "agy",
-    initialSettings: initialData?.settingsConfig,
-    draftRow: agyDraftRow,
-    category,
-  });
+  const agyDraftRow = useMemo(
+    () =>
+      appId === "agy"
+        ? buildAgyDraftRow(geminiEnv, geminiConfig, category, agyGateway)
+        : null,
+    [appId, buildAgyDraftRow, geminiEnv, geminiConfig, category, agyGateway],
+  );
+  const [agyLiveConfig, setAgyLiveConfig, markAgyProjectedDraft] =
+    useAgyLiveConfig({
+      enabled: appId === "agy",
+      initialSettings: initialData?.settingsConfig,
+      draftRow: agyDraftRow,
+      category,
+    });
+  const handleAgyLiveConfigChange = useCallback(
+    (nextText: string) => {
+      setAgyLiveConfig(nextText);
+      if (category === "official") return;
+      const merged = mergeAgyModelsFromLiveConfig(
+        agyGateway,
+        nextText,
+        agyModelMetaBackupRef.current ?? undefined,
+      );
+      if (merged !== agyGateway) {
+        agyGatewayRef.current = merged;
+        setAgyGateway(merged);
+        markAgyProjectedDraft(
+          buildAgyDraftRow(geminiEnv, geminiConfig, category, merged),
+        );
+      }
+    },
+    [
+      setAgyLiveConfig,
+      category,
+      agyGateway,
+      markAgyProjectedDraft,
+      buildAgyDraftRow,
+      geminiEnv,
+      geminiConfig,
+    ],
+  );
   const agyLiveConfigError =
     agyLiveConfig.trim() && !parseAgyLiveConfig(agyLiveConfig)
       ? t("provider.form.agy.configJsonInvalid")
@@ -1377,10 +1480,18 @@ function ProviderFormFull({
       hardIssues.push(agyLiveConfigError);
     }
 
-    // agy 收到不合要求的上下文 / 输出上限时每次对话都报错，保存前拦下
+    // agy 收到不合要求的上下文 / 输出上限时每次对话都报错，保存前拦下（先合并底部 JSON 的 models.list）
+    const effectiveAgyGateway =
+      appId === "agy" && category !== "official"
+        ? mergeAgyModelsFromLiveConfig(
+            agyGateway,
+            agyLiveConfig,
+            agyModelMetaBackupRef.current ?? undefined,
+          )
+        : agyGateway;
     const agyIssue =
       appId === "agy" && category !== "official"
-        ? agyGatewayIssue(agyGateway)
+        ? agyGatewayIssue(effectiveAgyGateway)
         : null;
     if (agyIssue) {
       hardIssues.push(
@@ -1698,9 +1809,17 @@ function ProviderFormFull({
           config: configObj,
         };
         // 官方卡没有网关：网关和 Google 登录互斥，不给它留选项
+        const effectiveAgyGateway =
+          appId === "agy" && category !== "official"
+            ? mergeAgyModelsFromLiveConfig(
+                agyGateway,
+                agyLiveConfig,
+                agyModelMetaBackupRef.current ?? undefined,
+              )
+            : agyGateway;
         const gateway =
           appId === "agy" && category !== "official"
-            ? agyGatewayToSettings(agyGateway)
+            ? agyGatewayToSettings(effectiveAgyGateway)
             : undefined;
         if (gateway) combined.gateway = gateway;
         // 编辑器显示的 config.json：后端拆出用户改过的全局设置，存行前去掉
@@ -2069,8 +2188,11 @@ function ProviderFormFull({
         projectCodexDraft(template.auth, template.config);
       }
       if (usesGeminiStyleForm(appId)) {
+        const emptyGateway = agyGatewayFromSettings(undefined);
         resetGeminiConfig({}, {});
-        setAgyGateway(agyGatewayFromSettings(undefined));
+        agyGatewayRef.current = emptyGateway;
+        replaceAgyModelMetaBackup(emptyGateway.models);
+        setAgyGateway(emptyGateway);
         projectGeminiDraft({}, {});
       }
       return;
@@ -2127,8 +2249,11 @@ function ProviderFormFull({
       const env = (preset.settingsConfig as any)?.env ?? {};
       const config = (preset.settingsConfig as any)?.config ?? {};
 
+      const presetGateway = agyGatewayFromSettings(preset.settingsConfig);
       resetGeminiConfig(env, config);
-      setAgyGateway(agyGatewayFromSettings(preset.settingsConfig));
+      agyGatewayRef.current = presetGateway;
+      replaceAgyModelMetaBackup(presetGateway.models);
+      setAgyGateway(presetGateway);
 
       form.reset({
         name: preset.nameKey ? t(preset.nameKey) : preset.name,
@@ -2682,7 +2807,7 @@ function ProviderFormFull({
           {appId === "agy" && category !== "official" && (
             <AgyGatewayFields
               value={agyGateway}
-              onChange={setAgyGateway}
+              onChange={handleAgyGatewayChange}
               apiKey={geminiApiKey}
               baseUrl={geminiBaseUrl}
               billingMultiplier={billingMultiplier}
@@ -2721,10 +2846,10 @@ function ProviderFormFull({
               {settingsConfigErrorField}
             </>
           ) : appId === "agy" ? (
-            agyLiveConfig.trim() ? (
+            category !== "official" || agyLiveConfig.trim() ? (
               <AgyConfigEditor
                 value={agyLiveConfig}
-                onChange={setAgyLiveConfig}
+                onChange={handleAgyLiveConfigChange}
                 error={agyLiveConfigError}
               />
             ) : null

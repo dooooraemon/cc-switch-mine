@@ -16,6 +16,8 @@ keywords:
   - "commonProbeModels"
   - "远端探针候选"
   - "useCommonProbeModelGroups"
+  - "claude-opus-5-6"
+  - "resolve_responses_url"
 source_files:
   - "src-tauri/src/services/model_probe.rs"
   - "src-tauri/src/commands/model_probe.rs"
@@ -23,6 +25,7 @@ source_files:
   - "src/lib/api/model-probe.ts"
   - "src/utils/providerModels.ts"
   - "src/config/commonProbeModels.ts"
+  - "src-tauri/src/proxy/providers/agy.rs"
   - "src/lib/presetRegistry.ts"
   - "src/components/providers/ProviderModelProbeDialog.tsx"
   - "src/components/providers/ProviderCardActions.tsx"
@@ -31,6 +34,9 @@ source_files:
   - "src/components/providers/forms/ProbeModelsPicker.tsx"
 entry_symbols:
   - "probe_models"
+  - "build_probe_url"
+  - "extract_provider_probe_target"
+  - "resolve_responses_url"
   - "ProbeProtocol"
   - "ModelProbeConfig"
   - "ModelProbeResult"
@@ -42,6 +48,8 @@ entry_symbols:
   - "extractProviderModels"
   - "getCommonProbeModelGroups"
   - "useCommonProbeModelGroups"
+  - "claude-opus-5-6"
+  - "resolve_responses_url"
   - "ProbeVendorKey"
   - "ProviderModelProbeDialog"
   - "ProbeModelsPicker"
@@ -49,16 +57,18 @@ related_documents:
   - "../CATALOG.md"
   - "./provider-preset-and-edit-sync.md"
   - "./preset-manifest-hot-update.md"
-last_verified: "2026-12-19"
+last_verified: "2026-12-22"
 source_revision: "unavailable"
 verified_by: "project-docs 后台增量同步"
-verification_scope: "2026-12-19 仅增量静态核对；测试结论引用任务归档，未重跑或进行实机验证"
+verification_scope: "2026-12-22 仅增量静态核对；测试结论引用任务归档，未重跑或进行实机验证"
 invalidated_by:
   - "src-tauri/src/services/model_probe.rs"
   - "src-tauri/src/commands/model_probe.rs"
+  - "src-tauri/src/proxy/providers/agy.rs"
   - "src/lib/api/model-probe.ts"
   - "src/utils/providerModels.ts"
   - "src/config/commonProbeModels.ts"
+  - "src-tauri/src/proxy/providers/agy.rs"
   - "src/lib/presetRegistry.ts"
 ---
 
@@ -122,3 +132,14 @@ invalidated_by:
 `src/config/commonProbeModels.ts` 的 `BUILTIN_VENDOR_MODELS.gemini` 新增 `gemini-helium`，沿用现有注册表合并去重，不改变探测协议或成功判定。清单中的 `commonProbeModels` 仍为空；模型出现于候选不代表中转已经开通，实际可用性须按供应商探测。路由、思考档位及估价见 [预设与编辑同步](./provider-preset-and-edit-sync.md)。
 
 本节依据当前源码差异与 `TaskList/20261219-02-CLI副本与模型预设改造/03_收尾汇报.md` 增量维护；本次未重跑测试或构建，归档测试结果不代表真实升级或模型 API 实测，状态保持 `draft`。
+
+## 2026-12-22 增量：Opus 5.6 候选与 Antigravity 探测协议对齐
+
+- **内置探针候选**：`src/config/commonProbeModels.ts` 的 `BUILTIN_VENDOR_MODELS.claude` 首位新增 `"claude-opus-5-6"`，离线/无清单场景亦可选择并按既有合并规则去重。
+- **Antigravity 目标协议提取**：`src-tauri/src/commands/model_probe.rs` 中 `extract_provider_probe_target` 的 `AppType::Agy` 分支不再硬编码 `GeminiAdapter` / `"gemini_native"`，改为读取 `row_wire_protocol` 与 `row_upstream_api_format`：
+  - `wireProtocol == "openai"` 且 `upstreamApiFormat == "openai_responses"` → `api_format: "openai_responses"`（`GOOGLE_GEMINI_BASE_URL` 必填）；
+  - `wireProtocol == "openai"`（其余/透传）→ `api_format: "openai_chat"`（`GOOGLE_GEMINI_BASE_URL` 必填）；
+  - 其余（`genai`）→ `api_format: "gemini_native"`（缺失地址时回落 `DEFAULT_GEMINI_BASE_URL`）。
+- **Responses 探测 URL 与代理共用解析**：`src-tauri/src/services/model_probe.rs` 的 `build_probe_url` 在 `ProbeProtocol::OpenAiResponses` 分支直接复用 `crate::proxy::providers::agy::resolve_responses_url(raw, None)`，避免探测与代理层地址规则分叉（支持 `/responses` 原样保留、`/v1` 追加 `/responses`、纯 origin 追加 `/v1/responses`、其他非空路径如 `/v1/codex` 追加 `/responses`）。
+
+本节依据当前源码差异与 `TaskList/20261222-01-Opus5.6与Antigravity代理改造/03_收尾汇报.md` 增量维护；本次未重跑测试或构建，未进行真实线上 API 实测，状态保持 `draft`。

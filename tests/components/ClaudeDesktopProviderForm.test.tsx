@@ -1578,7 +1578,7 @@ describe("ClaudeDesktopProviderForm", () => {
 
   describe("Flexem Claude Desktop 预设", () => {
     const FLEXEM_MIXED_ROUTES = {
-      "claude-opus-5-5": { model: "claude-opus-5-5", supports1m: true },
+      "claude-opus-5-6": { model: "claude-opus-5-6", supports1m: true },
       "claude-fable-5-2": { model: "claude-fable-5-2", supports1m: true },
       "claude-sonnet-5-5": { model: "claude-sonnet-5-5", supports1m: true },
       "claude-opus-5-r5": {
@@ -1721,7 +1721,7 @@ describe("ClaudeDesktopProviderForm", () => {
       expect(values.meta.claudeDesktopMode).toBe("direct");
       expect(values.meta.apiFormat).toBe("anthropic");
       expect(values.meta.claudeDesktopModelRoutes).toEqual({
-        "claude-opus-5-5": { model: "claude-opus-5-5", supports1m: true },
+        "claude-opus-5-6": { model: "claude-opus-5-6", supports1m: true },
         "claude-fable-5-2": { model: "claude-fable-5-2", supports1m: true },
         "claude-sonnet-5-5": { model: "claude-sonnet-5-5", supports1m: true },
       });

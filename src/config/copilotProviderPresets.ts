@@ -51,6 +51,7 @@ export const copilotOfficialPreset: CopilotProviderPreset = {
   models: [
     "auto",
     "claude-sonnet-5.5",
+    "claude-opus-5.6",
     "claude-opus-5.5",
     "claude-haiku-5.5",
     "gpt-6-sol",

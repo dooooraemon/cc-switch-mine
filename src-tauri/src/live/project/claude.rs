@@ -631,6 +631,7 @@ fn proxy_model_fields(env: &Map<String, Value>, route_name: &str) -> Vec<(&'stat
 /// 这张表也供反向映射用：接管写出的目录 id 要能被 [`ModelMapping::map_model`] 认成
 /// 同一个子代理模型。
 const POINT_RELEASE_CLIENT_IDS: &[(&str, &str, &str, &str)] = &[
+    (PROXY_OPUS_ALIAS, "opus-5", "6", "claude-opus-5-6"),
     (PROXY_OPUS_ALIAS, "opus-5", "5", "claude-opus-5-5"),
     (PROXY_SONNET_ALIAS, "sonnet-5", "5", "claude-sonnet-5-5"),
     (PROXY_FABLE_ALIAS, "fable-5", "2", "claude-fable-5-2"),
@@ -1217,6 +1218,19 @@ mod tests {
     #[test]
     fn point_release_client_id_matches_version_not_spelling() {
         for upstream in [
+            "claude-opus-5.6",
+            "claude-opus-5-6",
+            "CLAUDE-OPUS-5.6[1m]",
+            "anthropic/claude-opus-5.6",
+            "claude-opus-5-6-20261201",
+        ] {
+            assert_eq!(
+                client_alias_for_upstream(PROXY_OPUS_ALIAS, upstream),
+                "claude-opus-5-6",
+                "{upstream}"
+            );
+        }
+        for upstream in [
             "claude-opus-5.5",
             "claude-opus-5-5",
             "CLAUDE-OPUS-5.5[1m]",
@@ -1232,6 +1246,7 @@ mod tests {
         for upstream in [
             "claude-opus-5",
             "claude-opus-5[1M]",
+            "claude-opus-5.60",
             "claude-opus-5.55",
             "claude-opus-4.5",
             "glm-5.2",
@@ -1243,6 +1258,10 @@ mod tests {
             );
         }
         // 档位不串：opus 上游不会把 sonnet 档改名。
+        assert_eq!(
+            client_alias_for_upstream(PROXY_SONNET_ALIAS, "claude-opus-5.6"),
+            PROXY_SONNET_ALIAS
+        );
         assert_eq!(
             client_alias_for_upstream(PROXY_SONNET_ALIAS, "claude-opus-5.5"),
             PROXY_SONNET_ALIAS
@@ -1272,6 +1291,10 @@ mod tests {
             PROXY_OPUS_ALIAS
         );
         assert_eq!(client_model_for_subagent("glm-4.7-air"), "glm-4.7-air");
+        assert_eq!(
+            client_model_for_subagent("claude-opus-5.6[1M]"),
+            "claude-opus-5-6[1m]"
+        );
         assert_eq!(
             client_model_for_subagent("claude-sonnet-5.5"),
             "claude-sonnet-5-5"

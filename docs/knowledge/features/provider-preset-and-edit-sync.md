@@ -7,6 +7,8 @@ targets:
   - "ALL"
 keywords:
   - "Flexem"
+  - "Opus 5.6"
+  - "claude-opus-5-6"
   - "gpt-6.3-astra"
   - "presets/manifest.json"
   - "按预设更新"
@@ -22,6 +24,12 @@ keywords:
   - "UniversalProvider"
 source_files:
   - "presets/manifest.json"
+  - "src/config/commonProbeModels.ts"
+  - "src/config/copilotProviderPresets.ts"
+  - "src-tauri/src/live/project/claude.rs"
+  - "src-tauri/src/proxy/thinking_optimizer.rs"
+  - "src-tauri/src/database/schema.rs"
+  - "src-tauri/src/live/project/agy.rs"
   - "src/config/claudeProviderPresets.ts"
   - "src/config/codexProviderPresets.ts"
   - "src/config/claudeDesktopProviderPresets.ts"
@@ -63,16 +71,27 @@ entry_symbols:
   - "claudeConfigJson"
   - "UniversalProvider::to_claude_provider"
   - "claude_route_projection"
+  - "POINT_RELEASE_CLIENT_IDS"
+  - "thinking_cannot_be_disabled"
+  - "accepts_unsigned_tool_history"
+  - "BUILTIN_VENDOR_MODELS"
+  - "copilotOfficialPreset"
 related_documents:
   - "../CATALOG.md"
   - "./model-connectivity-probe.md"
   - "./preset-manifest-hot-update.md"
-last_verified: "2026-12-21"
+last_verified: "2026-12-22"
 source_revision: "unavailable"
 verified_by: "project-docs 增量同步（子代理）"
-verification_scope: "2026-12-21 增量静态核对直接源码与配置；测试与效果验证结论引用任务归档，本轮未重跑测试或进行桌面实机验证"
+verification_scope: "2026-12-22 增量静态核对直接源码与配置；测试与效果验证结论引用任务归档，本轮未重跑测试或进行桌面实机验证"
 invalidated_by:
   - "presets/manifest.json"
+  - "src/config/commonProbeModels.ts"
+  - "src/config/copilotProviderPresets.ts"
+  - "src-tauri/src/live/project/claude.rs"
+  - "src-tauri/src/proxy/thinking_optimizer.rs"
+  - "src-tauri/src/database/schema.rs"
+  - "src-tauri/src/live/project/agy.rs"
   - "src/config/claudeProviderPresets.ts"
   - "src/config/codexProviderPresets.ts"
   - "src/config/claudeDesktopProviderPresets.ts"
@@ -99,7 +118,7 @@ invalidated_by:
 ### 2.1 功能目标
 - **内置与热更新预设分层**：`src/config/claudeProviderPresets.ts`、`src/config/codexProviderPresets.ts`、`src/config/claudeDesktopProviderPresets.ts` 仅保留官方与 OAuth 预设（其中内置 Claude Code `GitHub Copilot` 与 `Codex` 预设均已移除 `env.ANTHROPIC_MODEL`，完整保留三档 `ANTHROPIC_DEFAULT_{HAIKU,SONNET,OPUS}_MODEL` 与 Codex 272K 窗口配置）；全部 7 条 Flexem 预设（Claude Code 2 条、Codex 2 条、Claude Desktop 3 条）统一由 `presets/manifest.json` 提供并在同步后按既定相对顺序追加到各应用列表末尾。
 - **Flexem 预设模型收口（已移除 `gpt-6.2-astra` 与 `gemini-3.8-flash`）**：
-  - Claude Code `Flexem-GPT`：`stackModels` 依次为 `gpt-6.3-astra`、`gpt-6.2-sol`、`gpt-6-luna`，默认模型为列表首行 `gpt-6.3-astra[1m]`（清单 `2026.12.17.1` 起预设 `env` 不再声明 `ANTHROPIC_MODEL`）；`Flexem-Claude/Gemini/DS` 现有 10 模型（无 `gemini-3.8-flash`），`env` 同样不再声明 `ANTHROPIC_MODEL`，三档 `ANTHROPIC_DEFAULT_*_MODEL` 仍为 `claude-opus-5-5[1m]`。
+  - Claude Code `Flexem-GPT`：`stackModels` 依次为 `gpt-6.3-astra`、`gpt-6.2-sol`、`gpt-6-luna`，默认模型为列表首行 `gpt-6.3-astra[1m]`（清单 `2026.12.17.1` 起预设 `env` 不再声明 `ANTHROPIC_MODEL`）；`Flexem-Claude/Gemini/DS` 现有 10 模型（无 `gemini-3.8-flash`），`env` 同样不再声明 `ANTHROPIC_MODEL`，三档 `ANTHROPIC_DEFAULT_*_MODEL` 在清单 `2026.12.22.1` 中已由 `claude-opus-5-5[1m]` 替换为 `claude-opus-5-6[1m]`。
   - Codex `Flexem-GPT/Gemini/DS(codex)`：`modelCatalog` 移除 `gpt-6.2-astra` 并新增 Helium 后为 10 项，默认 `model = "gpt-6-astra"` 不变；`Flexem-Claude` 保留 3 个 Claude 模型。
   - Claude Desktop `Flexem-GPT`：4 条角色路由映射 3 个 GPT 模型（`claude-opus-5 → gpt-6.3-astra`、`claude-fable-5` / `claude-sonnet-5 → gpt-6.2-sol`、`claude-haiku-4-5 → gpt-6-luna`，已删除冗余 `claude-opus-5-r2`）；`Flexem-Claude` 保留直连 3 条同名路由，`Flexem-Claude/Gemini/DS` 现有 10 条路由（无 `claude-opus-5-r6`）。
 - 在卡片编辑模式提供 `ApplyPresetToEditDialog`，支持选择非官方、非 OAuth 的有效预设条目，并逐项勾选要覆盖的字段组。
@@ -156,7 +175,7 @@ invalidated_by:
 
 ### 6.2 待确认项与残余风险
 - 本文档本次仅完成静态源码与配置核对，未在本轮文档维护会话内直接重跑上述前端/Rust 测试或实机拉取远端清单。
-- 预设列表现为内置基线 + 远端增量合并结果；全新离线客户端在首次拉取清单前无 Flexem 预设，已安装旧客户端若保留旧缓存（如 `2026.12.13.2`），将在后台检查（最长约 20 秒）或手动刷新升级至 `2026.12.19.1` 前短暂保留旧预设条目。
+- 预设列表现为内置基线 + 远端增量合并结果；全新离线客户端在首次拉取清单前无 Flexem 预设，已安装旧客户端若保留旧缓存（如 `2026.12.13.2`），将在后台检查（最长约 20 秒）或手动刷新升级至 `2026.12.22.1` 前短暂保留旧预设条目。
 - `ANTHROPIC_MODEL` 全自动路径取消写入改造：单测、类型检查、全量 `cargo test` 及组件/隔离文件系统效果验证结论见任务归档 `TaskList/20261221-01-Claude取消自动写入ANTHROPIC_MODEL改造/03_收尾汇报.md`（历史前置改造见 `TaskList/20261217-01-预制供应商热更新ANTHROPIC_MODEL删除改造/03_收尾汇报.md`）；未执行打包后 Tauri 桌面 GUI 实机点击验收与真实上游联网 `/v1/models` 拉取验证，且数据库中已保存的旧卡片不会自动迁移（旧卡片原有 `ANTHROPIC_MODEL` 需由用户按需在 JSON 编辑器删除或通过「从预设更新配置」覆盖）。
 
 ## 2026-12-19 增量：Helium 与清单顺序
@@ -168,3 +187,17 @@ invalidated_by:
 - `src-tauri/src/database/schema.rs` 种子价按百万 token：输入 1.50、输出 7.50、缓存读 0.075 美元，缓存写 0。`src-tauri/src/services/usage_stats.rs` 对已知 tiered/effort 后缀回退基础价并统计归组，精确自定义价格优先，未知后缀不误命中。这是本地估算契约，不保证中转实际收费或开通。
 
 本节依据当前源码差异与 `TaskList/20261219-02-CLI副本与模型预设改造/03_收尾汇报.md` 增量维护；本次未重跑测试或构建，归档测试结果不代表真实升级或模型 API 实测，状态保持 `draft`。
+
+## 2026-12-22 增量：Opus 5.6 全功能支持与 Antigravity 边界变更
+
+- **预设清单替换（`2026.12.22.1`）**：`presets/manifest.json` 递增至 `manifestVersion = "2026.12.22.1"`、`updatedAt = "2026-12-22T00:00:00Z"`；4 条 Flexem 预设（Claude Code `Flexem-Claude/Gemini/DS`、Codex `Flexem-Claude`、Claude Desktop `Flexem-Claude` 与 `Flexem-Claude/Gemini/DS`）中的 `claude-opus-5-5` 直接替换为 `claude-opus-5-6`（保留 `[1m]`、顺序、窗口、模态、思考档位及不写 `ANTHROPIC_MODEL`）。
+- **通用能力新增并保留 `claude-opus-5-5` 兼容**：
+  - `src/config/commonProbeModels.ts`：`BUILTIN_VENDOR_MODELS.claude` 首位新增 `"claude-opus-5-6"`。
+  - `src/config/copilotProviderPresets.ts`：`copilotOfficialPreset.models` 新增 `"claude-opus-5.6"`（保留 `"claude-opus-5.5"`）。
+  - `src-tauri/src/live/project/claude.rs`：`POINT_RELEASE_CLIENT_IDS` 在 `"opus-5"/"5"` 前插入 `(PROXY_OPUS_ALIAS, "opus-5", "6", "claude-opus-5-6")`；`src-tauri/src/claude_desktop_config.rs` 补充对应路由发布回归单测。
+  - `src-tauri/src/proxy/thinking_optimizer.rs`：`thinking_cannot_be_disabled` 与 `accepts_unsigned_tool_history` 新增 `"opus-5-6"`（保留 `"opus-5-5"`）。
+  - `src-tauri/src/database/schema.rs`：`model_pricing` 种子表新增 `("claude-opus-5-6", "Claude Opus 5.6", "4", "20", "0.20", "5")`（与 Opus 5.5 同价位；老库通过 `INSERT OR IGNORE` 补齐，保留历史 `claude-opus-5-5`）。
+- **Antigravity 直连保真与代理转换**：直连取消 `DIRECT_EFFORT_MODELS` 强加后缀、保留 `models.list[]` 扩展字段与 OpenAI `/v1` 路径；代理模式新增可选 `gateway.upstreamApiFormat`（`"passthrough"` / `"openai_responses"`）并支持 Chat Completions ↔ Responses 双向转换。详见 [../../agy-route-stack-design-zh.md](../../agy-route-stack-design-zh.md) 文末增量说明及 [./model-connectivity-probe.md](./model-connectivity-probe.md)。
+- **已知上游行为提示**（引自任务归档）：实测 `https://ag.fbox360.com/v1/code/completion/v1/messages` 调用 `claude-opus-5-6` 返回 HTTP 200 但响应体回显模型名为 `claude-sonnet-5-5`（属上游映射策略）；`gemini-helium` 在该中转站返回 HTTP 400（无权访问/未知模型）。
+
+本节依据当前源码差异与 `TaskList/20261222-01-Opus5.6与Antigravity代理改造/03_收尾汇报.md` 增量维护；本次未重跑测试或构建，改动后未进行真实线上中转联调或 Tauri 桌面 GUI 实机验收，状态保持 `draft`。

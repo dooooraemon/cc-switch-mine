@@ -1886,6 +1886,9 @@ impl RequestForwarder {
                 self.apply_media_prevention(&mut mapped_body, provider);
             }
         }
+        let agy_chat_to_responses = matches!(app_type, AppType::Agy)
+            && super::providers::agy::should_convert_chat_to_responses(provider, endpoint);
+
         let needs_transform = match resolved_claude_api_format.as_deref() {
             Some(api_format) => super::providers::claude_api_format_needs_transform(api_format),
             None => adapter.needs_transform(provider),
@@ -1958,7 +1961,21 @@ impl RequestForwarder {
                 "/chat/completions" | "/responses" | "/responses/compact"
             );
 
-        let url = if matches!(resolved_claude_api_format.as_deref(), Some("gemini_native"))
+        let url = if agy_chat_to_responses {
+            let raw_base = provider
+                .settings_config
+                .pointer("/env/GOOGLE_GEMINI_BASE_URL")
+                .and_then(Value::as_str)
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .ok_or_else(|| {
+                    ProxyError::ConfigError(
+                        "Antigravity OpenAI Responses upstream requires GOOGLE_GEMINI_BASE_URL"
+                            .into(),
+                    )
+                })?;
+            super::providers::agy::resolve_responses_url(raw_base, passthrough_query.as_deref())
+        } else if matches!(resolved_claude_api_format.as_deref(), Some("gemini_native"))
             || codex_responses_to_gemini_native
         {
             super::gemini_url::resolve_gemini_native_url(
@@ -2012,7 +2029,9 @@ impl RequestForwarder {
         let mut codex_anthropic_one_m = false;
 
         // 转换请求体（如果需要）
-        let mut request_body = if codex_responses_to_chat {
+        let mut request_body = if agy_chat_to_responses {
+            super::providers::transform_agy_responses::chat_completions_to_responses(mapped_body)?
+        } else if codex_responses_to_chat {
             let mut mapped_body = mapped_body;
             let explicit_prompt_cache_key = mapped_body
                 .get("prompt_cache_key")
@@ -2329,6 +2348,22 @@ impl RequestForwarder {
             self.apply_media_prevention(&mut request_body, provider);
         }
 
+        // Antigravity 普通 Chat 透传分支：对 Gemini 模型清洗工具 schema 中的非字符串 enum。
+        if matches!(app_type, AppType::Agy)
+            && !agy_chat_to_responses
+            && split_endpoint_and_query(&effective_endpoint).0 == "/v1/chat/completions"
+        {
+            let gemini_schema_tools =
+                super::providers::transform_codex_chat_gemini_schema::adapt_chat_tools_for_gemini(
+                    &mut request_body,
+                );
+            if gemini_schema_tools > 0 {
+                log::debug!(
+                    "[Agy] Dropped non-string enums from {gemini_schema_tools} tool schema(s) for a Gemini model"
+                );
+            }
+        }
+
         // 过滤私有参数（以 `_` 开头的字段），防止内部信息泄露到上游
         // 默认使用空白名单，过滤所有 _ 前缀字段
         let mut filtered_body = request_body;
@@ -2368,6 +2403,7 @@ impl RequestForwarder {
         };
         // 还原响应要读正文，压缩过的上游响应省得再解一遍。
         let force_identity_encoding = needs_transform
+            || agy_chat_to_responses
             || codex_responses_to_chat
             || codex_responses_to_anthropic
             || codex_responses_to_gemini_native

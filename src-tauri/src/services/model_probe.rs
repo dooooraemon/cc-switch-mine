@@ -133,18 +133,9 @@ pub fn build_probe_url(
                 Ok(format!("{base}/chat/completions"))
             }
         }
-        ProbeProtocol::OpenAiResponses => {
-            if base.ends_with("/responses") {
-                return Ok(base.to_string());
-            }
-            if base.ends_with("/v1") {
-                Ok(format!("{base}/responses"))
-            } else if is_origin_only_url(base) {
-                Ok(format!("{base}/v1/responses"))
-            } else {
-                Ok(format!("{base}/responses"))
-            }
-        }
+        ProbeProtocol::OpenAiResponses => Ok(
+            crate::proxy::providers::agy::resolve_responses_url(raw, None),
+        ),
         ProbeProtocol::GeminiNative => {
             if base.contains(":generateContent") || base.contains(":streamGenerateContent") {
                 return Ok(base.to_string());

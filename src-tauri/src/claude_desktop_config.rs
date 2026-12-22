@@ -2549,6 +2549,70 @@ mod tests {
     }
 
     #[test]
+    fn claude_desktop_proxy_publishes_catalog_id_for_opus_5_6() {
+        let route = |model: &str| ClaudeDesktopModelRoute {
+            model: model.to_string(),
+            label_override: None,
+            supports_1m: None,
+        };
+        let mut provider = proxy_provider("proxy");
+        provider
+            .meta
+            .as_mut()
+            .expect("meta")
+            .claude_desktop_model_routes = std::collections::HashMap::from([
+            ("claude-opus-5".to_string(), route("claude-opus-5.6")),
+            ("claude-sonnet-5".to_string(), route("claude-sonnet-5.5")),
+        ]);
+
+        let names = |provider: &Provider| -> Vec<String> {
+            proxy_model_routes(provider)
+                .expect("routes")
+                .into_iter()
+                .map(|route| route.route_id)
+                .collect()
+        };
+        assert_eq!(names(&provider), ["claude-sonnet-5-5", "claude-opus-5-6"]);
+        let models = model_list_response(&provider).expect("model list");
+        assert_eq!(models["data"][1]["id"], json!("claude-opus-5-6"));
+        assert_eq!(
+            models["data"][1]["description"],
+            json!("Proxy · claude-opus-5.6")
+        );
+
+        for requested in [
+            "claude-opus-5-6",
+            "claude-opus-5",
+            "claude-opus-5-6-20261201[1m]",
+        ] {
+            let mapped =
+                map_proxy_request_model(json!({ "model": requested }), &provider).expect(requested);
+            assert_eq!(mapped["model"], json!("claude-opus-5.6"), "{requested}");
+        }
+
+        // 用户显式配了 claude-opus-5-6 这条路由时，原键不换名，两条各走各的。
+        provider
+            .meta
+            .as_mut()
+            .expect("meta")
+            .claude_desktop_model_routes
+            .insert(
+                "claude-opus-5-6".to_string(),
+                route("claude-opus-5-6-thinking"),
+            );
+        assert_eq!(
+            names(&provider),
+            ["claude-sonnet-5-5", "claude-opus-5", "claude-opus-5-6"]
+        );
+        let mapped = map_proxy_request_model(json!({ "model": "claude-opus-5" }), &provider)
+            .expect("original key");
+        assert_eq!(mapped["model"], json!("claude-opus-5.6"));
+        let explicit = map_proxy_request_model(json!({ "model": "claude-opus-5-6" }), &provider)
+            .expect("explicit key");
+        assert_eq!(explicit["model"], json!("claude-opus-5-6-thinking"));
+    }
+
+    #[test]
     fn claude_desktop_proxy_publishes_catalog_ids_for_point_release_targets() {
         let route = |model: &str| ClaudeDesktopModelRoute {
             model: model.to_string(),

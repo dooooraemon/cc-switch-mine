@@ -1931,6 +1931,8 @@ impl Database {
                 "1.00",
                 "12.50",
             ),
+            // Claude Opus 5.6（与 Opus 5.5 同价位；缓存读 0.05x = $0.20）
+            ("claude-opus-5-6", "Claude Opus 5.6", "4", "20", "0.20", "5"),
             // Claude Opus 5.5（2026-09-23 发布；缓存读为 0.05x = $0.20，非常规 0.1x 的
             // $0.40，也非 Opus 5 的 $0.50；fast mode $8/$40 不入表）
             ("claude-opus-5-5", "Claude Opus 5.5", "4", "20", "0.20", "5"),

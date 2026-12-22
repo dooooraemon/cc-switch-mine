@@ -14,7 +14,8 @@ use crate::error::AppError;
 use crate::live::engine::LiveFile;
 use crate::live::patch::{LivePatch, WholeFile};
 use crate::live::project::agy::{
-    direct_patch, AgyProjection, EFFORT_LEVELS, WIRE_GENAI, WIRE_OPENAI,
+    direct_patch, AgyProjection, EFFORT_LEVELS, UPSTREAM_API_FORMAT_PASSTHROUGH,
+    UPSTREAM_API_FORMAT_RESPONSES, WIRE_GENAI, WIRE_OPENAI,
 };
 use crate::mode::operation::{AppWrite, FileChange, OperationReport};
 use crate::mode::state::{op, PendingTarget};
@@ -533,9 +534,24 @@ pub(crate) fn validate_gateway_options(
         Value::String(text) if !text.chars().any(char::is_control) => Ok(()),
         _ => Err(invalid(what)),
     };
-    for key in ["wireProtocol", "defaultModel", "caCertPath"] {
+    for key in ["wireProtocol", "upstreamApiFormat", "defaultModel", "caCertPath"] {
         if let Some(value) = options.get(key) {
             single_line(value, key)?;
+        }
+    }
+    match options
+        .get("upstreamApiFormat")
+        .and_then(Value::as_str)
+        .map(str::trim)
+    {
+        None
+        | Some("")
+        | Some(UPSTREAM_API_FORMAT_PASSTHROUGH)
+        | Some(UPSTREAM_API_FORMAT_RESPONSES) => {}
+        Some(_) => {
+            return Err(invalid(
+                "upstreamApiFormat must be passthrough or openai_responses",
+            ))
         }
     }
     match options
@@ -665,6 +681,38 @@ fn validate_model_options(value: Option<&Value>) -> Result<(), AppError> {
                     model,
                     "图片输入开关格式不对",
                     "supportsImages must be a boolean",
+                ))
+            }
+        }
+        match options.get("provider") {
+            None | Some(Value::Null) => {}
+            Some(Value::String(text)) if !text.chars().any(char::is_control) => {}
+            Some(_) => {
+                return Err(invalid(
+                    model,
+                    "provider 字段必须是单行字符串",
+                    "provider must be a single-line string",
+                ))
+            }
+        }
+        match options.get("thinkingBudget") {
+            None | Some(Value::Null) => {}
+            Some(value) if value.as_i64().is_some_and(|budget| budget >= -1) => {}
+            Some(_) => {
+                return Err(invalid(
+                    model,
+                    "thinkingBudget 必须是 -1 或非负整数",
+                    "thinkingBudget must be -1 or a non-negative integer",
+                ))
+            }
+        }
+        match options.get("supportsThoughtCirculation") {
+            None | Some(Value::Null) | Some(Value::Bool(_)) => {}
+            Some(_) => {
+                return Err(invalid(
+                    model,
+                    "supportsThoughtCirculation 必须是布尔值",
+                    "supportsThoughtCirculation must be a boolean",
                 ))
             }
         }
@@ -832,6 +880,18 @@ mod tests {
         assert!(!check(json!({"supportsThinking": "yes"})));
         assert!(check(json!({"supportsImages": true})));
         assert!(!check(json!({"supportsImages": "yes"})));
+        assert!(check(json!({
+            "provider": "google",
+            "thinkingBudget": 16384,
+            "supportsThoughtCirculation": true
+        })));
+        assert!(check(json!({"thinkingBudget": -1})));
+        assert!(check(json!({"thinkingBudget": 0})));
+        assert!(!check(json!({"thinkingBudget": -2})));
+        assert!(!check(json!({"thinkingBudget": "8192"})));
+        assert!(!check(json!({"provider": "google\nline"})));
+        assert!(!check(json!({"provider": 123})));
+        assert!(!check(json!({"supportsThoughtCirculation": "yes"})));
         assert!(check(json!({"effortVariants": ["low", "max"]})));
         assert!(!check(json!({"effortVariants": ["ultra"]})));
         assert!(check(
@@ -847,5 +907,23 @@ mod tests {
         let mut row = provider("Relay");
         row.settings_config["env"]["GEMINI_API_KEY"] = json!("bad\nkey");
         assert!(live_settings(&row).is_err());
+    }
+
+    #[test]
+    fn agy_validates_upstream_api_format() {
+        let check = |format: Value| {
+            let mut row = provider("Relay");
+            row.settings_config["env"] =
+                json!({"GEMINI_API_KEY": "fixture", "GOOGLE_GEMINI_BASE_URL": "https://r.test/v1/codex"});
+            row.settings_config["gateway"] =
+                json!({"wireProtocol": "openai", "upstreamApiFormat": format});
+            live_settings(&row).is_ok()
+        };
+        assert!(check(Value::Null));
+        assert!(check(json!("")));
+        assert!(check(json!("passthrough")));
+        assert!(check(json!("openai_responses")));
+        assert!(!check(json!("anthropic")));
+        assert!(!check(json!(123)));
     }
 }

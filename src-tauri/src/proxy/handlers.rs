@@ -35,16 +35,16 @@ use super::{
         },
         streaming_gemini::create_anthropic_sse_stream_from_gemini,
         streaming_responses::create_anthropic_sse_stream_from_responses_with_web_search_options,
-        transform, transform_codex_anthropic, transform_codex_chat, transform_codex_gemini,
-        transform_codex_responses_namespace, transform_codex_responses_xai_sanitize,
-        transform_gemini, transform_responses,
+        transform, transform_agy_responses, transform_codex_anthropic, transform_codex_chat,
+        transform_codex_gemini, transform_codex_responses_namespace,
+        transform_codex_responses_xai_sanitize, transform_gemini, transform_responses,
     },
     response_processor::{
         create_logged_passthrough_stream_with_model_rewrite,
         create_logged_passthrough_stream_with_terminal_hook, create_usage_collector,
-        process_response, read_decoded_body, strip_entity_headers_for_rebuilt_body,
-        strip_hop_by_hop_response_headers, terminal_value_response_succeeded,
-        usage_logging_enabled, SseUsageCollector,
+        is_sse_response, process_response, read_decoded_body,
+        strip_entity_headers_for_rebuilt_body, strip_hop_by_hop_response_headers,
+        terminal_value_response_succeeded, usage_logging_enabled, SseUsageCollector,
     },
     server::ProxyState,
     sse::{strip_sse_field, SseBlocks},
@@ -3155,12 +3155,108 @@ pub async fn handle_agy(
     ctx.provider = result.provider;
     let response = result.response;
 
+    if crate::proxy::providers::agy::should_convert_chat_to_responses(&ctx.provider, path) {
+        return handle_agy_responses_to_chat_transform(
+            response,
+            &ctx,
+            &state,
+            is_stream,
+            connection_guard,
+        )
+        .await;
+    }
+
     let parser = if genai {
         &GEMINI_PARSER_CONFIG
     } else {
         &OPENAI_PARSER_CONFIG
     };
     process_response(response, &ctx, &state, parser, is_stream, connection_guard).await
+}
+
+async fn handle_agy_responses_to_chat_transform(
+    response: super::hyper_client::ProxyResponse,
+    ctx: &RequestContext,
+    state: &ProxyState,
+    is_stream: bool,
+    connection_guard: Option<ActiveConnectionGuard>,
+) -> Result<axum::response::Response, ProxyError> {
+    if !response.status().is_success() {
+        return process_response(
+            response,
+            ctx,
+            state,
+            &OPENAI_PARSER_CONFIG,
+            false,
+            connection_guard,
+        )
+        .await;
+    }
+
+    let (response, mut terminal_hook) = response.take_success_terminal_hook();
+    if is_sse_response(&response, is_stream) && !response.is_json() {
+        let upstream = response
+            .bytes_stream()
+            .map(|item| item.map_err(std::io::Error::other));
+        let sse_stream = transform_agy_responses::create_chat_sse_stream_from_responses(upstream);
+        let logged_stream = create_logged_passthrough_stream_with_terminal_hook(
+            sse_stream,
+            ctx.tag,
+            None,
+            ctx.streaming_timeout_config(),
+            connection_guard,
+            terminal_hook,
+        );
+        return axum::response::Response::builder()
+            .status(StatusCode::OK)
+            .header(
+                axum::http::header::CONTENT_TYPE,
+                axum::http::HeaderValue::from_static("text/event-stream"),
+            )
+            .header(
+                axum::http::header::CACHE_CONTROL,
+                axum::http::HeaderValue::from_static("no-cache"),
+            )
+            .body(axum::body::Body::from_stream(logged_stream))
+            .map_err(|e| ProxyError::Internal(format!("Failed to build Agy SSE response: {e}")));
+    }
+
+    let _connection_guard = connection_guard;
+    let body_timeout =
+        if ctx.app_config.auto_failover_enabled && ctx.app_config.non_streaming_timeout > 0 {
+            std::time::Duration::from_secs(ctx.app_config.non_streaming_timeout as u64)
+        } else {
+            std::time::Duration::ZERO
+        };
+    let (mut response_headers, status, bytes) =
+        read_decoded_body(response, ctx.tag, body_timeout).await?;
+    let parsed: Value = serde_json::from_slice(&bytes)
+        .map_err(|e| ProxyError::TransformError(format!("Failed to parse Responses body: {e}")))?;
+    let successful_terminal = terminal_value_response_succeeded(&parsed);
+    let chat_body = transform_agy_responses::responses_to_chat_completions(parsed)?;
+    let response_bytes = serde_json::to_vec(&chat_body).map_err(|e| {
+        ProxyError::TransformError(format!("Failed to serialize Chat Completions body: {e}"))
+    })?;
+    if successful_terminal {
+        if let Some(hook) = terminal_hook.take() {
+            hook().await;
+        }
+    }
+
+    strip_entity_headers_for_rebuilt_body(&mut response_headers);
+    strip_hop_by_hop_response_headers(&mut response_headers);
+    response_headers.remove(axum::http::header::CONTENT_TYPE);
+    let mut builder = axum::response::Response::builder().status(status);
+    for (key, value) in response_headers.iter() {
+        builder = builder.header(key, value);
+    }
+    builder = builder.header(
+        axum::http::header::CONTENT_TYPE,
+        axum::http::HeaderValue::from_static("application/json"),
+    );
+    builder
+        .body(axum::body::Body::from(response_bytes))
+        .map_err(|e| ProxyError::Internal(format!("Failed to build Agy JSON response: {e}")))
 }
 
 /// Antigravity 的聚合模型（`mode::stack`）：请求带 `ccs-<key>--<模型>` 时查出成员，把路径
@@ -7243,5 +7339,331 @@ mod stack_tests {
         );
 
         server_task.abort();
+    }
+
+    #[tokio::test]
+    #[serial_test::serial]
+    async fn handle_agy_bridges_openai_chat_to_responses_stream_and_json() {
+        use axum::routing::post;
+        use std::sync::Mutex;
+
+        let _ = rustls::crypto::ring::default_provider().install_default();
+        let _home = crate::test_support::TestHome::new();
+        let captured: Arc<Mutex<Vec<(String, Value)>>> = Arc::new(Mutex::new(Vec::new()));
+        let captured_server = Arc::clone(&captured);
+
+        let mock = axum::Router::new().route(
+            "/v1/codex/responses",
+            post(move |Json(payload): Json<Value>| {
+                let captured_server = Arc::clone(&captured_server);
+                async move {
+                    let is_stream = payload.get("stream").and_then(Value::as_bool) == Some(true);
+                    let model = payload
+                        .get("model")
+                        .and_then(Value::as_str)
+                        .unwrap_or("")
+                        .to_string();
+                    captured_server
+                        .lock()
+                        .unwrap()
+                        .push(("/v1/codex/responses".to_string(), payload));
+                    if model == "gpt-6.3-astra" && is_stream {
+                        // 上游忽略 stream: true 直接返回 JSON
+                        return axum::response::Response::builder()
+                            .status(StatusCode::OK)
+                            .header("content-type", "application/json")
+                            .body(axum::body::Body::from(
+                                json!({
+                                    "id": "resp_json_fallback",
+                                    "model": model,
+                                    "status": "completed",
+                                    "output": [{
+                                        "type": "message",
+                                        "content": [{ "type": "output_text", "text": "json-ok" }]
+                                    }],
+                                    "usage": { "input_tokens": 3, "output_tokens": 4 }
+                                })
+                                .to_string(),
+                            ))
+                            .unwrap();
+                    }
+                    if is_stream {
+                        // SSE 故意省略 event: 行，验证从 JSON type 回落识别。
+                        let sse = concat!(
+                            "data: {\"type\":\"response.created\",\"response\":{\"id\":\"resp_s1\",\"model\":\"gemini-4-carbon\",\"created_at\":1}}\n\n",
+                            "data: {\"type\":\"response.reasoning_summary_text.delta\",\"delta\":\"think\"}\n\n",
+                            "data: {\"type\":\"response.output_text.delta\",\"delta\":\"pong\"}\n\n",
+                            "data: {\"type\":\"response.completed\",\"response\":{\"status\":\"completed\",\"usage\":{\"input_tokens\":10,\"output_tokens\":2}}}\n\n",
+                        );
+                        return axum::response::Response::builder()
+                            .status(StatusCode::OK)
+                            .header("content-type", "text/event-stream")
+                            .body(axum::body::Body::from(sse))
+                            .unwrap();
+                    }
+                    axum::response::Response::builder()
+                        .status(StatusCode::OK)
+                        .header("content-type", "application/json")
+                        .body(axum::body::Body::from(
+                            json!({
+                                "id": "resp_ns1",
+                                "model": model,
+                                "status": "completed",
+                                "output": [
+                                    { "type": "reasoning", "summary": [{ "type": "summary_text", "text": "plan" }] },
+                                    { "type": "function_call", "call_id": "call_1", "name": "create_worktree", "arguments": "{\"allowAsync\":true}" }
+                                ],
+                                "usage": { "input_tokens": 11, "output_tokens": 5 }
+                            })
+                            .to_string(),
+                        ))
+                        .unwrap()
+                }
+            }),
+        );
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let server_task = tokio::spawn(async move {
+            let _ = axum::serve(listener, mock).await;
+        });
+
+        let state = proxy_state();
+        let provider = crate::provider::Provider::with_id(
+            "agy-resp".into(),
+            "Agy Responses".into(),
+            json!({
+                "env": {
+                    "GEMINI_API_KEY": "fixture-key",
+                    "GOOGLE_GEMINI_BASE_URL": format!("http://{addr}/v1/codex")
+                },
+                "gateway": {
+                    "wireProtocol": "openai",
+                    "upstreamApiFormat": "openai_responses"
+                }
+            }),
+            None,
+        );
+        state.db.save_provider(&AppType::Agy, &provider).unwrap();
+        state
+            .db
+            .set_current_provider(&AppType::Agy, "agy-resp")
+            .unwrap();
+        state.current_providers.write().await.insert(
+            AppType::Agy.as_str().to_string(),
+            ("agy-resp".to_string(), "fixture-key".to_string()),
+        );
+        let make_chat_req = |body: Value| {
+            axum::http::Request::builder()
+                .method("POST")
+                .uri("/agy/v1/chat/completions")
+                .header("content-type", "application/json")
+                .body(axum::body::Body::from(body.to_string()))
+                .unwrap()
+        };
+
+        // 1) 流式 + 变体档位 + Gemini 非字符串 enum 清洗
+        let stream_resp = handle_agy(
+            State(state.clone()),
+            "/agy/v1/chat/completions".parse().unwrap(),
+            make_chat_req(json!({
+                "model": "gemini-4-carbon@effort-medium",
+                "stream": true,
+                "messages": [{ "role": "user", "content": "hi" }],
+                "tools": [{
+                    "type": "function",
+                    "function": {
+                        "name": "create_worktree",
+                        "parameters": {
+                            "type": "object",
+                            "properties": { "allowAsync": { "type": "boolean", "enum": [true] } }
+                        }
+                    }
+                }]
+            })),
+        )
+        .await
+        .unwrap();
+        assert_eq!(stream_resp.status(), StatusCode::OK);
+        assert_eq!(
+            stream_resp
+                .headers()
+                .get("content-type")
+                .and_then(|v| v.to_str().ok()),
+            Some("text/event-stream")
+        );
+        let sse_bytes = stream_resp.into_body().collect().await.unwrap().to_bytes();
+        let sse_text = String::from_utf8(sse_bytes.to_vec()).unwrap();
+        assert!(sse_text.contains("\"reasoning_content\":\"think\""));
+        assert!(sse_text.contains("\"content\":\"pong\""));
+        assert!(sse_text.contains("\"prompt_tokens\":10"));
+        assert!(sse_text.ends_with("data: [DONE]\n\n"));
+
+        // 2) 非流式 + 工具调用返回
+        let json_resp = handle_agy(
+            State(state.clone()),
+            "/agy/v1/chat/completions".parse().unwrap(),
+            make_chat_req(json!({
+                "model": "gemini-4-neon@effort-xhigh",
+                "stream": false,
+                "messages": [{ "role": "user", "content": "go" }]
+            })),
+        )
+        .await
+        .unwrap();
+        let (status, body) = json_of(json_resp).await;
+        assert_eq!(status, StatusCode::OK);
+        assert_eq!(body["choices"][0]["finish_reason"], "tool_calls");
+        assert_eq!(body["choices"][0]["message"]["reasoning_content"], "plan");
+        assert_eq!(
+            body["choices"][0]["message"]["tool_calls"][0]["function"]["name"],
+            "create_worktree"
+        );
+        assert_eq!(body["usage"]["prompt_tokens"], 11);
+
+        // 3) stream: true 但上游返回 JSON -> 按非流式 JSON 转换返回
+        let fallback_resp = handle_agy(
+            State(state),
+            "/agy/v1/chat/completions".parse().unwrap(),
+            make_chat_req(json!({
+                "model": "gpt-6.3-astra@effort-low",
+                "stream": true,
+                "messages": [{ "role": "user", "content": "test" }]
+            })),
+        )
+        .await
+        .unwrap();
+        assert_eq!(
+            fallback_resp
+                .headers()
+                .get("content-type")
+                .and_then(|v| v.to_str().ok()),
+            Some("application/json")
+        );
+        let (fb_status, fb_body) = json_of(fallback_resp).await;
+        assert_eq!(fb_status, StatusCode::OK);
+        assert_eq!(fb_body["choices"][0]["message"]["content"], "json-ok");
+
+        let sent = captured.lock().unwrap();
+        assert_eq!(sent.len(), 3);
+        assert_eq!(sent[0].0, "/v1/codex/responses");
+        assert_eq!(sent[0].1["model"], "gemini-4-carbon");
+        assert_eq!(sent[0].1["reasoning"]["effort"], "medium");
+        assert!(sent[0].1["tools"][0]["parameters"]["properties"]["allowAsync"]
+            .get("enum")
+            .is_none());
+        assert_eq!(sent[1].1["model"], "gemini-4-neon");
+        assert_eq!(sent[1].1["reasoning"]["effort"], "xhigh");
+        assert_eq!(sent[2].1["model"], "gpt-6.3-astra");
+        assert_eq!(sent[2].1["reasoning"]["effort"], "low");
+
+        server_task.abort();
+    }
+
+    #[tokio::test]
+    async fn handle_agy_responses_non_stream_terminal_hook_requires_successful_terminal() {
+        use std::sync::atomic::{AtomicBool, Ordering};
+
+        let state = proxy_state();
+        let provider = crate::provider::Provider::with_id(
+            "agy-resp".to_string(),
+            "Agy Responses".to_string(),
+            json!({
+                "env": {
+                    "GEMINI_API_KEY": "fixture-key",
+                    "GOOGLE_GEMINI_BASE_URL": "https://ag.fbox360.com/v1/codex"
+                },
+                "gateway": {
+                    "wireProtocol": "openai",
+                    "upstreamApiFormat": "openai_responses"
+                }
+            }),
+            None,
+        );
+        let ctx = RequestContext::new(
+            &state,
+            &json!({ "model": "gemini-4-neon", "stream": false }),
+            &axum::http::HeaderMap::new(),
+            AppType::Agy,
+            "Agy",
+            "agy",
+            Some(crate::mode::stack::StackTarget {
+                provider,
+                upstream_model: "gemini-4-neon".to_string(),
+                original_model: "gemini-4-neon".to_string(),
+            }),
+        )
+        .await
+        .unwrap();
+        for (name, body, expected_fired) in [
+            (
+                "http_200_with_error",
+                json!({
+                    "id": "resp_err",
+                    "model": "gemini-4-neon",
+                    "status": "completed",
+                    "error": { "message": "upstream failure" },
+                    "output": [{
+                        "type": "message",
+                        "content": [{ "type": "output_text", "text": "partial" }]
+                    }]
+                }),
+                false,
+            ),
+            (
+                "http_200_with_failed_status",
+                json!({
+                    "id": "resp_failed",
+                    "model": "gemini-4-neon",
+                    "status": "failed",
+                    "output": [{
+                        "type": "message",
+                        "content": [{ "type": "output_text", "text": "partial" }]
+                    }]
+                }),
+                false,
+            ),
+            (
+                "http_200_completed",
+                json!({
+                    "id": "resp_ok",
+                    "model": "gemini-4-neon",
+                    "status": "completed",
+                    "output": [{
+                        "type": "message",
+                        "content": [{ "type": "output_text", "text": "done" }]
+                    }]
+                }),
+                true,
+            ),
+        ] {
+            let fired = Arc::new(AtomicBool::new(false));
+            let hook_flag = Arc::clone(&fired);
+            let mut headers = axum::http::HeaderMap::new();
+            headers.insert(
+                axum::http::header::CONTENT_TYPE,
+                axum::http::HeaderValue::from_static("application/json"),
+            );
+            let response = super::super::hyper_client::ProxyResponse::buffered(
+                StatusCode::OK,
+                headers,
+                Bytes::from(body.to_string()),
+            )
+            .with_success_terminal_hook(Box::new(move || {
+                Box::pin(async move {
+                    hook_flag.store(true, Ordering::SeqCst);
+                })
+            }));
+
+            let out =
+                handle_agy_responses_to_chat_transform(response, &ctx, &state, false, None)
+                    .await
+                    .unwrap();
+            assert_eq!(out.status(), StatusCode::OK, "{name}");
+            assert_eq!(
+                fired.load(Ordering::SeqCst),
+                expected_fired,
+                "terminal_hook mismatch for case {name}"
+            );
+        }
     }
 }

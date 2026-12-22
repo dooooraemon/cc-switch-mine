@@ -1146,6 +1146,32 @@ fn model_pricing_seed_includes_claude_5_1_and_standard_sonnet_5_prices() {
 }
 
 #[test]
+fn model_pricing_seed_includes_claude_opus_5_6() {
+    let db = Database::memory().expect("create memory db");
+    let conn = db.conn.lock().expect("lock conn");
+
+    let price: (String, String, String, String) = conn
+        .query_row(
+            "SELECT input_cost_per_million, output_cost_per_million,
+                    cache_read_cost_per_million, cache_creation_cost_per_million
+             FROM model_pricing WHERE model_id = 'claude-opus-5-6'",
+            [],
+            |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?)),
+        )
+        .expect("query Opus 5.6 price");
+
+    assert_eq!(
+        price,
+        (
+            "4".to_string(),
+            "20".to_string(),
+            "0.20".to_string(),
+            "5".to_string(),
+        )
+    );
+}
+
+#[test]
 fn model_pricing_seed_includes_claude_opus_5_5() {
     let db = Database::memory().expect("create memory db");
     let conn = db.conn.lock().expect("lock conn");

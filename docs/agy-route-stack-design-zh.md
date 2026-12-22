@@ -1,6 +1,8 @@
 # Antigravity 的路由模式和聚合模式（设计稿）
 
 > 状态：四期都已写完并提交。基于 agy CLI 1.5.20 / 桌面版 2.36.0 的实测，以及本仓 Claude Code、Codex、Claude Desktop 的路由和 Stack 实现（`mode/controller.rs`、`mode/stack.rs`、`mode/contract.rs`、`proxy/handlers.rs`）。2026-11-29 跑过一轮实测，结果见文末「实测结果」，正文已按结果改过；还剩一项没测成。
+>
+> **2026-12-22 增量提示**：关于直连后缀展开、OpenAI `/v1` 路径保留、`models.list[]` 扩展字段保真以及代理模式可选 OpenAI Responses 协议转换等部分历史约定已调整，详见文末「2026-12-22 增量变更说明」。
 
 ## 一句话
 
@@ -215,3 +217,18 @@ CLI 用沙箱（`--gemini_dir` 指向只拷贝不链接的目录，加假 `open`
 - 强度变体的标记字符用 `@`（实测 agy 原样发出）。
 - 带 `caCertPath` 的卡第一版只能直连。
 - openai 路由的成功请求：代理不记，只靠会话导入（不做时间线）。代价是这部分用量看不出是哪家供应商。
+
+## 2026-12-22 增量变更说明（覆盖上文部分历史约定）
+
+以下增量依据 `TaskList/20261222-01-Opus5.6与Antigravity代理改造/` 与当前源码记录，不重写上文历史正文：
+
+1. **直连配置保真与取消强制后缀**（`src-tauri/src/live/project/agy.rs`、`src-tauri/src/agy_config.rs`、`src-tauri/src/services/provider/agy_direct.rs`）：
+   - 直连模式下 `models_block` 不再展开带 `-low/-medium/-high/-xhigh` 后缀的条目，始终输出裸 `modelId` 与 `defaultModelId`（代理/路由模式继续按 `effortVariants` 展开 `@effort-<level>`）。
+   - `model_entry` 与 `read_gateway_settings` 双向无损保留 `models.list[]` 中的扩展字段（如 `provider`、`thinkingBudget`、`supportsThoughtCirculation`）；`supportsThinking` 仍仅在 `true` 时写入。
+   - `AgyProjection::of` 对 `WIRE_OPENAI` 直连保留用户路径（含末尾 `/v1`，仅去首尾空白与末尾 `/`）；`WIRE_GENAI` 维持剥离 `/v1beta` / `/v1` 的规则。
+2. **代理模式新增可选 OpenAI Chat ↔ Responses 双向转换**（`src-tauri/src/proxy/providers/transform_agy_responses.rs`、`src-tauri/src/proxy/providers/agy.rs`、`src-tauri/src/proxy/forwarder.rs`、`src-tauri/src/proxy/handlers.rs`）：
+   - 覆盖上文“代理不转格式”的旧限制：在 `gateway.wireProtocol == "openai"` 时新增可选 `gateway.upstreamApiFormat`（`"passthrough"` 默认 / `"openai_responses"`）；仅当 `should_convert_chat_to_responses` 为真（`openai` + `openai_responses` + `/v1/chat/completions`）时触发流式/非流式双向转换（使用 `chat_completions_to_responses`、`responses_to_chat_completions`、`create_chat_sse_stream_from_responses`），并与模型探测共用 `resolve_responses_url`。
+   - 非流式 Responses 转换在触发 `terminal_hook` 前通过 `terminal_value_response_succeeded` 门控；普通 Antigravity OpenAI Chat 透传分支亦补齐 `adapt_chat_tools_for_gemini` 对 Gemini 工具 schema 非字符串 enum 的清洗。
+3. **前端保真编辑与模型探测对齐**（`src/components/providers/forms/AgyGatewayFields.tsx`、`ProviderForm.tsx`、`hooks/useAgyLiveConfig.ts`、`src-tauri/src/commands/model_probe.rs`、`src-tauri/src/services/model_probe.rs`）：
+   - 新增 `upstreamApiFormat` 下拉选项、`mergeAgyModelsFromLiveConfig`（保留非法/空串上限触发校验、`extra` 整体替换、无变化保引用）、`buildAgyDraftRow`、`agyModelMetaBackupRef` 与 `markProjectedDraft`，消除底部 JSON 编辑器 300ms 重投影覆写竞态；非官方 Agy 卡片始终渲染 `AgyConfigEditor`。
+   - `extract_provider_probe_target` 的 `AppType::Agy` 分支按实际 `wireProtocol` 与 `upstreamApiFormat` 返回 `gemini_native` / `openai_chat` / `openai_responses`，`build_probe_url` 复用 `resolve_responses_url`。

@@ -28,6 +28,7 @@ const KNOWN_VENDORS: ProbeVendorId[] = ["claude", "gpt", "gemini", "deepseek"];
 
 const BUILTIN_VENDOR_MODELS: Record<ProbeVendorId, string[]> = {
   claude: [
+    "claude-opus-5-6",
     "claude-opus-4-6",
     "claude-sonnet-4-6",
     "claude-haiku-4-5",

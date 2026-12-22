@@ -205,6 +205,24 @@ describe("effective preset registry", () => {
 });
 
 describe("common probe model groups", () => {
+  it("includes Opus 5.6 without a remote manifest and deduplicates remote candidates", () => {
+    resetRemotePresetsStore();
+    const opus56 = () =>
+      getCommonProbeModelGroups()
+        .flatMap((group) => group.models)
+        .filter((model) => model === "claude-opus-5-6");
+    expect(opus56()).toEqual(["claude-opus-5-6"]);
+    setRemotePresetsPayload(
+      makePayload({
+        schemaVersion: 1,
+        manifestVersion: "2026.12.22.1",
+        commonProbeModels: {
+          claude: ["claude-opus-5-6", "claude-opus-5-6[1m]"],
+        },
+      }),
+    );
+    expect(opus56()).toEqual(["claude-opus-5-6"]);
+  });
   it("includes Helium without a remote manifest and deduplicates remote candidates", () => {
     resetRemotePresetsStore();
     const helium = () =>

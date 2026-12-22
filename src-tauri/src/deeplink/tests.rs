@@ -1094,7 +1094,7 @@ fn agy_deeplink_fills_in_gemini_4_options() {
             .settings_config["gateway"]
             .clone()
     };
-    // 只写 model：和选预设一样补上上下文和思考等级，直连发布成各档
+    // 只写 model：补上上下文和思考等级；直连保持裸 ID，路由模式才展开变体。
     let neon = gateway("gemini-4-neon");
     let options = &neon["modelOptions"]["gemini-4-neon"];
     assert_eq!(
@@ -1104,9 +1104,10 @@ fn agy_deeplink_fills_in_gemini_4_options() {
     assert_eq!(options["maxTokens"], 1048576);
     let row = json!({"env": {"GEMINI_API_KEY": "fixture"}, "gateway": neon});
     let projection = crate::live::project::agy::AgyProjection::of(&row, false);
+    assert_eq!(projection.top["models"]["defaultModelId"], "gemini-4-neon");
     assert_eq!(
-        projection.top["models"]["defaultModelId"],
-        "gemini-4-neon-medium"
+        projection.route_models.as_ref().unwrap()["defaultModelId"],
+        "gemini-4-neon@effort-medium"
     );
     // 站长写死档位的名字原样用
     assert_eq!(
@@ -1245,7 +1246,7 @@ fn agy_deeplink_provider_config_precedence_and_validation() {
     );
     let projection = crate::live::project::agy::AgyProjection::of(&provider.settings_config, false);
     assert_eq!(projection.wire_protocol(), Some("openai"));
-    assert_eq!(projection.top["gateway"]["url"], "https://relay.example");
+    assert_eq!(projection.top["gateway"]["url"], "https://relay.example/v1");
     let no_endpoint = parse_deeplink_url(
         "ccswitch://v1/import?resource=provider&app=agy&name=Test&apiKey=fixture&apiFormat=openai_chat",
     )

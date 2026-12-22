@@ -8,11 +8,13 @@
 
 use crate::app_config::AppType;
 use crate::error::AppError;
+use crate::live::project::agy::{
+    row_upstream_api_format, row_wire_protocol, UPSTREAM_API_FORMAT_RESPONSES, WIRE_OPENAI,
+};
 use crate::provider::{AuthBindingSource, Provider};
 use crate::proxy::providers::{
     get_adapter, get_claude_api_format, should_convert_codex_responses_to_anthropic,
-    should_convert_codex_responses_to_chat, ClaudeAdapter, CodexAdapter, GeminiAdapter,
-    ProviderAdapter,
+    should_convert_codex_responses_to_chat, ClaudeAdapter, CodexAdapter, ProviderAdapter,
 };
 use crate::services::model_probe::{
     self, ModelProbeConfig, ModelProbeResult, ProbeProtocol, DEFAULT_PROBE_CONCURRENCY,
@@ -202,20 +204,41 @@ fn extract_provider_probe_target(
             })
         }
         AppType::Agy => {
-            let adapter = GeminiAdapter::new();
-            let base_url = adapter
-                .extract_base_url(provider)
-                .ok()
-                .filter(|url| !url.trim().is_empty())
-                .unwrap_or_else(|| DEFAULT_GEMINI_BASE_URL.to_string());
-            let api_key = adapter
-                .extract_auth(provider)
-                .map(|auth| auth.api_key)
-                .unwrap_or_default();
+            let env = provider.settings_config.get("env");
+            let wire_protocol = row_wire_protocol(&provider.settings_config);
+            let raw_base_url = env
+                .and_then(|e| e.get("GOOGLE_GEMINI_BASE_URL"))
+                .and_then(serde_json::Value::as_str)
+                .map(str::trim)
+                .filter(|s| !s.is_empty());
+            let base_url = match (wire_protocol, raw_base_url) {
+                (_, Some(url)) => url.to_string(),
+                (WIRE_OPENAI, None) => {
+                    return Err("Base URL is required for OpenAI protocol".to_string())
+                }
+                (_, None) => DEFAULT_GEMINI_BASE_URL.to_string(),
+            };
+            let api_key = env
+                .and_then(|e| e.get("GEMINI_API_KEY"))
+                .and_then(serde_json::Value::as_str)
+                .map(str::trim)
+                .unwrap_or_default()
+                .to_string();
+            let api_format = if wire_protocol == WIRE_OPENAI {
+                if row_upstream_api_format(&provider.settings_config) == UPSTREAM_API_FORMAT_RESPONSES
+                {
+                    "openai_responses"
+                } else {
+                    "openai_chat"
+                }
+            } else {
+                "gemini_native"
+            }
+            .to_string();
             Ok(ExtractedProbeTarget {
                 base_url,
                 api_key,
-                api_format: "gemini_native".to_string(),
+                api_format,
             })
         }
         _ => {
@@ -267,5 +290,59 @@ mod tests {
             ..Default::default()
         });
         assert!(extract_provider_probe_target(&AppType::Codex, &managed).is_err());
+    }
+
+    #[test]
+    fn extracts_agy_probe_target_by_wire_protocol_and_upstream_format() {
+        let genai = Provider::with_id(
+            "g".into(),
+            "GenAI".into(),
+            json!({
+                "env": { "GEMINI_API_KEY": "k1" },
+                "gateway": { "wireProtocol": "genai" }
+            }),
+            None,
+        );
+        let genai_target = extract_provider_probe_target(&AppType::Agy, &genai).unwrap();
+        assert_eq!(genai_target.api_format, "gemini_native");
+        assert_eq!(genai_target.base_url, DEFAULT_GEMINI_BASE_URL);
+        assert_eq!(genai_target.api_key, "k1");
+
+        let chat = Provider::with_id(
+            "c".into(),
+            "Chat".into(),
+            json!({
+                "env": {
+                    "GEMINI_API_KEY": "k2",
+                    "GOOGLE_GEMINI_BASE_URL": "https://ag.fbox360.com/v1"
+                },
+                "gateway": { "wireProtocol": "openai" }
+            }),
+            None,
+        );
+        let chat_target = extract_provider_probe_target(&AppType::Agy, &chat).unwrap();
+        assert_eq!(chat_target.api_format, "openai_chat");
+        assert_eq!(chat_target.base_url, "https://ag.fbox360.com/v1");
+        assert_eq!(chat_target.api_key, "k2");
+
+        let responses = Provider::with_id(
+            "r".into(),
+            "Responses".into(),
+            json!({
+                "env": {
+                    "GEMINI_API_KEY": "k3",
+                    "GOOGLE_GEMINI_BASE_URL": "https://ag.fbox360.com/v1/codex"
+                },
+                "gateway": {
+                    "wireProtocol": "openai",
+                    "upstreamApiFormat": "openai_responses"
+                }
+            }),
+            None,
+        );
+        let responses_target = extract_provider_probe_target(&AppType::Agy, &responses).unwrap();
+        assert_eq!(responses_target.api_format, "openai_responses");
+        assert_eq!(responses_target.base_url, "https://ag.fbox360.com/v1/codex");
+        assert_eq!(responses_target.api_key, "k3");
     }
 }

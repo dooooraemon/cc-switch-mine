@@ -40,6 +40,7 @@ pub mod streaming_codex_gemini;
 pub mod streaming_gemini;
 pub mod streaming_responses;
 pub mod transform;
+pub mod transform_agy_responses;
 pub mod transform_codex_anthropic;
 pub mod transform_codex_chat;
 pub mod transform_codex_chat_gemini_schema;

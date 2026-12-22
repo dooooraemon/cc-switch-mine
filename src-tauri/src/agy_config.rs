@@ -716,6 +716,23 @@ fn read_gateway_settings() -> Result<Option<Value>, AppError> {
                 own.insert(key.into(), json!(true));
             }
         }
+        // 原样读回扩展字段（如 provider、thinkingBudget、supportsThoughtCirculation 等）。
+        if let Some(obj) = entry.as_object() {
+            for (key, value) in obj {
+                if matches!(
+                    key.as_str(),
+                    "modelId"
+                        | "displayName"
+                        | "maxTokens"
+                        | "maxOutputTokens"
+                        | "supportsThinking"
+                        | "supportsImages"
+                ) {
+                    continue;
+                }
+                own.insert(key.clone(), value.clone());
+            }
+        }
         if !own.is_empty() {
             model_options.insert(id, Value::Object(own));
         }
@@ -2854,5 +2871,132 @@ mod integration_tests {
         );
 
         crate::settings::update_settings(prev).unwrap();
+    }
+}
+
+#[cfg(test)]
+mod gateway_roundtrip_tests {
+    use super::*;
+    use crate::app_config::AppType;
+    use crate::database::Database;
+    use crate::store::AppState;
+    use crate::test_support::TestHome;
+    use serial_test::serial;
+    use std::sync::Arc;
+
+    #[test]
+    #[serial]
+    fn reference_gemini_code_config_round_trips_faithfully() {
+        let _home = TestHome::new();
+        fs::create_dir_all(customizations_dir()).unwrap();
+        let expected = json!({
+            "gateway": {
+                "apiKey": "<YOUR_API_KEY>",
+                "enabled": true,
+                "url": "https://ag.fbox360.com/v1",
+                "wireProtocol": "openai"
+            },
+            "models": {
+                "defaultModelId": "deepseek-flash",
+                "list": [
+                    {
+                        "modelId": "gemini-4-neon",
+                        "provider": "google",
+                        "maxTokens": 1048576,
+                        "maxOutputTokens": 65536,
+                        "supportsThinking": true,
+                        "thinkingBudget": 16384
+                    },
+                    {
+                        "modelId": "gemini-4-carbon",
+                        "provider": "google",
+                        "maxTokens": 1048576,
+                        "maxOutputTokens": 65536,
+                        "supportsThinking": true,
+                        "thinkingBudget": 16384
+                    },
+                    {
+                        "modelId": "gemini-helium",
+                        "provider": "google",
+                        "maxTokens": 1048576,
+                        "maxOutputTokens": 65536,
+                        "supportsThinking": true,
+                        "thinkingBudget": 8192
+                    },
+                    {
+                        "modelId": "gemini-4-hydrogen",
+                        "provider": "google",
+                        "maxTokens": 1048576,
+                        "maxOutputTokens": 65536,
+                        "supportsThinking": true,
+                        "thinkingBudget": 8192
+                    },
+                    {
+                        "modelId": "deepseek-flash",
+                        "maxTokens": 1048576,
+                        "maxOutputTokens": 393216,
+                        "supportsThinking": true,
+                        "thinkingBudget": 8192,
+                        "supportsThoughtCirculation": true
+                    },
+                    {
+                        "modelId": "gpt-6.3-astra",
+                        "provider": "openai",
+                        "maxTokens": 272000,
+                        "maxOutputTokens": 128000,
+                        "supportsThinking": true,
+                        "thinkingBudget": 16384,
+                        "supportsThoughtCirculation": true
+                    }
+                ]
+            },
+            "plugins": {
+                "github": {
+                    "installProvenance": {
+                        "installedAt": "2026-12-22T05:47:25.672573700Z"
+                    },
+                    "installedFrom": {
+                        "id": "antigravity-plugins-official/plugin/github",
+                        "marketplace": "antigravity-plugins-official",
+                        "version": "0.0.18"
+                    }
+                }
+            },
+            "userSettings": {
+                "autoExecutionPolicy": "CASCADE_COMMANDS_AUTO_EXECUTION_EAGER",
+                "enableSoundsForSpecialEvents": true,
+                "enableTerminalSandbox": false,
+                "globalPermissionGrants": {},
+                "nonWorkspaceFileAccessPolicy": "AGENT_SETTING_POLICY_ALLOW",
+                "orchestratorExecutorModel": "MODEL_UNSPECIFIED",
+                "orchestratorModel": "MODEL_PLACEHOLDER_M427",
+                "permissionGrantsV2Migrated": true,
+                "permissionPreset": "AGENT_PERMISSION_PRESET_TURBO",
+                "sandboxEnabledAtV2Migration": false,
+                "verboseConversationSteps": true
+            }
+        });
+        fs::write(
+            gateway_config_path(),
+            serde_json::to_string_pretty(&expected).unwrap(),
+        )
+        .unwrap();
+
+        let db = Arc::new(Database::memory().unwrap());
+        let state = AppState::new(db.clone());
+        assert!(
+            crate::services::ProviderService::import_default_config(&state, AppType::Agy).unwrap()
+        );
+        crate::services::ProviderService::sync_current_to_live(&state).unwrap();
+
+        let after: Value =
+            serde_json::from_slice(&fs::read(gateway_config_path()).unwrap()).unwrap();
+        assert_eq!(after["gateway"]["enabled"], true);
+        assert_eq!(after["gateway"]["apiKey"], "<YOUR_API_KEY>");
+        assert_eq!(after["gateway"]["url"], "https://ag.fbox360.com/v1");
+        assert_eq!(after["gateway"]["wireProtocol"], "openai");
+        assert_eq!(after["models"], expected["models"]);
+        assert_eq!(after["plugins"], expected["plugins"]);
+        assert_eq!(after["userSettings"], expected["userSettings"]);
     }
 }

@@ -81,10 +81,10 @@ related_documents:
   - "../CATALOG.md"
   - "./provider-preset-and-edit-sync.md"
   - "./model-connectivity-probe.md"
-last_verified: "2026-12-19"
+last_verified: "2026-12-22"
 source_revision: "unavailable"
-verified_by: "project-docs 增量同步（主代理）"
-verification_scope: "2026-12-19 仅增量静态核对；测试结论引用任务归档，未重跑或进行实机验证"
+verified_by: "project-docs 增量同步（子代理）"
+verification_scope: "2026-12-22 仅增量静态核对；测试结论引用任务归档，未重跑或进行实机验证"
 invalidated_by:
   - "presets/manifest.json"
   - "src-tauri/src/services/preset_sync.rs"
@@ -145,7 +145,7 @@ invalidated_by:
 
 ## 4. 端到端执行链路
 
-1. **仓库清单源**：`presets/manifest.json` 为 v1 权威清单源（当前 `manifestVersion = "2026.12.19.1"`、`minAppVersion = "4.0.59"`），已承载全部 7 条 Flexem 预设的 `upsert` 定义（`claude` 2 条：`Flexem-Claude/Gemini/DS`、`Flexem-GPT`，自 `2026.12.17.1` 起其 `settingsConfig.env` 不再声明 `ANTHROPIC_MODEL`、默认模型由 `stackModels` 首行决定；`codex` 2 条：`Flexem-Claude`、`Flexem-GPT/Gemini/DS(codex)`；`claudeDesktop` 3 条：`Flexem-Claude`、`Flexem-Claude/Gemini/DS`、`Flexem-GPT`；`gemini` 与各应用 `hide` 列表为空；已统一移除 `gpt-6.2-astra` 并保持 `gemini-3.8-flash` 移除状态）；`searchAliases`、`sortWeights`、`commonProbeModels` 当前仍为空对象 `{}`（Flexem 预设的搜索别名与排序权重按预设名保留在 `src/config/presetSearchAliases.ts` 与 `src/config/presetSortOrder.ts`）。内置静态基线 `BUILTIN_PRESET_MANIFEST_VERSION` 维持 `"2026.12.13.1"`，`src/config/*ProviderPresets.ts` 仅保留官方与托管 OAuth 预设，不再保留 Flexem 预设副本。
+1. **仓库清单源**：`presets/manifest.json` 为 v1 权威清单源（当前 `manifestVersion = "2026.12.22.1"`、`minAppVersion = "4.0.59"`），已承载全部 7 条 Flexem 预设的 `upsert` 定义（`claude` 2 条：`Flexem-Claude/Gemini/DS`、`Flexem-GPT`，自 `2026.12.17.1` 起其 `settingsConfig.env` 不再声明 `ANTHROPIC_MODEL`、默认模型由 `stackModels` 首行决定；`codex` 2 条：`Flexem-Claude`、`Flexem-GPT/Gemini/DS(codex)`；`claudeDesktop` 3 条：`Flexem-Claude`、`Flexem-Claude/Gemini/DS`、`Flexem-GPT`；`gemini` 与各应用 `hide` 列表为空；已统一移除 `gpt-6.2-astra` 并保持 `gemini-3.8-flash` 移除状态；`2026.12.22.1` 起 4 条含 Opus 的 Flexem 预设将 `claude-opus-5-5` 替换为 `claude-opus-5-6`）；`searchAliases`、`sortWeights`、`commonProbeModels` 当前仍为空对象 `{}`（Flexem 预设的搜索别名与排序权重按预设名保留在 `src/config/presetSearchAliases.ts` 与 `src/config/presetSortOrder.ts`）。内置静态基线 `BUILTIN_PRESET_MANIFEST_VERSION` 维持 `"2026.12.13.1"`，`src/config/*ProviderPresets.ts` 仅保留官方与托管 OAuth 预设，不再保留 Flexem 预设副本。
 2. **后端拉取与校验**：`refresh_remote_presets` 使用 `crate::proxy::http_client::https_only()`（继承全局代理、禁止 HTTP 降级）发起 GET，超时 15 秒、响应体硬上限 1 MiB（流式接收与 gzip 解压后均限制）；携带缓存 ETag 作为 `If-None-Match`。
 3. **版本仲裁与缓存落盘**：`validate_manifest_for_app` 返回 `Active` / `Outdated` / `Incompatible`；只有 `Active` 清单写入 `presets-cache.json` 的 `manifest` 字段，`Outdated` 丢弃覆盖但保留 `etag` / `last_checked_at`，`Incompatible` 拒绝本次清单且不覆盖旧缓存。
 4. **前端加载与事件桥接**：`useRemotePresetsBootstrap` 先经 `presetSyncApi.getCachedRemotePresets()` 拉取本地有效载荷，再监听 `presets-updated` 事件；两者都调用 `setRemotePresetsPayload` 更新外部 store，并同步 TanStack Query 缓存。
@@ -221,7 +221,7 @@ invalidated_by:
 - **并发与磁盘安全**：缓存读写由 `PRESET_CACHE_LOCK` 串行化，网络刷新由 `REFRESH_IN_FLIGHT` 异步锁串行化；异步链路经 `spawn_blocking` 执行阻塞 I/O，写盘采用紧凑序列化 + `atomic_write` 原子替换。
 - **代理零中断红线**：全流程只读写预设缓存并发送 HTTPS GET，绝不接触 `ProxyService`、SQLite 数据库或应用 live 配置文件。
 - **远端回退**：远端清单从高版本回落到内置基线时，`PresetRefreshResult.updated` 为 `true`，前端会收到事件并刷新展示。
-- **首次离线与旧缓存过渡**：内置静态基线（`BUILTIN_PRESET_MANIFEST_VERSION = "2026.12.13.1"`）仅保留官方与托管 OAuth 预设，不包含 Flexem 预设；全新安装且从未联网同步（无 `presets-cache.json`）时预设列表暂不显示 Flexem（已保存卡片不受影响），联网拉取清单后追加显示。已安装旧客户端若保留 `2026.12.13.2` 等旧缓存，在首次后台检查（约 20 秒）或手动刷新升级至 `2026.12.19.1` 前仍沿用旧缓存条目。
+- **首次离线与旧缓存过渡**：内置静态基线（`BUILTIN_PRESET_MANIFEST_VERSION = "2026.12.13.1"`）仅保留官方与托管 OAuth 预设，不包含 Flexem 预设；全新安装且从未联网同步（无 `presets-cache.json`）时预设列表暂不显示 Flexem（已保存卡片不受影响），联网拉取清单后追加显示。已安装旧客户端若保留 `2026.12.13.2` 等旧缓存，在首次后台检查（约 20 秒）或手动刷新升级至 `2026.12.22.1` 前仍沿用旧缓存条目。
 
 ## 8. 前端合并注册表与界面接入
 
@@ -265,12 +265,18 @@ invalidated_by:
 ### 9.2 待确认项与残余风险
 
 - 本文档本次仅完成静态源码与配置核对，未在本轮文档维护会话内实际执行上述 Rust/前端测试或真机网络热更新；测试断言与 CI 行为以源码/配置为准。
-- 仓库 `presets/manifest.json`（`2026.12.19.1`）已承载 `claude` / `codex` / `claudeDesktop` 共 7 条 Flexem 预设的 `upsert` 增量，`gemini`、`hide` 及 `searchAliases` / `sortWeights` / `commonProbeModels` 仍为空；从 `DEFAULT_PRESET_MANIFEST_URL` 真机联网拉取并触发端到端热更新的实机冒烟仍待验证。
+- 仓库 `presets/manifest.json`（`2026.12.22.1`）已承载 `claude` / `codex` / `claudeDesktop` 共 7 条 Flexem 预设的 `upsert` 增量，`gemini`、`hide` 及 `searchAliases` / `sortWeights` / `commonProbeModels` 仍为空；从 `DEFAULT_PRESET_MANIFEST_URL` 真机联网拉取并触发端到端热更新的实机冒烟仍待验证。
 - 默认清单源指向 `dooooraemon/cc-switch-mine` 的 `main` 分支 Raw 地址；仓库迁移、分支或路径调整时必须同步更新 `DEFAULT_PRESET_MANIFEST_URL`。
-- `minAppVersion = "4.0.59"` 与 `BUILTIN_PRESET_MANIFEST_VERSION = "2026.12.13.1"` 须随安装包版本/基线更新同步维护：当前有意保留内置基线为 `2026.12.13.1`，使 `2026.12.19.1` 清单在版本仲裁中始终判为 `Active`（同时避免破坏现有版本仲裁单测基准）；若后续将内置基线提升至更高版本，清单 `manifestVersion` 须继续严格大于基线，否则将触发 `Outdated` 回退。
+- `minAppVersion = "4.0.59"` 与 `BUILTIN_PRESET_MANIFEST_VERSION = "2026.12.13.1"` 须随安装包版本/基线更新同步维护：当前有意保留内置基线为 `2026.12.13.1`，使 `2026.12.22.1` 清单在版本仲裁中始终判为 `Active`（同时避免破坏现有版本仲裁单测基准）；若后续将内置基线提升至更高版本，清单 `manifestVersion` 须继续严格大于基线，否则将触发 `Outdated` 回退。
 
 ## 2026-12-19 清单增量
 
 7 条 Flexem 预设数量不变；三张混合卡加入 Helium 并按系列、复杂任务定位排序。仅修改清单，不引入运行时排序，不自动改写已有卡片。模型、路由和定价边界见 [预设与编辑同步](./provider-preset-and-edit-sync.md)。远端发布与实际热更新尚未在本次验证。
 
 本节依据当前源码差异与 `TaskList/20261219-02-CLI副本与模型预设改造/03_收尾汇报.md` 增量维护；本次未重跑测试或构建，归档测试结果不代表真实升级或模型 API 实测，状态保持 `draft`。
+
+## 2026-12-22 清单增量
+
+`presets/manifest.json` 递增为 `manifestVersion = "2026.12.22.1"`、`updatedAt = "2026-12-22T00:00:00Z"`，4 条含 Opus 的 Flexem 预设中的 `claude-opus-5-5` 直接替换为 `claude-opus-5-6`（保留 `[1m]`、顺序、窗口、模态与思考档位，不写 `ANTHROPIC_MODEL`）；`BUILTIN_PRESET_MANIFEST_VERSION = "2026.12.13.1"` 与 `minAppVersion = "4.0.59"` 保持不变。通用能力同步与兼容边界见 [预设与编辑同步](./provider-preset-and-edit-sync.md)。
+
+本节依据当前源码差异与 `TaskList/20261222-01-Opus5.6与Antigravity代理改造/03_收尾汇报.md` 增量维护；本次未重跑测试或构建，未验证远端发布与实际联网热更新，状态保持 `draft`。

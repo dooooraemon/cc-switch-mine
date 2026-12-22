@@ -47,6 +47,7 @@ const GOOGLE_GEMINI_API_URL = "https://generativelanguage.googleapis.com";
 const MIN_CONTEXT_TO_OUTPUT_RATIO = 2;
 
 export type AgyWireProtocol = "genai" | "openai";
+export type AgyUpstreamApiFormat = "passthrough" | "openai_responses";
 
 /** 推理强度变体的档位（同后端 `EFFORT_LEVELS`）；genai 不支持 max */
 const EFFORT_LEVELS = ["low", "medium", "high", "xhigh", "max"] as const;
@@ -71,8 +72,8 @@ export interface AgyModelRow {
   /** `maxOutputTokens`：输出上限；agy 不认识的模型族不填只有 4096 */
   maxOutputTokens?: string;
   /**
-   * `effortVariants`：路由模式下发布成 `<模型>@effort-<档位>` 的档位（有档位时不再发布原模型），
-   * 代理去掉标记、覆盖强度。直连只有 Gemini 4 生效，后端写成 `<模型>-<档位>`。
+   * `effortVariants`：代理（路由 / 聚合）模式下发布成 `<模型>@effort-<档位>` 的档位（有档位时不再发布原模型），
+   * 代理去掉标记、覆盖强度。直连模式不展开任何后缀，始终保留裸模型名。
    * 换成 genai 后用不到的 max 照旧保留（后端发布时跳过），换回 openai 还在。
    */
   effortVariants?: EffortLevel[];
@@ -107,6 +108,8 @@ function modelRow(
  */
 export interface AgyGatewayDraft {
   wireProtocol: AgyWireProtocol;
+  /** OpenAI 协议下代理层的上游接口格式；默认 `passthrough`（透传 Chat Completions） */
+  upstreamApiFormat: AgyUpstreamApiFormat;
   /** 模型 ID，第一行是默认模型 */
   models: AgyModelRow[];
   /** `customHeaders`；genai 协议下后端自动补 `x-goog-api-key`，不在这里显示 */
@@ -149,6 +152,7 @@ export function agyGatewayFromSettings(settings: unknown): AgyGatewayDraft {
   const gateway = isRecord(raw) ? raw : {};
   const {
     wireProtocol,
+    upstreamApiFormat,
     models,
     defaultModel,
     modelOptions,
@@ -173,6 +177,10 @@ export function agyGatewayFromSettings(settings: unknown): AgyGatewayDraft {
   }
   return {
     wireProtocol: wireProtocol === "openai" ? "openai" : "genai",
+    upstreamApiFormat:
+      upstreamApiFormat === "openai_responses"
+        ? "openai_responses"
+        : "passthrough",
     models: ids.map((id) => modelRow(id, rowFields(options[id.trim()]))),
     headers,
     caCertPath: typeof caCertPath === "string" ? caCertPath : "",
@@ -273,6 +281,9 @@ export function agyGatewayToSettings(
 ): Record<string, unknown> | undefined {
   const gateway: Record<string, unknown> = { ...draft.rest };
   if (draft.wireProtocol === "openai") gateway.wireProtocol = "openai";
+  if (draft.upstreamApiFormat === "openai_responses") {
+    gateway.upstreamApiFormat = "openai_responses";
+  }
   const ids = agyModelIds(draft);
   if (ids.length > 0) {
     gateway.models = ids;
@@ -293,6 +304,163 @@ export function agyGatewayToSettings(
   const caCertPath = draft.caCertPath.trim();
   if (caCertPath) gateway.caCertPath = caCertPath;
   return Object.keys(gateway).length > 0 ? gateway : undefined;
+}
+
+const LIVE_CONFIG_MANAGED_KEYS = new Set([
+  "modelId",
+  "displayName",
+  "maxTokens",
+  "maxOutputTokens",
+  "supportsImages",
+  "effortVariants",
+  "defaultEffort",
+]);
+
+function canonicalValue(value: unknown): unknown {
+  if (Array.isArray(value)) return value.map(canonicalValue);
+  if (isRecord(value)) {
+    const sorted: Record<string, unknown> = {};
+    for (const key of Object.keys(value).sort()) {
+      const val = value[key];
+      if (val !== undefined) sorted[key] = canonicalValue(val);
+    }
+    return sorted;
+  }
+  return value;
+}
+
+function agyModelsEqual(
+  a: readonly AgyModelRow[],
+  b: readonly AgyModelRow[],
+): boolean {
+  if (a.length !== b.length) return false;
+  const pick = (row: AgyModelRow) => ({
+    id: row.id.trim(),
+    displayName: row.displayName,
+    maxTokens: row.maxTokens,
+    maxOutputTokens: row.maxOutputTokens,
+    effortVariants: row.effortVariants,
+    defaultEffort: row.defaultEffort,
+    supportsImages: row.supportsImages,
+    extra: row.extra,
+  });
+  for (let i = 0; i < a.length; i += 1) {
+    if (
+      JSON.stringify(canonicalValue(pick(a[i]))) !==
+      JSON.stringify(canonicalValue(pick(b[i])))
+    ) {
+      return false;
+    }
+  }
+  return true;
+}
+
+/**
+ * 将底部 `config.json` 编辑器中合法的 `models.list[]` 合并进表单草稿：
+ * - 以 `models.list[]` 的顺序与裸 `modelId` 为准（若 `models.defaultModelId` 在列表中则排首位）；
+ * - 匹配优先级：当前 `gateway.models` 按 `id` → `preservedRows` 按 `id`，
+ *   保留纯代理控制字段（`rowId`、`effortVariants`、`defaultEffort`、`supportsImages`）；
+ * - 非法 `maxTokens` / `maxOutputTokens` 保留原值字符串（空串/空白转为 `"invalid"`），
+ *   确保 `agyModelRowIssue` 能返回 `limitInvalid` 拦截；
+ * - `extra`（含 `provider`、`thinkingBudget`、`supportsThoughtCirculation`、`supportsThinking` 等）采用替换语义，
+ *   确保用户在 JSON 里删键或把 `supportsThinking` 改为 `false` 时旧值立即清除；`supportsThinking` 仅保留 `true`；
+ * - 若新构建的 `models` 语义内容与原 `gateway.models` 完全一致，直接返回原 `gateway` 引用。
+ */
+export function mergeAgyModelsFromLiveConfig(
+  gateway: AgyGatewayDraft,
+  liveConfigText: string,
+  preservedRows?: ReadonlyMap<string, AgyModelRow>,
+): AgyGatewayDraft {
+  if (!liveConfigText.trim()) return gateway;
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(liveConfigText);
+  } catch {
+    return gateway;
+  }
+  if (!isRecord(parsed) || !isRecord(parsed.models)) return gateway;
+  const rawList = parsed.models.list;
+  if (!Array.isArray(rawList)) return gateway;
+
+  const existingById = new Map<string, AgyModelRow>();
+  for (const row of gateway.models) {
+    const id = row.id.trim();
+    if (id && !existingById.has(id)) existingById.set(id, row);
+  }
+
+  const orderedEntries: Array<{ id: string; entry: Record<string, unknown> }> =
+    [];
+  const seen = new Set<string>();
+  for (const item of rawList) {
+    if (!isRecord(item)) continue;
+    const rawId = typeof item.modelId === "string" ? item.modelId.trim() : "";
+    if (!rawId || seen.has(rawId)) continue;
+    seen.add(rawId);
+    orderedEntries.push({ id: rawId, entry: item });
+  }
+
+  const defaultId =
+    typeof parsed.models.defaultModelId === "string"
+      ? parsed.models.defaultModelId.trim()
+      : "";
+  if (defaultId) {
+    const idx = orderedEntries.findIndex((item) => item.id === defaultId);
+    if (idx > 0) {
+      const [def] = orderedEntries.splice(idx, 1);
+      orderedEntries.unshift(def);
+    }
+  }
+
+  const liveLimit = (
+    entry: Record<string, unknown>,
+    key: "maxTokens" | "maxOutputTokens",
+  ): string | undefined => {
+    if (!(key in entry)) return undefined;
+    const value = entry[key];
+    if (value === null || value === undefined) return undefined;
+    const text = String(value);
+    return text.trim() === "" ? "invalid" : text;
+  };
+
+  const models: AgyModelRow[] = orderedEntries.map(({ id, entry }) => {
+    const existing = existingById.get(id) ?? preservedRows?.get(id);
+    const extra: Record<string, unknown> = {};
+    for (const [key, val] of Object.entries(entry)) {
+      if (LIVE_CONFIG_MANAGED_KEYS.has(key)) continue;
+      if (key === "supportsThinking") {
+        if (val === true) extra.supportsThinking = true;
+        continue;
+      }
+      extra[key] = val;
+    }
+    const baseFields: Omit<AgyModelRow, "rowId" | "id"> = {
+      displayName:
+        typeof entry.displayName === "string" ? entry.displayName : undefined,
+      maxTokens: liveLimit(entry, "maxTokens"),
+      maxOutputTokens: liveLimit(entry, "maxOutputTokens"),
+      effortVariants: existing?.effortVariants,
+      defaultEffort: existing?.defaultEffort,
+      supportsImages: existing?.supportsImages,
+      extra: Object.keys(extra).length > 0 ? extra : undefined,
+    };
+    if (existing) {
+      return {
+        rowId: existing.rowId,
+        id,
+        ...baseFields,
+      };
+    }
+    return modelRow(id, baseFields);
+  });
+
+  if (agyModelsEqual(gateway.models, models)) {
+    return gateway;
+  }
+
+  return {
+    ...gateway,
+    models,
+  };
 }
 
 interface AgyGatewayFieldsProps {
@@ -469,6 +637,43 @@ export function AgyGatewayFields({
           </SelectContent>
         </Select>
       </div>
+
+      {value.wireProtocol === "openai" && (
+        <div className="space-y-2">
+          <div className="flex items-center gap-0.5">
+            <Label htmlFor="agy-upstream-api-format">
+              {t("provider.form.agy.upstreamApiFormat")}
+            </Label>
+            <HelpTip title={t("provider.form.agy.upstreamApiFormat")}>
+              {t("provider.form.agy.upstreamApiFormatHelp")}
+            </HelpTip>
+          </div>
+          <Select
+            value={value.upstreamApiFormat}
+            onValueChange={(next) => {
+              if (next !== "passthrough" && next !== "openai_responses") return;
+              commit({ ...value, upstreamApiFormat: next });
+            }}
+          >
+            <SelectTrigger id="agy-upstream-api-format">
+              <SelectValue />
+            </SelectTrigger>
+            <SelectContent>
+              <SelectItem value="passthrough">
+                {t("provider.form.agy.upstreamApiFormatPassthrough")}
+              </SelectItem>
+              <SelectItem value="openai_responses">
+                {t("provider.form.agy.upstreamApiFormatResponses")}
+              </SelectItem>
+            </SelectContent>
+          </Select>
+          {value.upstreamApiFormat === "openai_responses" && (
+            <p className="text-caption text-fg-2">
+              {t("provider.form.agy.upstreamApiFormatResponsesHint")}
+            </p>
+          )}
+        </div>
+      )}
 
       <div className="space-y-3">
         <div className="flex items-center justify-between gap-3">

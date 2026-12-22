@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import { providersApi } from "@/lib/api";
 
 /** 行里放编辑器投影的键（同后端 `agy_editor::LIVE_CONFIG_KEY`），存行前后端会去掉。 */
@@ -72,6 +72,17 @@ export function useAgyLiveConfig({
   // 打开时的投影已经对应初始的行，第一次不用再算
   const lastProjected = useRef<string | null>(draftKey);
 
+  // 底部 JSON 编辑器自身触发合并后调用，跳过这一次由编辑器自身引发的 draftKey 回写，
+  // 避免 300ms 后重投影重排键顺序、跳光标或抹掉刚编辑的扩展字段。
+  const markProjectedDraft = useCallback(
+    (nextDraftRow: Record<string, unknown> | null) => {
+      lastProjected.current = nextDraftRow
+        ? JSON.stringify(nextDraftRow)
+        : null;
+    },
+    [],
+  );
+
   useEffect(() => {
     if (!enabled || !draftRow || draftKey === lastProjected.current) return;
     let cancelled = false;
@@ -101,5 +112,5 @@ export function useAgyLiveConfig({
     // draftKey 已经代表 draftRow 的内容，不把对象本身放进依赖
   }, [enabled, draftKey, category]);
 
-  return [text, setText] as const;
+  return [text, setText, markProjectedDraft] as const;
 }
