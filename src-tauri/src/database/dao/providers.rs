@@ -808,6 +808,139 @@ impl Database {
 
         Ok(true)
     }
+
+    /// 记录一次生效供应商切换事件；若最新一条记录的 `(provider_id, mode)` 与本次完全一致则幂等跳过。
+    pub fn record_provider_switch(
+        &self,
+        app_type: &str,
+        provider_id: Option<&str>,
+        mode: &str,
+        effective_from: i64,
+    ) -> Result<bool, AppError> {
+        let normalized_provider = provider_id.unwrap_or("").trim();
+        let conn = lock_conn!(self.conn);
+        let latest: Option<(String, String)> = conn
+            .query_row(
+                "SELECT provider_id, mode FROM provider_switch_history
+                 WHERE app_type = ?1
+                 ORDER BY effective_from DESC, id DESC
+                 LIMIT 1",
+                params![app_type],
+                |row| Ok((row.get(0)?, row.get(1)?)),
+            )
+            .optional()
+            .map_err(|e| AppError::Database(e.to_string()))?;
+        if latest
+            .as_ref()
+            .is_some_and(|(p, m)| p == normalized_provider && m == mode)
+        {
+            return Ok(false);
+        }
+        conn.execute(
+            "INSERT INTO provider_switch_history (app_type, provider_id, mode, effective_from)
+             VALUES (?1, ?2, ?3, ?4)",
+            params![app_type, normalized_provider, mode, effective_from],
+        )
+        .map_err(|e| AppError::Database(e.to_string()))?;
+        Ok(true)
+    }
+
+    /// 仅当 `provider_switch_history` 中该应用尚无任何记录时，按当前实际生效状态写入启动基线。
+    pub fn seed_provider_switch_baseline_if_empty(
+        &self,
+        store: &crate::live::engine::DeviceStore,
+        app_type: &AppType,
+        effective_from: i64,
+    ) -> Result<(), AppError> {
+        let has_rows: bool = {
+            let conn = lock_conn!(self.conn);
+            conn.query_row(
+                "SELECT EXISTS(SELECT 1 FROM provider_switch_history WHERE app_type = ?1)",
+                params![app_type.as_str()],
+                |row| row.get(0),
+            )
+            .map_err(|e| AppError::Database(e.to_string()))?
+        };
+        if has_rows {
+            return Ok(());
+        }
+        let (provider_id, mode_str) = resolve_effective_timeline_state(self, store, app_type)?;
+        self.record_provider_switch(
+            app_type.as_str(),
+            provider_id.as_deref(),
+            mode_str,
+            effective_from,
+        )?;
+        Ok(())
+    }
+}
+
+/// 生效供应商切换时间线条目。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ProviderTimelineEntry {
+    pub provider_id: String,
+    pub mode: String,
+    pub effective_from: i64,
+}
+
+/// 解析客户端配置文件当前物理指向的生效供应商与模式（区分 `attached` 物理接管状态）。
+pub(crate) fn resolve_effective_timeline_state(
+    db: &Database,
+    store: &crate::live::engine::DeviceStore,
+    app_type: &AppType,
+) -> Result<(Option<String>, &'static str), AppError> {
+    let mode = crate::mode::state::mode_state(store, app_type.as_str()).unwrap_or_default();
+    let stack = crate::mode::state::stack(store, app_type.as_str()).unwrap_or_default();
+    let effective_proxy = app_type.spec().route_mode && mode.is_proxy() && mode.attached;
+    if effective_proxy {
+        if let Some(route) = mode.proxy_route.as_deref() {
+            if db.provider_exists(route, app_type)? {
+                let mode_str = if stack.enabled { "stack" } else { "proxy" };
+                return Ok((Some(route.to_string()), mode_str));
+            }
+        }
+    }
+    let direct = crate::mode::current::provider_for(
+        db,
+        app_type,
+        crate::mode::current::Purpose::Direct,
+    )?;
+    Ok((direct, "direct"))
+}
+
+/// 在已持有的 SQLite 连接/事务上加载指定应用的切换时间线（按 `effective_from ASC, id ASC` 排序）。
+pub(crate) fn load_provider_timeline_on_conn(
+    conn: &rusqlite::Connection,
+    app_type: &str,
+) -> Result<Vec<ProviderTimelineEntry>, AppError> {
+    let mut stmt = conn
+        .prepare(
+            "SELECT provider_id, mode, effective_from
+             FROM provider_switch_history
+             WHERE app_type = ?1
+             ORDER BY effective_from ASC, id ASC",
+        )
+        .map_err(|e| AppError::Database(e.to_string()))?;
+    let rows = stmt
+        .query_map(params![app_type], |row| {
+            Ok(ProviderTimelineEntry {
+                provider_id: row.get(0)?,
+                mode: row.get(1)?,
+                effective_from: row.get(2)?,
+            })
+        })
+        .map_err(|e| AppError::Database(e.to_string()))?;
+    rows.collect::<Result<Vec<_>, _>>()
+        .map_err(|e| AppError::Database(e.to_string()))
+}
+
+/// 纯内存二分查找指定时刻 `created_at` 生效的最新时间线条目；早于首条基线返回 `None`。
+pub(crate) fn resolve_provider_at(
+    entries: &[ProviderTimelineEntry],
+    created_at: i64,
+) -> Option<&ProviderTimelineEntry> {
+    let idx = entries.partition_point(|entry| entry.effective_from <= created_at);
+    idx.checked_sub(1).and_then(|i| entries.get(i))
 }
 
 #[cfg(test)]
@@ -897,5 +1030,102 @@ mod ensure_official_seed_tests {
         let result =
             db.ensure_official_seed_by_id(CLAUDE_DESKTOP_OFFICIAL_PROVIDER_ID, AppType::Claude);
         assert!(result.is_err(), "(id, app_type) mismatch should be Err");
+    }
+
+    #[test]
+    #[serial_test::serial]
+    fn provider_switch_timeline_respects_baseline_detach_and_idempotency() {
+        use super::{
+            load_provider_timeline_on_conn, resolve_effective_timeline_state, resolve_provider_at,
+        };
+        use crate::live::engine::DeviceStore;
+        use crate::mode::state::{self, Mode, ModeState};
+        use crate::provider::Provider;
+        use serde_json::json;
+
+        let _home = crate::test_support::TestHome::new();
+        let db = Database::memory().expect("memory db");
+        let store = DeviceStore::for_device();
+
+        let direct_card = Provider::with_id("direct-a".into(), "Direct A".into(), json!({}), None);
+        let proxy_card = Provider::with_id("proxy-b".into(), "Proxy B".into(), json!({}), None);
+        db.save_provider(&AppType::Claude, &direct_card).unwrap();
+        db.save_provider(&AppType::Claude, &proxy_card).unwrap();
+        db.set_current_provider(&AppType::Claude, "direct-a").unwrap();
+        crate::settings::set_current_provider(&AppType::Claude, Some("direct-a")).unwrap();
+
+        // 1) 代理 ATTACH 状态 -> 解析为 (proxy-b, "proxy")
+        state::update(&store, |live| {
+            let entry = live.apps.entry("claude".to_string()).or_default();
+            entry.set_mode_state(ModeState {
+                mode: Some(Mode::Proxy),
+                attached: true,
+                proxy_route: Some("proxy-b".to_string()),
+                ..Default::default()
+            });
+            entry.stack.enabled = false;
+        })
+        .unwrap();
+        assert_eq!(
+            resolve_effective_timeline_state(&db, &store, &AppType::Claude).unwrap(),
+            (Some("proxy-b".to_string()), "proxy")
+        );
+
+        // 2) Stack 启用且 ATTACH -> 解析为 (proxy-b, "stack")
+        state::update(&store, |live| {
+            let entry = live.apps.entry("claude".to_string()).or_default();
+            entry.stack.enabled = true;
+        })
+        .unwrap();
+        assert_eq!(
+            resolve_effective_timeline_state(&db, &store, &AppType::Claude).unwrap(),
+            (Some("proxy-b".to_string()), "stack")
+        );
+
+        // 3) 退出 CC Switch (op::DETACH: mode = Proxy, attached = false) -> 退回直连卡 (direct-a, "direct")
+        state::update(&store, |live| {
+            let entry = live.apps.entry("claude".to_string()).or_default();
+            entry.set_mode_state(ModeState {
+                mode: Some(Mode::Proxy),
+                attached: false,
+                proxy_route: Some("proxy-b".to_string()),
+                ..Default::default()
+            });
+        })
+        .unwrap();
+        assert_eq!(
+            resolve_effective_timeline_state(&db, &store, &AppType::Claude).unwrap(),
+            (Some("direct-a".to_string()), "direct")
+        );
+
+        // 4) seed 基线、幂等去重与按时刻查找（早于基线返回 None）
+        db.seed_provider_switch_baseline_if_empty(&store, &AppType::Claude, 1000)
+            .unwrap();
+        // 二次 seed 幂等跳过
+        db.seed_provider_switch_baseline_if_empty(&store, &AppType::Claude, 1050)
+            .unwrap();
+        // 同 (provider_id, mode) 幂等跳过
+        assert!(!db
+            .record_provider_switch("claude", Some("direct-a"), "direct", 1100)
+            .unwrap());
+        // 切换至代理 ATTACH
+        assert!(db
+            .record_provider_switch("claude", Some("proxy-b"), "proxy", 2000)
+            .unwrap());
+        // DETACH 退回直连
+        assert!(db
+            .record_provider_switch("claude", Some("direct-a"), "direct", 3000)
+            .unwrap());
+
+        let conn = db.conn.lock().unwrap();
+        let timeline = load_provider_timeline_on_conn(&conn, "claude").unwrap();
+        assert_eq!(timeline.len(), 3);
+        assert!(resolve_provider_at(&timeline, 999).is_none());
+        assert_eq!(resolve_provider_at(&timeline, 1000).unwrap().provider_id, "direct-a");
+        assert_eq!(resolve_provider_at(&timeline, 1999).unwrap().provider_id, "direct-a");
+        assert_eq!(resolve_provider_at(&timeline, 2000).unwrap().provider_id, "proxy-b");
+        assert_eq!(resolve_provider_at(&timeline, 2500).unwrap().mode, "proxy");
+        assert_eq!(resolve_provider_at(&timeline, 3000).unwrap().provider_id, "direct-a");
+        assert_eq!(resolve_provider_at(&timeline, 3500).unwrap().mode, "direct");
     }
 }

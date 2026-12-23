@@ -35,7 +35,7 @@ use crate::sync_utils::MutexExt;
 use chrono::{DateTime, Utc};
 use rust_decimal::Decimal;
 use serde::Deserialize;
-use std::collections::HashMap;
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::fs;
 use std::io::BufRead;
 #[cfg(unix)]
@@ -228,6 +228,7 @@ struct ParsedTokenEvent {
     /// 避免把后面每次请求的 `event_index` 都往后挤。
     request_suffix: Option<String>,
     model: String,
+    raw_model: Option<String>,
     fast: bool,
     reasoning_effort: Option<String>,
     timestamp: Option<String>,
@@ -490,6 +491,8 @@ struct ParsedCodexFile {
     /// root `session_meta` 的线程 ID（稳定逻辑线程）：单段文件名与文件名
     /// UUID 一致，revert/resume 的双段文件名对应前置 UUID。
     meta_thread_id: Option<String>,
+    /// root `session_meta.payload.model_provider`（如 `"openai"` / `"custom"`），用于防桶串账校验。
+    model_provider: Option<String>,
     root_meta_seen: bool,
     bounded_history: Option<serde_json::Value>,
     /// root meta 的 `ordinal` 正好等于 `forked_from_ordinal_exclusive`：分叉子
@@ -871,19 +874,53 @@ struct CodexSyncPass<'a> {
     /// rollout 逻辑文件名（去掉 `.zst`）→ 记过游标的路径，供游标继承按名查找
     rollout_cursor_paths: HashMap<String, Vec<String>>,
     pricing: HashMap<String, Option<ModelPricing>>,
+    /// 聚合模式 `ccs-<key>/<model>` 的 key → provider_id 映射（拿连接锁前预加载）
+    stack_keys: BTreeMap<String, String>,
+    /// Codex 官方供应商卡 ID 集合（用于 `!unify_history` 下 `"openai"`/`"custom"` 桶一致性校验）
+    official_provider_ids: HashSet<String>,
+    /// 当前是否开启合并官方/第三方 Codex 历史记录
+    unify_history: bool,
 }
 
 impl<'a> CodexSyncPass<'a> {
     #[cfg(test)]
     fn load(db: &Database) -> Result<Self, AppError> {
-        Ok(Self::from_cursors(std::borrow::Cow::Owned(
-            crate::services::session_usage::load_sync_cursors(db)?,
-        )))
+        Self::build(
+            db,
+            std::borrow::Cow::Owned(crate::services::session_usage::load_sync_cursors(db)?),
+            BTreeMap::new(),
+            false,
+        )
+    }
+
+    #[cfg(test)]
+    fn load_with_device_state(db: &Database) -> Result<Self, AppError> {
+        Self::from_cursors(
+            db,
+            std::borrow::Cow::Owned(crate::services::session_usage::load_sync_cursors(db)?),
+        )
     }
 
     fn from_cursors(
+        db: &Database,
         cursors: std::borrow::Cow<'a, crate::services::session_usage::SyncCursors>,
-    ) -> Self {
+    ) -> Result<Self, AppError> {
+        let stack_keys = crate::mode::state::stack(
+            &crate::live::engine::DeviceStore::for_device(),
+            crate::app_config::AppType::Codex.as_str(),
+        )
+        .map(|stack| stack.keys)
+        .unwrap_or_default();
+        let unify_history = crate::settings::unify_codex_session_history();
+        Self::build(db, cursors, stack_keys, unify_history)
+    }
+
+    fn build(
+        db: &Database,
+        cursors: std::borrow::Cow<'a, crate::services::session_usage::SyncCursors>,
+        stack_keys: BTreeMap<String, String>,
+        unify_history: bool,
+    ) -> Result<Self, AppError> {
         let mut rollout_cursor_paths: HashMap<String, Vec<String>> = HashMap::new();
         for path in cursors.keys() {
             let name = codex_rollout_file::logical_file_name(path);
@@ -894,11 +931,24 @@ impl<'a> CodexSyncPass<'a> {
                     .push(path.clone());
             }
         }
-        Self {
+        let official_provider_ids: HashSet<String> = db
+            .get_provider_rows(&crate::app_config::AppType::Codex)?
+            .readable
+            .into_iter()
+            .filter(|(_, provider)| {
+                provider.category.as_deref() == Some("official")
+                    || crate::proxy::providers::is_codex_official_provider(provider)
+            })
+            .map(|(id, _)| id)
+            .collect();
+        Ok(Self {
             cursors,
             rollout_cursor_paths,
             pricing: HashMap::new(),
-        }
+            stack_keys,
+            official_provider_ids,
+            unify_history,
+        })
     }
 }
 
@@ -960,7 +1010,7 @@ fn codex_reasoning_effort(value: &serde_json::Value) -> Option<String> {
 /// 2. 剥离 provider 前缀：`openai/gpt-5.4` → `gpt-5.4`
 /// 3. 剥离 ISO 日期后缀：`gpt-5.4-2026-03-05` → `gpt-5.4`
 /// 4. 剥离紧凑日期后缀：`gpt-5.4-20260305` → `gpt-5.4`
-fn normalize_codex_model(raw: &str) -> String {
+pub(crate) fn normalize_codex_model(raw: &str) -> String {
     // Step 1: 小写
     let mut name = raw.to_lowercase();
 
@@ -1060,6 +1110,7 @@ struct PendingUsageRecord {
     usage: CumulativeTokens,
     timestamp: Option<String>,
     model: String,
+    raw_model: Option<String>,
     fast: bool,
     reasoning_effort: Option<String>,
 }
@@ -1087,6 +1138,7 @@ fn push_unmatched_usage(
         event_index: None,
         request_suffix: Some(format!("usage:{}", pending.key)),
         model: pending.model,
+        raw_model: pending.raw_model,
         fast: pending.fast,
         reasoning_effort: pending.reasoning_effort,
         timestamp: pending.timestamp,
@@ -1160,7 +1212,7 @@ pub(crate) fn sync_codex_usage_with_cursors(
     let codex_dir = get_codex_config_dir();
     let files = collect_codex_session_files(&codex_dir);
     let rollout_index = build_rollout_index(&files);
-    let mut pass = CodexSyncPass::from_cursors(std::borrow::Cow::Borrowed(cursors));
+    let mut pass = CodexSyncPass::from_cursors(db, std::borrow::Cow::Borrowed(cursors))?;
 
     let mut result = SessionSyncResult {
         imported: 0,
@@ -1443,6 +1495,7 @@ fn parse_codex_file_with_index(
     let mut reader = codex_rollout_file::reader_from_file(file_path, file)
         .map_err(|e| AppError::Config(format!("无法打开文件: {e}")))?;
     let mut root_meta_seen = false;
+    let mut model_provider = None;
     let mut bounded_history = None;
     let mut starts_at_fork_ordinal = false;
     let mut has_fork_provenance = false;
@@ -1450,6 +1503,7 @@ fn parse_codex_file_with_index(
     let mut meta_thread_id = None;
     let mut parent = ParentResolution::None;
     let mut current_model = "unknown".to_string();
+    let mut current_raw_model: Option<String> = None;
     let mut current_fast = false;
     // A continuation page may record usage before its own tier signal; it then
     // inherits the tier the previous page ended with (looked up at most once).
@@ -1524,6 +1578,7 @@ fn parse_codex_file_with_index(
                 root_meta_seen = true;
                 root_timestamp = parse_timestamp(value.get("timestamp"));
                 let payload = value.get("payload").unwrap_or(&serde_json::Value::Null);
+                model_provider = non_empty_string(payload.get("model_provider"));
                 parent = explicit_parent_from_meta(payload);
                 bounded_history = payload.get("history_base").cloned();
                 starts_at_fork_ordinal = payload
@@ -1633,6 +1688,10 @@ fn parse_codex_file_with_index(
                         .or_else(|| payload.get("info").and_then(|info| info.get("model")))
                         .and_then(serde_json::Value::as_str)
                     {
+                        let trimmed = model.trim();
+                        if !trimmed.is_empty() {
+                            current_raw_model = Some(trimmed.to_string());
+                        }
                         current_model = normalize_codex_model(model);
                     }
                 }
@@ -1658,6 +1717,7 @@ fn parse_codex_file_with_index(
                         .map(str::trim)
                         .filter(|model| !model.is_empty())
                     {
+                        current_raw_model = Some(model.to_string());
                         current_model = normalize_codex_model(model);
                     }
                     if let Some(settings) = payload.get("thread_settings") {
@@ -1686,6 +1746,10 @@ fn parse_codex_file_with_index(
                     .or_else(|| payload.get("model"))
                     .and_then(serde_json::Value::as_str);
                 if let Some(model) = reported_model {
+                    let trimmed = model.trim();
+                    if !trimmed.is_empty() {
+                        current_raw_model = Some(trimmed.to_string());
+                    }
                     current_model = normalize_codex_model(model);
                 }
 
@@ -1706,6 +1770,7 @@ fn parse_codex_file_with_index(
                     rollout_index,
                 );
                 let mut request_model = None;
+                let mut request_raw_model = None;
                 let mut request_fast = current_fast;
                 let mut request_reasoning_effort = current_reasoning_effort.clone();
                 if let Some(pending) = pending_usage.take() {
@@ -1722,6 +1787,7 @@ fn parse_codex_file_with_index(
                         request_reasoning_effort = pending.reasoning_effort;
                         if reported_model.is_none() && pending.model != "unknown" {
                             request_model = Some(pending.model);
+                            request_raw_model = pending.raw_model;
                         }
                     } else if last.as_ref().is_some_and(usage_is_zero) {
                         push_unmatched_usage(
@@ -1838,6 +1904,7 @@ fn parse_codex_file_with_index(
                     event_index: nonzero_index,
                     request_suffix: None,
                     model: request_model.unwrap_or_else(|| current_model.clone()),
+                    raw_model: request_raw_model.or_else(|| current_raw_model.clone()),
                     fast: request_fast,
                     reasoning_effort: request_reasoning_effort,
                     timestamp,
@@ -1883,6 +1950,7 @@ fn parse_codex_file_with_index(
                         .and_then(serde_json::Value::as_str)
                         .map(str::to_owned),
                     model: current_model.clone(),
+                    raw_model: current_raw_model.clone(),
                     fast: current_fast,
                     reasoning_effort: current_reasoning_effort.clone(),
                 });
@@ -1894,6 +1962,7 @@ fn parse_codex_file_with_index(
     Ok(ParsedCodexFile {
         root_thread_id,
         meta_thread_id,
+        model_provider,
         root_meta_seen,
         bounded_history,
         starts_at_fork_ordinal,
@@ -3176,22 +3245,36 @@ fn sync_single_codex_file(
         let tx = conn
             .unchecked_transaction()
             .map_err(|e| AppError::Database(format!("开启 Codex 会话写入事务失败: {e}")))?;
+        let timeline = crate::database::load_provider_timeline_on_conn(&tx, "codex")?;
 
         let mut batch_imported = 0u32;
         let mut batch_skipped = 0u32;
         let mut batch_suspected = 0u32;
         for (event, suffix) in batch {
             let request_id = format!("{CODEX_THREAD_REQUEST_ID_PREFIX}:{root_thread_id}:{suffix}");
+            let created_at = parse_codex_event_created_at(event.timestamp.as_deref());
+            let (clean_model, request_model, provider_id) = resolve_codex_session_attribution(
+                &event.model,
+                event.raw_model.as_deref(),
+                parsed.model_provider.as_deref(),
+                created_at,
+                &pass.stack_keys,
+                &pass.official_provider_ids,
+                pass.unify_history,
+                &timeline,
+            );
             match insert_codex_session_entry_on_conn(
                 &tx,
                 &request_id,
+                &provider_id,
                 &event.delta,
-                &event.model,
-                codex_pricing::multiplier(&event.model, event.fast),
-                codex_pricing::pricing_tier("codex", &event.model, event.fast, event.delta.input),
+                &clean_model,
+                &request_model,
+                codex_pricing::multiplier(&clean_model, event.fast),
+                codex_pricing::pricing_tier("codex", &clean_model, event.fast, event.delta.input),
                 event.reasoning_effort.as_deref(),
                 Some(session_thread_id),
-                event.timestamp.as_deref(),
+                created_at,
                 event.timing,
                 &mut batch_suspected,
                 &mut pass.pricing,
@@ -3223,6 +3306,93 @@ fn sync_single_codex_file(
     Ok(result)
 }
 
+fn parse_codex_event_created_at(timestamp: Option<&str>) -> i64 {
+    timestamp
+        .and_then(|ts| {
+            chrono::DateTime::parse_from_rfc3339(ts)
+                .ok()
+                .map(|dt| dt.timestamp())
+        })
+        .unwrap_or_else(|| {
+            SystemTime::now()
+                .duration_since(SystemTime::UNIX_EPOCH)
+                .map(|d| d.as_secs() as i64)
+                .unwrap_or(0)
+        })
+}
+
+/// 解析 Codex 会话事件的归一化模型名、原始请求模型名与供应商归属：
+/// - 优先级 1（`ccs-<key>/<model>`）：未命中 `stack_keys` 或 `Malformed` 直接归 `_codex_session`，
+///   严禁穿透回落时间线；
+/// - 优先级 2（仅 `Decoded::Plain`）：查切换时间线，并在直连且 `!unify_history` 下做
+///   `"openai"`/`"custom"` 桶一致性防串账校验；
+/// - 优先级 3：兜底 `"_codex_session"`。
+#[allow(clippy::too_many_arguments)]
+fn resolve_codex_session_attribution(
+    event_model: &str,
+    raw_model: Option<&str>,
+    file_model_provider: Option<&str>,
+    created_at: i64,
+    stack_keys: &BTreeMap<String, String>,
+    official_provider_ids: &HashSet<String>,
+    unify_history: bool,
+    timeline: &[crate::database::ProviderTimelineEntry],
+) -> (String, String, String) {
+    use crate::app_config::AppType;
+    use crate::mode::stack::{self, Decoded};
+
+    if let Some(raw) = raw_model.map(str::trim).filter(|raw| !raw.is_empty()) {
+        match stack::decode(&AppType::Codex, raw) {
+            Decoded::Stack { key, model, .. } => {
+                let clean_model = normalize_codex_model(model);
+                let provider_id = stack_keys
+                    .get(key)
+                    .cloned()
+                    .unwrap_or_else(|| "_codex_session".to_string());
+                return (clean_model, raw.to_string(), provider_id);
+            }
+            Decoded::Malformed => {
+                return (
+                    event_model.to_string(),
+                    raw.to_string(),
+                    "_codex_session".to_string(),
+                );
+            }
+            Decoded::Plain | Decoded::Code(_) => {}
+        }
+    }
+
+    let request_model = event_model.to_string();
+
+    if let Some(entry) = crate::database::resolve_provider_at(timeline, created_at)
+        .filter(|entry| !entry.provider_id.is_empty())
+    {
+        let bucket_conflict = if entry.mode == "direct" && !unify_history {
+            let is_official = official_provider_ids.contains(&entry.provider_id);
+            match file_model_provider.map(str::trim) {
+                Some(mp) if mp.eq_ignore_ascii_case("openai") => !is_official,
+                Some(mp) if mp.eq_ignore_ascii_case("custom") => is_official,
+                _ => false,
+            }
+        } else {
+            false
+        };
+        if !bucket_conflict {
+            return (
+                event_model.to_string(),
+                request_model,
+                entry.provider_id.clone(),
+            );
+        }
+    }
+
+    (
+        event_model.to_string(),
+        request_model,
+        "_codex_session".to_string(),
+    )
+}
+
 /// 插入单条 Codex 会话记录到 proxy_request_logs（自取锁的便捷包装，测试专用；
 /// 生产路径走 [`insert_codex_session_entry_on_conn`] 以复用批量事务与定价缓存）
 #[cfg(test)]
@@ -3239,13 +3409,15 @@ fn insert_codex_session_entry(
     insert_codex_session_entry_on_conn(
         &conn,
         request_id,
+        "_codex_session",
         delta,
+        model,
         model,
         Decimal::ONE,
         None,
         None,
         session_id,
-        timestamp,
+        parse_codex_event_created_at(timestamp),
         None,
         suspected_duplicates,
         &mut HashMap::new(),
@@ -3262,30 +3434,19 @@ fn insert_codex_session_entry(
 fn insert_codex_session_entry_on_conn(
     conn: &rusqlite::Connection,
     request_id: &str,
+    provider_id: &str,
     delta: &DeltaTokens,
     model: &str,
+    request_model: &str,
     multiplier: Decimal,
     pricing_tier: Option<&str>,
     reasoning_effort: Option<&str>,
     session_id: Option<&str>,
-    timestamp: Option<&str>,
+    created_at: i64,
     timing: Option<EstimatedTiming>,
     suspected_duplicates: &mut u32,
     pricing_cache: &mut HashMap<String, Option<ModelPricing>>,
 ) -> Result<bool, AppError> {
-    let created_at = timestamp
-        .and_then(|ts| {
-            chrono::DateTime::parse_from_rfc3339(ts)
-                .ok()
-                .map(|dt| dt.timestamp())
-        })
-        .unwrap_or_else(|| {
-            SystemTime::now()
-                .duration_since(SystemTime::UNIX_EPOCH)
-                .map(|d| d.as_secs() as i64)
-                .unwrap_or(0)
-        });
-
     let dedup_key = DedupKey {
         app_type: "codex",
         data_source: "codex_session",
@@ -3328,10 +3489,10 @@ fn insert_codex_session_entry_on_conn(
         )
         .and_then(|mut stmt| stmt.execute(rusqlite::params![
                 request_id,
-                "_codex_session",    // provider_id
+                provider_id,
                 "codex",             // app_type
                 model,
-                model,               // request_model = model
+                request_model,
                 delta.input,
                 delta.output,
                 delta.cached_input,

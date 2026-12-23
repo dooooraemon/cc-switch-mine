@@ -5117,6 +5117,157 @@ fn cached_tokens_never_exceed_the_input_they_belong_to() -> Result<(), AppError>
     Ok(())
 }
 
+#[test]
+#[serial_test::serial]
+fn codex_stack_prefix_no_fallthrough_timeline_and_bucket_isolation() -> Result<(), AppError> {
+    use serde_json::json;
+
+    let _home = crate::test_support::TestHome::new();
+    let store = crate::live::engine::DeviceStore::for_device();
+    crate::mode::state::update(&store, |live| {
+        live.apps
+            .entry("codex".to_string())
+            .or_default()
+            .stack
+            .keys
+            .insert("corp".to_string(), "codex-stack-corp".to_string());
+    })?;
+
+    let db = Database::memory()?;
+    let mut official = crate::provider::Provider::with_id(
+        "codex-official".into(),
+        "Codex Official".into(),
+        json!({"auth": {"auth_mode": "chatgpt"}, "config": "model_provider = \"openai\"\n"}),
+        None,
+    );
+    official.category = Some("official".to_string());
+    let custom = crate::provider::Provider::with_id(
+        "codex-custom".into(),
+        "Codex Custom".into(),
+        json!({"auth": {"OPENAI_API_KEY": "sk-test"}, "config": "model_provider = \"custom\"\n"}),
+        None,
+    );
+    db.save_provider(&crate::app_config::AppType::Codex, &official)?;
+    db.save_provider(&crate::app_config::AppType::Codex, &custom)?;
+
+    // 时间线：t=2000 官方直连，t=3000 第三方直连
+    db.record_provider_switch("codex", Some("codex-official"), "direct", 2000)?;
+    db.record_provider_switch("codex", Some("codex-custom"), "direct", 3000)?;
+
+    // 1) custom 桶会话：验证 Stack 前缀（含 covered 与 push_unmatched_usage 两分支）、未知 key 不穿透、基线前与桶隔离
+    let temp = tempdir().unwrap();
+    let custom_path = rollout_path(temp.path(), CHILD_A_ID);
+    let custom_lines = vec![
+        json!({
+            "timestamp": "1970-01-01T00:20:00Z",
+            "type": "session_meta",
+            "payload": { "id": CHILD_A_ID, "model_provider": "custom" }
+        }),
+        // Stack 命中 + token_usage_record covered=true 分支（t=2500）
+        json!({
+            "timestamp": "1970-01-01T00:41:38Z",
+            "type": "turn_context",
+            "payload": { "model": "ccs-corp/gpt-5.4" }
+        }),
+        token_usage_record_at("resp_cov", 100, 10, 20, "1970-01-01T00:41:39Z"),
+        // 模型在 token_count 前被切走，但 covered=true 应沿用 pending.raw_model
+        json!({
+            "timestamp": "1970-01-01T00:41:40Z",
+            "type": "turn_context",
+            "payload": { "model": "gpt-5.4" }
+        }),
+        token_count_with_last_at(100, 10, 20, 100, 10, 20, "default", "1970-01-01T00:41:40Z"),
+        // Stack 命中 + push_unmatched_usage 分支（t=2501）
+        json!({
+            "timestamp": "1970-01-01T00:41:41Z",
+            "type": "turn_context",
+            "payload": { "model": "ccs-corp/gpt-5.4" }
+        }),
+        token_usage_record_at("resp_unm", 80, 0, 15, "1970-01-01T00:41:41Z"),
+        token_count_with_last_at(100, 10, 20, 0, 0, 0, "default", "1970-01-01T00:41:42Z"),
+        // 未知 Stack key（t=3500，此时时间线是 codex-custom）-> 绝不穿透，必须归 _codex_session
+        json!({
+            "timestamp": "1970-01-01T00:58:19Z",
+            "type": "turn_context",
+            "payload": { "model": "ccs-gone/gpt-5.4" }
+        }),
+        token_count_with_last_at(200, 10, 40, 100, 0, 20, "default", "1970-01-01T00:58:20Z"),
+        // 普通无前缀请求：
+        // - t=1500（基线前）-> _codex_session
+        // - t=2500（时间线是官方直连，但 session 是 custom 且 !unify_history）-> 桶冲突，保持 _codex_session
+        // - t=3505（时间线是第三方直连，同为 custom 桶）-> 归 codex-custom
+        json!({
+            "timestamp": "1970-01-01T00:24:59Z",
+            "type": "turn_context",
+            "payload": { "model": "gpt-5.4" }
+        }),
+        token_count_with_last_at(250, 10, 50, 50, 0, 10, "default", "1970-01-01T00:25:00Z"),
+        token_count_with_last_at(300, 10, 60, 50, 0, 10, "default", "1970-01-01T00:41:45Z"),
+        token_count_with_last_at(350, 10, 70, 50, 0, 10, "default", "1970-01-01T00:58:25Z"),
+    ];
+    write_jsonl(&custom_path, &custom_lines);
+
+    // 2) openai 桶会话：验证在 t=2500 命中官方直连、t=3500 与第三方直连冲突被拦截
+    let openai_path = rollout_path(temp.path(), CHILD_B_ID);
+    let openai_lines = vec![
+        json!({
+            "timestamp": "1970-01-01T00:35:00Z",
+            "type": "session_meta",
+            "payload": { "id": CHILD_B_ID, "model_provider": "openai" }
+        }),
+        json!({
+            "timestamp": "1970-01-01T00:35:01Z",
+            "type": "turn_context",
+            "payload": { "model": "gpt-5.4" }
+        }),
+        token_count_with_last_at(100, 0, 10, 100, 0, 10, "default", "1970-01-01T00:41:40Z"),
+        token_count_with_last_at(200, 0, 20, 100, 0, 10, "default", "1970-01-01T00:58:20Z"),
+    ];
+    write_jsonl(&openai_path, &openai_lines);
+
+    // 默认 unify_codex_session_history = false
+    let all_files = vec![custom_path.clone(), openai_path.clone()];
+    let rollout_index = build_rollout_index(&all_files);
+    let mut pass = CodexSyncPass::load_with_device_state(&db)?;
+    sync_single_codex_file(&db, &custom_path, &rollout_index, &mut pass)?;
+    let mut pass = CodexSyncPass::load_with_device_state(&db)?;
+    sync_single_codex_file(&db, &openai_path, &rollout_index, &mut pass)?;
+
+    let conn = lock_conn!(db.conn);
+    let row = |suffix: &str, thread: &str| -> (String, String, String) {
+        conn.query_row(
+            "SELECT provider_id, model, request_model FROM proxy_request_logs WHERE request_id = ?1",
+            [format!("{CODEX_THREAD_REQUEST_ID_PREFIX}:{thread}:{suffix}")],
+            |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+        )
+        .unwrap()
+    };
+    assert_eq!(
+        row("1", CHILD_A_ID),
+        (
+            "codex-stack-corp".into(),
+            "gpt-5.4".into(),
+            "ccs-corp/gpt-5.4".into()
+        )
+    );
+    assert_eq!(
+        row("usage:resp_unm", CHILD_A_ID),
+        (
+            "codex-stack-corp".into(),
+            "gpt-5.4".into(),
+            "ccs-corp/gpt-5.4".into()
+        )
+    );
+    assert_eq!(row("2", CHILD_A_ID).0, "_codex_session");
+    assert_eq!(row("3", CHILD_A_ID).0, "_codex_session");
+    assert_eq!(row("4", CHILD_A_ID).0, "_codex_session");
+    assert_eq!(row("5", CHILD_A_ID).0, "codex-custom");
+
+    assert_eq!(row("1", CHILD_B_ID).0, "codex-official");
+    assert_eq!(row("2", CHILD_B_ID).0, "_codex_session");
+    Ok(())
+}
+
 /// 真实语料回放验收 harness（仅手动运行，勿在 CI 跑）。
 ///
 /// 把真实 `~/.codex/sessions` 和 `archived_sessions` 在内存库上全量重导，输出计时与

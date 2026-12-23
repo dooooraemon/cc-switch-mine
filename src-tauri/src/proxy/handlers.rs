@@ -3199,10 +3199,16 @@ async fn handle_agy_responses_to_chat_transform(
             .bytes_stream()
             .map(|item| item.map_err(std::io::Error::other));
         let sse_stream = transform_agy_responses::create_chat_sse_stream_from_responses(upstream);
+        let usage_collector = super::response_processor::create_usage_collector(
+            ctx,
+            state,
+            StatusCode::OK.as_u16(),
+            &OPENAI_PARSER_CONFIG,
+        );
         let logged_stream = create_logged_passthrough_stream_with_terminal_hook(
             sse_stream,
             ctx.tag,
-            None,
+            usage_collector,
             ctx.streaming_timeout_config(),
             connection_guard,
             terminal_hook,
@@ -3237,6 +3243,28 @@ async fn handle_agy_responses_to_chat_transform(
     let response_bytes = serde_json::to_vec(&chat_body).map_err(|e| {
         ProxyError::TransformError(format!("Failed to serialize Chat Completions body: {e}"))
     })?;
+    if let Some(usage) = (OPENAI_PARSER_CONFIG.response_parser)(&chat_body) {
+        if usage.has_billable_tokens() {
+            let model = usage
+                .model
+                .as_deref()
+                .map(str::trim)
+                .filter(|m| !m.is_empty())
+                .map(str::to_owned)
+                .or_else(|| ctx.outbound_model.clone())
+                .unwrap_or_else(|| ctx.request_model.clone());
+            super::response_processor::spawn_log_usage(
+                state,
+                ctx,
+                false,
+                usage,
+                &model,
+                &ctx.request_model,
+                status.as_u16(),
+                false,
+            );
+        }
+    }
     if successful_terminal {
         if let Some(hook) = terminal_hook.take() {
             hook().await;
@@ -7665,5 +7693,166 @@ mod stack_tests {
                 "terminal_hook mismatch for case {name}"
             );
         }
+    }
+
+    #[tokio::test]
+    async fn handle_agy_responses_transform_logs_non_stream_and_stream_usage() {
+        use http_body_util::BodyExt;
+
+        let state = proxy_state();
+        let provider = crate::provider::Provider::with_id(
+            "agy-resp-log".to_string(),
+            "Agy Responses Log".to_string(),
+            json!({
+                "env": {
+                    "GEMINI_API_KEY": "fixture-key",
+                    "GOOGLE_GEMINI_BASE_URL": "https://ag.fbox360.com/v1/codex"
+                },
+                "gateway": {
+                    "wireProtocol": "openai",
+                    "upstreamApiFormat": "openai_responses"
+                }
+            }),
+            None,
+        );
+
+        // 1) 非流式响应（无上游 id -> 转换生成占位 "resp_agy"，应过滤不碰撞并落库）
+        let ctx_non_stream = RequestContext::new(
+            &state,
+            &json!({ "model": "gpt-6.3-astra@effort-max", "stream": false }),
+            &axum::http::HeaderMap::new(),
+            AppType::Agy,
+            "Agy",
+            "agy",
+            Some(crate::mode::stack::StackTarget {
+                provider: provider.clone(),
+                upstream_model: "gpt-6.3-astra".to_string(),
+                original_model: "gpt-6.3-astra@effort-max".to_string(),
+            }),
+        )
+        .await
+        .unwrap();
+        let mut json_headers = axum::http::HeaderMap::new();
+        json_headers.insert(
+            axum::http::header::CONTENT_TYPE,
+            axum::http::HeaderValue::from_static("application/json"),
+        );
+        let non_stream_body = json!({
+            "model": "gpt-6.3-astra",
+            "status": "completed",
+            "output": [{
+                "type": "message",
+                "content": [{ "type": "output_text", "text": "hello" }]
+            }],
+            "usage": {
+                "input_tokens": 1200,
+                "output_tokens": 80,
+                "input_tokens_details": { "cached_tokens": 400 }
+            }
+        });
+        let resp = super::super::hyper_client::ProxyResponse::buffered(
+            StatusCode::OK,
+            json_headers,
+            Bytes::from(non_stream_body.to_string()),
+        );
+        let out = handle_agy_responses_to_chat_transform(resp, &ctx_non_stream, &state, false, None)
+            .await
+            .unwrap();
+        assert_eq!(out.status(), StatusCode::OK);
+
+        // 2) 流式 SSE 响应（消费全部 chunk 触发 usage_collector 落库）
+        let ctx_stream = RequestContext::new(
+            &state,
+            &json!({ "model": "gemini-4-carbon@effort-high", "stream": true }),
+            &axum::http::HeaderMap::new(),
+            AppType::Agy,
+            "Agy",
+            "agy",
+            Some(crate::mode::stack::StackTarget {
+                provider,
+                upstream_model: "gemini-4-carbon".to_string(),
+                original_model: "gemini-4-carbon@effort-high".to_string(),
+            }),
+        )
+        .await
+        .unwrap();
+        let mut sse_headers = axum::http::HeaderMap::new();
+        sse_headers.insert(
+            axum::http::header::CONTENT_TYPE,
+            axum::http::HeaderValue::from_static("text/event-stream"),
+        );
+        let sse_payload = concat!(
+            "event: response.created\n",
+            "data: {\"type\":\"response.created\",\"response\":{\"id\":\"resp_stream_1\",\"model\":\"gemini-4-carbon\"}}\n\n",
+            "event: response.output_text.delta\n",
+            "data: {\"type\":\"response.output_text.delta\",\"delta\":\"hi\"}\n\n",
+            "event: response.completed\n",
+            "data: {\"type\":\"response.completed\",\"response\":{\"id\":\"resp_stream_1\",\"model\":\"gemini-4-carbon\",\"status\":\"completed\",\"usage\":{\"input_tokens\":500,\"output_tokens\":40,\"input_tokens_details\":{\"cached_tokens\":100}}}}\n\n"
+        );
+        let sse_resp = super::super::hyper_client::ProxyResponse::buffered(
+            StatusCode::OK,
+            sse_headers,
+            Bytes::from(sse_payload),
+        );
+        let out_stream =
+            handle_agy_responses_to_chat_transform(sse_resp, &ctx_stream, &state, true, None)
+                .await
+                .unwrap();
+        assert_eq!(out_stream.status(), StatusCode::OK);
+        let _ = out_stream.into_body().collect().await.unwrap();
+
+        // 等待异步 spawn_log_usage 写入完成
+        let mut rows = Vec::new();
+        for _ in 0..40 {
+            rows = {
+                let conn = state.db.conn.lock().unwrap();
+                let mut stmt = conn
+                    .prepare(
+                        "SELECT provider_id, app_type, model, request_model, input_tokens, output_tokens, cache_read_tokens, data_source
+                         FROM proxy_request_logs ORDER BY rowid",
+                    )
+                    .unwrap();
+                stmt.query_map([], |r| {
+                    Ok((
+                        r.get::<_, String>(0)?,
+                        r.get::<_, String>(1)?,
+                        r.get::<_, String>(2)?,
+                        r.get::<_, String>(3)?,
+                        r.get::<_, i64>(4)?,
+                        r.get::<_, i64>(5)?,
+                        r.get::<_, i64>(6)?,
+                        r.get::<_, String>(7)?,
+                    ))
+                })
+                .unwrap()
+                .collect::<Result<Vec<_>, _>>()
+                .unwrap()
+            };
+            if rows.len() == 2 {
+                break;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(25)).await;
+        }
+        assert_eq!(rows.len(), 2, "both non-stream and stream should log usage: {rows:?}");
+        assert!(rows.iter().any(|r| {
+            r.0 == "agy-resp-log"
+                && r.1 == "agy"
+                && r.2 == "gpt-6.3-astra"
+                && r.3 == "gpt-6.3-astra@effort-max"
+                && r.4 == 1200
+                && r.5 == 80
+                && r.6 == 400
+                && r.7 == "proxy"
+        }));
+        assert!(rows.iter().any(|r| {
+            r.0 == "agy-resp-log"
+                && r.1 == "agy"
+                && r.2 == "gemini-4-carbon"
+                && r.3 == "gemini-4-carbon@effort-high"
+                && r.4 == 500
+                && r.5 == 40
+                && r.6 == 100
+                && r.7 == "proxy"
+        }));
     }
 }

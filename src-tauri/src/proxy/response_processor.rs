@@ -854,7 +854,7 @@ pub(crate) fn create_usage_collector(
 
 /// 异步记录使用量
 #[allow(clippy::too_many_arguments)]
-fn spawn_log_usage(
+pub(super) fn spawn_log_usage(
     state: &ProxyState,
     ctx: &RequestContext,
     fast: bool,
@@ -945,19 +945,16 @@ async fn log_usage_internal(
 ) {
     use super::usage::logger::UsageLogger;
 
-    // Antigravity 的会话日志导入也记这些请求（`agy:<会话>:<步骤>`）。代理这一份只在能用同一个
-    // ID 时记（genai 请求的 `labels`，见 `handle_agy`）：同 ID 的两份以代理为准，后到的一方
-    // 跳过或替换。openai 请求没有会话标识，对不上，记了就是两遍，成功请求留给会话导入。没有
-    // Token 的也不记：记下这个 ID，会话导入就会跳过这一步，把会话里的用量丢掉。
-    let request_id = if app_type == crate::app_config::AppType::Agy.as_str() {
-        match request_id {
-            Some(id) if usage.has_billable_tokens() => id,
-            _ => return,
-        }
-    } else {
-        let dedup_scope = super::usage::parser::dedup_scope_for_app(app_type, provider_id);
-        request_id.unwrap_or_else(|| usage.dedup_request_id(dedup_scope))
-    };
+    // Antigravity 的会话日志导入也会记这些请求（`agy:<会话>:<步骤>`）：
+    // - genai 请求带确定性 `request_id = Some("agy:...")`，沿用原主键与会话导入去重；
+    // - openai / responses 请求无 `labels.cascade_id`（`request_id = None`），按
+    //   `dedup_request_id` 正常落库，并由 `usage_stats` / `session_usage_agy` 跨源指纹去重；
+    // - 没有计费 Token 的请求仍直接跳过，避免无用量行挡掉会话日志里的真实用量。
+    if app_type == crate::app_config::AppType::Agy.as_str() && !usage.has_billable_tokens() {
+        return;
+    }
+    let dedup_scope = super::usage::parser::dedup_scope_for_app(app_type, provider_id);
+    let request_id = request_id.unwrap_or_else(|| usage.dedup_request_id(dedup_scope));
 
     log::debug!(
         "[{app_type}] 记录请求日志: id={request_id}, provider={provider_id}, model={model}, streaming={is_streaming}, status={status_code}, latency_ms={latency_ms}, first_token_ms={first_token_ms:?}, session={}, input={}, output={}, cache_read={}, cache_creation={}",
@@ -2398,8 +2395,10 @@ mod tests {
         Ok(())
     }
 
-    /// Antigravity 只记能和会话日志对上 ID 的成功请求（genai 的 `labels`），而且要有 Token；
-    /// 别的留给会话导入，免得记两遍或把会话里的那一步挡掉。
+    /// Antigravity 代理记账三分支语义：
+    /// 1) `None` + 有计费 Token（OpenAI / Responses 协议）：通过 `dedup_request_id` 正常落库；
+    /// 2) `Some("agy:s:2")` + 0 Token：丢弃不入库，避免挡掉会话导入；
+    /// 3) `Some("agy:s:4")` + 有计费 Token（GenAI 协议）：保持原确定性会话 ID 入库。
     #[tokio::test]
     async fn agy_usage_is_logged_only_under_the_session_log_id() -> Result<(), AppError> {
         let db = Arc::new(Database::memory()?);
@@ -2436,13 +2435,20 @@ mod tests {
         }
         let conn = crate::database::lock_conn!(db.conn);
         let ids: Vec<String> = conn
-            .prepare("SELECT request_id FROM proxy_request_logs")
+            .prepare("SELECT request_id FROM proxy_request_logs ORDER BY rowid")
             .and_then(|mut stmt| {
                 stmt.query_map([], |row| row.get(0))?
                     .collect::<Result<_, _>>()
             })
             .map_err(|e| AppError::Database(e.to_string()))?;
-        assert_eq!(ids, ["agy:s:4"]);
+        assert_eq!(ids.len(), 2, "expected openai dedup row + genai session row");
+        assert!(
+            !ids[0].is_empty() && !ids[0].starts_with("agy:"),
+            "openai proxy row should use generated dedup_request_id, got {}",
+            ids[0]
+        );
+        assert!(!ids.iter().any(|id| id == "agy:s:2"));
+        assert_eq!(ids[1], "agy:s:4");
         Ok(())
     }
 

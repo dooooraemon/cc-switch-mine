@@ -898,6 +898,20 @@ pub fn import_default_config(state: &AppState, app_type: AppType) -> Result<bool
     if !app_type.spec().additive {
         state.db.set_current_provider(&app_type, &provider.id)?;
         crate::settings::set_current_provider(&app_type, Some(provider.id.as_str()))?;
+        let mode = crate::mode::current::mode_state(&app_type);
+        if !(app_type.spec().route_mode && mode.is_proxy() && mode.attached) {
+            if let Err(err) = state.db.record_provider_switch(
+                app_type.as_str(),
+                Some(provider.id.as_str()),
+                "direct",
+                chrono::Utc::now().timestamp(),
+            ) {
+                log::warn!(
+                    "[{}] 导入默认配置后记录供应商切换时间线失败: {err}",
+                    app_type.as_str()
+                );
+            }
+        }
     }
 
     Ok(true) // 真正导入了

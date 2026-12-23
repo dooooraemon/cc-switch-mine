@@ -563,7 +563,7 @@ pub fn key_profile_dir(provider_id: &str) -> PathBuf {
     key_profiles_root().join(profile_dir_name(provider_id))
 }
 
-fn profile_dir_name(provider_id: &str) -> String {
+pub(crate) fn profile_dir_name(provider_id: &str) -> String {
     let safe = !provider_id.is_empty()
         && provider_id != "."
         && provider_id != ".."
@@ -580,6 +580,54 @@ fn profile_dir_name(provider_id: &str) -> String {
         .take(32)
         .collect();
     format!("{prefix}-{:016x}", fnv1a(provider_id.as_bytes()))
+}
+
+fn strip_windows_verbatim_prefix(path: &Path) -> PathBuf {
+    let raw = path.to_string_lossy();
+    if let Some(stripped) = raw.strip_prefix(r"\\?\UNC\") {
+        PathBuf::from(format!(r"\\{stripped}"))
+    } else if let Some(stripped) = raw.strip_prefix(r"\\?\") {
+        PathBuf::from(stripped)
+    } else {
+        path.to_path_buf()
+    }
+}
+
+/// 根据会话文件（`transcript_full.jsonl` 或 `conversations/<id>.db`）路径反查其所属的
+/// Antigravity 独立 Key Profile 供应商 ID。兼容 Windows `\\?\` 规范化路径与尚未 canonicalize 的路径。
+pub(crate) fn resolve_key_profile_provider(
+    path: &Path,
+    dir_to_id: &std::collections::HashMap<String, String>,
+) -> Option<String> {
+    if dir_to_id.is_empty() {
+        return None;
+    }
+    let root = key_profiles_root();
+    let rel = root
+        .canonicalize()
+        .ok()
+        .and_then(|canon_root| {
+            path.canonicalize().ok().and_then(|canon_path| {
+                canon_path
+                    .strip_prefix(&canon_root)
+                    .ok()
+                    .map(Path::to_path_buf)
+            })
+        })
+        .or_else(|| path.strip_prefix(&root).ok().map(Path::to_path_buf))
+        .or_else(|| {
+            let clean_root = strip_windows_verbatim_prefix(&root);
+            let clean_path = strip_windows_verbatim_prefix(path);
+            clean_path
+                .strip_prefix(&clean_root)
+                .ok()
+                .map(Path::to_path_buf)
+        })?;
+    let first = rel.components().find_map(|c| match c {
+        std::path::Component::Normal(seg) => seg.to_str(),
+        _ => None,
+    })?;
+    dir_to_id.get(first).cloned()
 }
 
 fn fnv1a(bytes: &[u8]) -> u64 {

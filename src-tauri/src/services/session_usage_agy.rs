@@ -55,10 +55,12 @@ fn sync_agy_usage_from_files(
     db: &Database,
     files: Vec<(String, PathBuf)>,
 ) -> Result<SessionSyncResult, AppError> {
-    sync_agy_usage_from_files_with_cursors(
+    sync_agy_usage_from_files_inner(
         db,
         files,
         &crate::services::session_usage::load_sync_cursors(db)?,
+        &std::collections::BTreeMap::new(),
+        &HashMap::new(),
     )
 }
 
@@ -66,6 +68,29 @@ fn sync_agy_usage_from_files_with_cursors(
     db: &Database,
     files: Vec<(String, PathBuf)>,
     cursors: &crate::services::session_usage::SyncCursors,
+) -> Result<SessionSyncResult, AppError> {
+    if files.is_empty() {
+        return Ok(SessionSyncResult::default());
+    }
+    // 文件循环外一次性构建 Stack key 映射与独立 Key Profile 目录映射，避免每文件重复加锁读盘。
+    let stack_keys = crate::mode::state::stack(&DeviceStore::for_device(), AppType::Agy.as_str())
+        .map(|stack| stack.keys)
+        .unwrap_or_default();
+    let dir_to_id: HashMap<String, String> = db
+        .get_provider_ids(&AppType::Agy)
+        .unwrap_or_default()
+        .into_iter()
+        .map(|id| (crate::agy_config::profile_dir_name(&id), id))
+        .collect();
+    sync_agy_usage_from_files_inner(db, files, cursors, &stack_keys, &dir_to_id)
+}
+
+fn sync_agy_usage_from_files_inner(
+    db: &Database,
+    files: Vec<(String, PathBuf)>,
+    cursors: &crate::services::session_usage::SyncCursors,
+    stack_keys: &std::collections::BTreeMap<String, String>,
+    dir_to_id: &HashMap<String, String>,
 ) -> Result<SessionSyncResult, AppError> {
     let mut result = SessionSyncResult::default();
     if files.is_empty() {
@@ -136,6 +161,8 @@ fn sync_agy_usage_from_files_with_cursors(
             size,
             native_state: &parser_state,
         });
+        let private_profile_provider_id =
+            crate::agy_config::resolve_key_profile_provider(&path, dir_to_id);
         match import_records_with_cursor(
             db,
             &session_id,
@@ -143,6 +170,8 @@ fn sync_agy_usage_from_files_with_cursors(
             transcript,
             &recovered,
             sync_cursor,
+            stack_keys,
+            private_profile_provider_id.as_deref(),
         ) {
             Ok((imported, skipped)) => {
                 result.imported += imported;
@@ -273,9 +302,32 @@ fn import_records(
     rows: &[Value],
     transcript: Option<&Path>,
 ) -> Result<(u32, u32), AppError> {
-    import_records_with_cursor(db, session, rows, transcript, &[], None)
+    import_records_with_cursor(
+        db,
+        session,
+        rows,
+        transcript,
+        &[],
+        None,
+        &std::collections::BTreeMap::new(),
+        None,
+    )
 }
 
+#[cfg(test)]
+fn import_records_with_device_state(
+    db: &Database,
+    session: &str,
+    rows: &[Value],
+    transcript: Option<&Path>,
+) -> Result<(u32, u32), AppError> {
+    let stack_keys = crate::mode::state::stack(&DeviceStore::for_device(), AppType::Agy.as_str())
+        .map(|stack| stack.keys)
+        .unwrap_or_default();
+    import_records_with_cursor(db, session, rows, transcript, &[], None, &stack_keys, None)
+}
+
+#[allow(clippy::too_many_arguments)]
 fn import_records_with_cursor(
     db: &Database,
     session: &str,
@@ -283,6 +335,8 @@ fn import_records_with_cursor(
     transcript: Option<&Path>,
     recovered: &[native_models::RecoveredStep],
     sync_cursor: Option<AgySyncCursorUpdate<'_>>,
+    stack_keys: &std::collections::BTreeMap<String, String>,
+    private_profile_provider_id: Option<&str>,
 ) -> Result<(u32, u32), AppError> {
     // step_index 顺序决定模型归属：先按顺序扫一遍切换事件，再给每个响应打上当时的模型。
     let mut ordered: Vec<&Value> = rows.iter().collect();
@@ -405,12 +459,9 @@ fn import_records_with_cursor(
             )
         });
 
-    // 聚合模式的 key 登记簿：key 永不改指向，按它认出 `ccs-<key>--<模型>` 是哪家的。
-    let stack_keys = crate::mode::state::stack(&DeviceStore::for_device(), AppType::Agy.as_str())
-        .map(|stack| stack.keys)
-        .unwrap_or_default();
     let mut conn = lock_conn!(db.conn);
     let tx = conn.transaction()?;
+    let timeline = crate::database::load_provider_timeline_on_conn(&tx, "agy")?;
     let mut removed = 0u32;
     for &step in &foreign_steps {
         let id = format!("agy:{session}:{step}");
@@ -471,21 +522,60 @@ fn import_records_with_cursor(
         // 路由下选的推理强度变体（`gemini-3.5-flash@effort-high`，旧版是 `@high`），agy 记的是带标记的 ID：`model`
         // 存去掉标记的（和代理记的、定价表对得上），`request_model` 留着标记，看得出选了哪档。
         //
-        // 聚合模式的模型（`ccs-<key>--<模型>`）同理：`model` 存上游名，供应商按 key 记成那家
-        // （openai 的成功请求只靠导入，不这样就看不出是哪家）。
-        let model = model_id_of(actual);
-        let (model, provider_id) = match crate::mode::stack::decode(&AppType::Agy, &model) {
-            crate::mode::stack::Decoded::Stack { key, model, .. } => (
-                model.to_string(),
-                stack_keys
-                    .get(key)
-                    .cloned()
-                    .unwrap_or_else(|| "_agy_session".to_string()),
-            ),
-            _ => (model.clone(), "_agy_session".to_string()),
+        // 聚合模式的模型（`ccs-<key>--<模型>`）同理：`model` 存上游名，供应商按 key 记成那家；
+        // 未命中 `stack_keys` 或格式非法时严禁穿透到私有目录或时间线，直接兜底 `_agy_session`。
+        let raw_id = model_id_of(actual);
+        let (decoded_model, stack_provider_override) =
+            match crate::mode::stack::decode(&AppType::Agy, &raw_id) {
+                crate::mode::stack::Decoded::Stack { key, model, .. } => (
+                    model.to_string(),
+                    Some(
+                        stack_keys
+                            .get(key)
+                            .cloned()
+                            .unwrap_or_else(|| "_agy_session".to_string()),
+                    ),
+                ),
+                crate::mode::stack::Decoded::Malformed => {
+                    (raw_id.clone(), Some("_agy_session".to_string()))
+                }
+                crate::mode::stack::Decoded::Plain | crate::mode::stack::Decoded::Code(_) => {
+                    (raw_id.clone(), None)
+                }
+            };
+        let model = crate::live::project::agy::split_effort_marker(&decoded_model)
+            .map_or(decoded_model.clone(), |(base, _)| base.to_string());
+        // 单步先解模型再做跨源指纹去重（针对 OpenAI / Responses 代理已记账行，避免双算）。
+        if fresh > 0 {
+            let dedup_key = crate::services::usage_stats::DedupKey {
+                app_type: "agy",
+                data_source: "agy_session",
+                model: &model,
+                input_tokens: u32::try_from(input).unwrap_or(u32::MAX),
+                output_tokens: u32::try_from(output).unwrap_or(u32::MAX),
+                cache_read_tokens: u32::try_from(cache).unwrap_or(u32::MAX),
+                cache_creation_tokens: u32::try_from(write).unwrap_or(u32::MAX),
+                created_at,
+            };
+            if !crate::services::usage_stats::proxy_request_id_exists(&tx, &id)?
+                && crate::services::usage_stats::has_matching_proxy_usage_log(&tx, &dedup_key)?
+            {
+                skipped += 1;
+                continue;
+            }
+        }
+        let provider_id = if let Some(stack_provider) = stack_provider_override {
+            stack_provider
+        } else if let Some(profile_provider) = private_profile_provider_id {
+            profile_provider.to_string()
+        } else if let Some(entry) =
+            crate::database::resolve_provider_at(&timeline, created_at)
+                .filter(|entry| !entry.provider_id.is_empty())
+        {
+            entry.provider_id.clone()
+        } else {
+            "_agy_session".to_string()
         };
-        let model = crate::live::project::agy::split_effort_marker(&model)
-            .map_or(model.clone(), |(base, _)| base.to_string());
         // 原生库暂时不可读时，保留已恢复的模型；Token 仍按最新日志更新。
         let (model, display) = if (model == "unknown"
             || is_orchestrator(&model)
@@ -1296,7 +1386,10 @@ mod tests {
             json!({"step_index":1,"type":"PLANNER_RESPONSE","status":"DONE","model":"ccs-ds--deepseek-flash@effort-max","input_tokens":1000,"output_tokens":7}),
             json!({"step_index":3,"type":"PLANNER_RESPONSE","status":"DONE","model":"ccs-gone--m","input_tokens":1000,"output_tokens":7}),
         ];
-        assert_eq!(import_records(&db, "s", &rows, None).unwrap(), (2, 0));
+        assert_eq!(
+            import_records_with_device_state(&db, "s", &rows, None).unwrap(),
+            (2, 0)
+        );
         let conn = db.conn.lock().unwrap();
         let got = conn
             .prepare("SELECT provider_id, model, request_model FROM proxy_request_logs ORDER BY request_id")
@@ -1420,6 +1513,148 @@ mod tests {
             )
             .unwrap();
         assert_eq!(model, "gemini-3.8-flash-high");
+    }
+
+    #[test]
+    #[serial_test::serial]
+    fn agy_private_profile_db_only_no_stack_fallthrough_timeline_and_openai_dedup() {
+        let home = crate::test_support::TestHome::new();
+        let db = Database::memory().unwrap();
+
+        // 注册带特殊字符的供应商 ID，构建其私有 Key Profile 目录（含 .db-only 规范化路径）
+        let special_id = "corp/team:agy";
+        let card = crate::provider::Provider::with_id(
+            special_id.to_string(),
+            "Corp Team Agy".to_string(),
+            json!({}),
+            None,
+        );
+        db.save_provider(&AppType::Agy, &card).unwrap();
+        let profile_root = crate::agy_config::key_profile_dir(special_id).join("antigravity-cli");
+        let transcript_path =
+            profile_root.join("brain/s-profile/.system_generated/logs/transcript_full.jsonl");
+        let db_only_path = profile_root.join("conversations/s-db-only.db");
+        std::fs::create_dir_all(transcript_path.parent().unwrap()).unwrap();
+        std::fs::create_dir_all(db_only_path.parent().unwrap()).unwrap();
+        std::fs::write(&db_only_path, b"").unwrap();
+
+        // 验证 resolve_key_profile_provider 同时兼容 transcript 与 canonicalize 后的 .db（Windows \\?\ 前缀）
+        let mut dir_to_id = HashMap::new();
+        dir_to_id.insert(
+            crate::agy_config::profile_dir_name(special_id),
+            special_id.to_string(),
+        );
+        assert_eq!(
+            crate::agy_config::resolve_key_profile_provider(&transcript_path, &dir_to_id).as_deref(),
+            Some(special_id)
+        );
+        let canonical_db = db_only_path.canonicalize().unwrap();
+        assert_eq!(
+            crate::agy_config::resolve_key_profile_provider(&canonical_db, &dir_to_id).as_deref(),
+            Some(special_id)
+        );
+
+        // 写入时间线：t=2000 切 prov-a，t=3000 切 prov-b
+        db.record_provider_switch("agy", Some("prov-a"), "direct", 2000)
+            .unwrap();
+        db.record_provider_switch("agy", Some("prov-b"), "direct", 3000)
+            .unwrap();
+
+        // 写私有 profile 的 transcript：
+        // - step 1 普通模型 -> 优先归属 special_id（私有 profile）
+        // - step 2 未知 ccs-unknown--m -> 严禁穿透到 special_id 或时间线，必须归 _agy_session
+        let profile_lines = [
+            json!({"step_index":1,"type":"PLANNER_RESPONSE","status":"DONE","model":"gemini-4-carbon","input_tokens":100,"output_tokens":20,"created_at":"1970-01-01T00:41:40Z"}),
+            json!({"step_index":2,"type":"PLANNER_RESPONSE","status":"DONE","model":"ccs-unknown--gemini-4-carbon","input_tokens":100,"output_tokens":20,"created_at":"1970-01-01T00:41:40Z"}),
+        ];
+        std::fs::write(
+            &transcript_path,
+            profile_lines
+                .iter()
+                .map(|v| format!("{v}\n"))
+                .collect::<String>(),
+        )
+        .unwrap();
+
+        // 写非私有目录的普通 transcript，验证基线前/时间线切换/OpenAI TOTAL vs FRESH 去重/genai 不误杀
+        let normal_path = home
+            .path()
+            .join(".gemini/antigravity-cli")
+            .join("brain/s-normal/.system_generated/logs/transcript_full.jsonl");
+        std::fs::create_dir_all(normal_path.parent().unwrap()).unwrap();
+        // 预先写入两条代理行：
+        // 1) OpenAI Responses 代理行（非 agy: 主键，TOTAL 语义 input=1000, cache_read=400 => fresh=600）
+        // 2) GenAI 代理行（主键 agy:s-normal:5，TOTAL 语义 input=500, cache_read=100 => fresh=400）
+        {
+            let conn = db.conn.lock().unwrap();
+            conn.execute(
+                "INSERT INTO proxy_request_logs (
+                    request_id, provider_id, app_type, model, request_model,
+                    input_tokens, output_tokens, cache_read_tokens, cache_creation_tokens,
+                    total_cost_usd, latency_ms, status_code, created_at, data_source, input_token_semantics
+                 ) VALUES
+                    ('openai-proxy-1', 'prov-route', 'agy', 'upstream-alias', 'ccs-k--gemini-4-carbon@effort-high', 1000, 50, 400, 0, '0.1', 100, 200, 2500, 'proxy', 1),
+                    ('agy:s-normal:5', 'prov-genai', 'agy', 'gemini-4-neon', 'gemini-4-neon', 500, 30, 100, 0, '0.1', 100, 200, 2500, 'proxy', 1)",
+                [],
+            )
+            .unwrap();
+        }
+        let normal_lines = [
+            // step 1: 基线前 (t=1500) -> _agy_session
+            json!({"step_index":1,"type":"PLANNER_RESPONSE","status":"DONE","model":"gemini-4-carbon","input_tokens":100,"output_tokens":10,"created_at":"1970-01-01T00:25:00Z"}),
+            // step 2: 基线后 prov-a (t=2500) -> prov-a
+            json!({"step_index":2,"type":"PLANNER_RESPONSE","status":"DONE","model":"gemini-4-carbon","input_tokens":200,"output_tokens":10,"created_at":"1970-01-01T00:41:40Z"}),
+            // step 3: 切到 prov-b (t=3500) -> prov-b
+            json!({"step_index":3,"type":"PLANNER_RESPONSE","status":"DONE","model":"gemini-4-carbon","input_tokens":300,"output_tokens":10,"created_at":"1970-01-01T00:58:20Z"}),
+            // step 4: 与 openai-proxy-1 同 fresh input(600) + cache_read(400) + output(50) + 模型匹配 -> 去重跳过！
+            json!({"step_index":4,"type":"PLANNER_RESPONSE","status":"DONE","model":"gemini-4-carbon@effort-high","input_tokens":600,"output_tokens":50,"cache_read_tokens":400,"created_at":"1970-01-01T00:41:41Z"}),
+            // step 6: 与 genai agy:s-normal:5 同 token 但不同步骤 -> 绝不被 agy:s-normal:5 误杀，正常导入并归 prov-a
+            json!({"step_index":6,"type":"PLANNER_RESPONSE","status":"DONE","model":"gemini-4-neon","input_tokens":400,"output_tokens":30,"cache_read_tokens":100,"created_at":"1970-01-01T00:41:41Z"}),
+        ];
+        std::fs::write(
+            &normal_path,
+            normal_lines
+                .iter()
+                .map(|v| format!("{v}\n"))
+                .collect::<String>(),
+        )
+        .unwrap();
+
+        let synced = sync_agy_usage_from_files_with_cursors(
+            &db,
+            vec![
+                ("s-profile".to_string(), transcript_path),
+                ("s-normal".to_string(), normal_path),
+            ],
+            &crate::services::session_usage::load_sync_cursors(&db).unwrap(),
+        )
+        .unwrap();
+        assert_eq!(synced.imported, 6);
+        assert_eq!(synced.skipped, 1);
+
+        let conn = db.conn.lock().unwrap();
+        let provider_of = |req_id: &str| -> Option<String> {
+            conn.query_row(
+                "SELECT provider_id FROM proxy_request_logs WHERE request_id = ?1",
+                [req_id],
+                |r| r.get(0),
+            )
+            .optional()
+            .unwrap()
+        };
+        assert_eq!(provider_of("agy:s-profile:1").as_deref(), Some(special_id));
+        assert_eq!(
+            provider_of("agy:s-profile:2").as_deref(),
+            Some("_agy_session")
+        );
+        assert_eq!(
+            provider_of("agy:s-normal:1").as_deref(),
+            Some("_agy_session")
+        );
+        assert_eq!(provider_of("agy:s-normal:2").as_deref(), Some("prov-a"));
+        assert_eq!(provider_of("agy:s-normal:3").as_deref(), Some("prov-b"));
+        assert_eq!(provider_of("agy:s-normal:4"), None);
+        assert_eq!(provider_of("agy:s-normal:6").as_deref(), Some("prov-a"));
     }
 
     #[test]

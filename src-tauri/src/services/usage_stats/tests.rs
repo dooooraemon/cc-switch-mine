@@ -5400,6 +5400,90 @@ fn dotted_claude_pricing_rows_answer_to_dashed_models_without_overriding_matches
 }
 
 #[test]
+fn agy_cross_source_dedup_aligns_total_vs_fresh_and_preserves_genai_steps() -> Result<(), AppError>
+{
+    let db = Database::memory()?;
+    let ts = local_ts(2026, 6, 12, 12, 0, 0);
+    {
+        let conn = lock_conn!(db.conn);
+        // 1) OpenAI/Responses 代理行（TOTAL 语义：input=1000, cache_read=400 => fresh=600；
+        //    request_model 带 ccs-k1-- 与 @effort-high；非 agy: 主键）
+        // 2) 对应的 agy_session 行（FRESH 语义：input=600, cache_read=400, model=gemini-4-carbon）-> 必须去重
+        // 3) GenAI 确定性代理行（主键 agy:s:1，TOTAL 语义：input=500, cache_read=100 => fresh=400）
+        // 4) 同 token 的另一步 agy_session 行（主键 agy:s:2，FRESH 语义：input=400, cache_read=100）-> 绝不被 agy:s:1 误杀
+        conn.execute_batch(&format!(
+            "INSERT INTO proxy_request_logs (
+                request_id, provider_id, app_type, model, request_model,
+                input_tokens, output_tokens, cache_read_tokens, cache_creation_tokens,
+                total_cost_usd, latency_ms, status_code, created_at, data_source, input_token_semantics
+             ) VALUES
+                ('openai-resp-1', 'prov-route', 'agy', 'upstream-model', 'ccs-k1--gemini-4-carbon@effort-high',
+                 1000, 50, 400, 0, '0.10', 100, 200, {ts}, 'proxy', {INPUT_TOKEN_SEMANTICS_TOTAL}),
+                ('agy:s:10', '_agy_session', 'agy', 'gemini-4-carbon', 'gemini-4-carbon@effort-high',
+                 600, 50, 400, 0, '0.10', 100, 200, {ts_plus_1}, 'agy_session', {INPUT_TOKEN_SEMANTICS_FRESH}),
+                ('agy:s:1', 'prov-genai', 'agy', 'gemini-4-neon', 'gemini-4-neon',
+                 500, 30, 100, 0, '0.20', 100, 200, {ts}, 'proxy', {INPUT_TOKEN_SEMANTICS_TOTAL}),
+                ('agy:s:2', '_agy_session', 'agy', 'gemini-4-neon', 'gemini-4-neon',
+                 400, 30, 100, 0, '0.20', 100, 200, {ts_plus_1}, 'agy_session', {INPUT_TOKEN_SEMANTICS_FRESH});",
+            ts = ts,
+            ts_plus_1 = ts + 1,
+            INPUT_TOKEN_SEMANTICS_TOTAL = INPUT_TOKEN_SEMANTICS_TOTAL,
+            INPUT_TOKEN_SEMANTICS_FRESH = INPUT_TOKEN_SEMANTICS_FRESH,
+        ))?;
+
+        // 验证 has_matching_proxy_usage_log 精准命中 OpenAI 行、且放行 GenAI 另一步
+        assert!(has_matching_proxy_usage_log(
+            &conn,
+            &DedupKey {
+                app_type: "agy",
+                data_source: "agy_session",
+                model: "gemini-4-carbon",
+                input_tokens: 600,
+                output_tokens: 50,
+                cache_read_tokens: 400,
+                cache_creation_tokens: 0,
+                created_at: ts + 1,
+            },
+        )?);
+        assert!(!has_matching_proxy_usage_log(
+            &conn,
+            &DedupKey {
+                app_type: "agy",
+                data_source: "agy_session",
+                model: "gemini-4-neon",
+                input_tokens: 400,
+                output_tokens: 30,
+                cache_read_tokens: 100,
+                cache_creation_tokens: 0,
+                created_at: ts + 1,
+            },
+        )?);
+
+        // 同时验证 effective_usage_log_filter (EXISTS 路径) 与 effective_usage_log_filter_for_range (JOIN 路径) 一致
+        let exists_filter = effective_usage_log_filter("l");
+        let range_filter = effective_usage_log_filter_for_range(&conn, "l", Some(ts - 60), Some(ts + 60))?;
+        for (label, filter) in [("exists", exists_filter), ("range_join", range_filter)] {
+            let mut stmt = conn.prepare(&format!(
+                "SELECT request_id FROM proxy_request_logs l WHERE {filter} ORDER BY request_id"
+            ))?;
+            let kept: Vec<String> = stmt
+                .query_map([], |r| r.get(0))?
+                .collect::<Result<Vec<_>, _>>()?;
+            assert_eq!(
+                kept,
+                vec!["agy:s:1", "agy:s:2", "openai-resp-1"],
+                "filter mismatch on {label}"
+            );
+        }
+    }
+
+    // 汇总接口同样应计为 3 条（openai-resp-1 + agy:s:1 + agy:s:2），不双算 agy:s:10
+    let summary = db.get_usage_summary(Some(ts - 60), Some(ts + 60), Some("agy"), None, None)?;
+    assert_eq!(summary.total_requests, 3);
+    Ok(())
+}
+
+#[test]
 fn pricing_snapshot_matches_sql_and_refreshes_after_mutations() -> Result<(), AppError> {
     let db = Database::memory()?;
     let conn = lock_conn!(db.conn);

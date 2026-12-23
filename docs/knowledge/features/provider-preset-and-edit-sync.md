@@ -80,10 +80,11 @@ related_documents:
   - "../CATALOG.md"
   - "./model-connectivity-probe.md"
   - "./preset-manifest-hot-update.md"
-last_verified: "2026-12-22"
-source_revision: "unavailable"
+  - "./usage-provider-attribution-and-dedup.md"
+last_verified: "2026-12-23"
+source_revision: "91b03cb81+uncommitted"
 verified_by: "project-docs 增量同步（子代理）"
-verification_scope: "2026-12-22 增量静态核对直接源码与配置；测试与效果验证结论引用任务归档，本轮未重跑测试或进行桌面实机验证"
+verification_scope: "2026-12-23 仅复核本次 schema.rs 与 Antigravity 代理记账变更对本文的影响（model_pricing 种子未变）；预设与编辑同步其余章节及测试结论沿用 2026-12-22 核对与任务归档，未重跑或实机验证"
 invalidated_by:
   - "presets/manifest.json"
   - "src/config/commonProbeModels.ts"
@@ -197,7 +198,7 @@ invalidated_by:
   - `src-tauri/src/live/project/claude.rs`：`POINT_RELEASE_CLIENT_IDS` 在 `"opus-5"/"5"` 前插入 `(PROXY_OPUS_ALIAS, "opus-5", "6", "claude-opus-5-6")`；`src-tauri/src/claude_desktop_config.rs` 补充对应路由发布回归单测。
   - `src-tauri/src/proxy/thinking_optimizer.rs`：`thinking_cannot_be_disabled` 与 `accepts_unsigned_tool_history` 新增 `"opus-5-6"`（保留 `"opus-5-5"`）。
   - `src-tauri/src/database/schema.rs`：`model_pricing` 种子表新增 `("claude-opus-5-6", "Claude Opus 5.6", "4", "20", "0.20", "5")`（与 Opus 5.5 同价位；老库通过 `INSERT OR IGNORE` 补齐，保留历史 `claude-opus-5-5`）。
-- **Antigravity 直连保真与代理转换**：直连取消 `DIRECT_EFFORT_MODELS` 强加后缀、保留 `models.list[]` 扩展字段与 OpenAI `/v1` 路径；代理模式新增可选 `gateway.upstreamApiFormat`（`"passthrough"` / `"openai_responses"`）并支持 Chat Completions ↔ Responses 双向转换。详见 [../../agy-route-stack-design-zh.md](../../agy-route-stack-design-zh.md) 文末增量说明及 [./model-connectivity-probe.md](./model-connectivity-probe.md)。
+- **Antigravity 直连保真与代理转换**：直连取消 `DIRECT_EFFORT_MODELS` 强加后缀、保留 `models.list[]` 扩展字段与 OpenAI `/v1` 路径；代理模式新增可选 `gateway.upstreamApiFormat`（`"passthrough"` / `"openai_responses"`）并支持 Chat Completions ↔ Responses 双向转换。详见 [../../agy-route-stack-design-zh.md](../../agy-route-stack-design-zh.md) 文末增量说明及 [./model-connectivity-probe.md](./model-connectivity-probe.md)。（2026-12-23 增量复核：`src-tauri/src/database/schema.rs` 新增 `provider_switch_history` 表不涉及本文 `model_pricing` 种子；Antigravity OpenAI / Responses 代理请求现已补齐流式与非流式实时记账及 `TOTAL` vs `FRESH` 跨源去重，详见 [./usage-provider-attribution-and-dedup.md](./usage-provider-attribution-and-dedup.md)。）
 - **已知上游行为提示**（引自任务归档）：实测 `https://ag.fbox360.com/v1/code/completion/v1/messages` 调用 `claude-opus-5-6` 返回 HTTP 200 但响应体回显模型名为 `claude-sonnet-5-5`（属上游映射策略）；`gemini-helium` 在该中转站返回 HTTP 400（无权访问/未知模型）。
 
 本节依据当前源码差异与 `TaskList/20261222-01-Opus5.6与Antigravity代理改造/03_收尾汇报.md` 增量维护；本次未重跑测试或构建，改动后未进行真实线上中转联调或 Tauri 桌面 GUI 实机验收，状态保持 `draft`。

@@ -64,7 +64,7 @@ pub fn dedup_scope_for_app<'a>(
 fn response_id(body: &Value, field: &str) -> Option<String> {
     body.get(field)
         .and_then(Value::as_str)
-        .filter(|value| !value.is_empty())
+        .filter(|value| !value.is_empty() && *value != "resp_agy")
         .map(str::to_owned)
 }
 
@@ -583,6 +583,32 @@ mod tests {
         assert!(!empty_usage
             .dedup_request_id(Some(("codex", "provider-a")))
             .starts_with("session:"));
+    }
+
+    #[test]
+    fn openai_synthetic_resp_agy_id_is_ignored_to_prevent_pk_collision() {
+        let synthetic = json!({
+            "id": "resp_agy",
+            "model": "gpt-6.3-astra",
+            "usage": { "prompt_tokens": 100, "completion_tokens": 20 }
+        });
+        let usage = TokenUsage::from_openai_response(&synthetic).unwrap();
+        assert!(
+            usage.message_id.is_none(),
+            "synthetic resp_agy placeholder must not become a stable message_id"
+        );
+        let id1 = usage.dedup_request_id(Some(("agy", "prov-a")));
+        let id2 = usage.dedup_request_id(Some(("agy", "prov-a")));
+        assert_ne!(id1, id2, "two resp_agy responses must get distinct UUIDs");
+        assert!(!id1.starts_with("session:"));
+
+        let real = json!({
+            "id": "chatcmpl_real_1",
+            "model": "gpt-6.3-astra",
+            "usage": { "prompt_tokens": 100, "completion_tokens": 20 }
+        });
+        let real_usage = TokenUsage::from_openai_response(&real).unwrap();
+        assert_eq!(real_usage.message_id.as_deref(), Some("chatcmpl_real_1"));
     }
 
     #[test]

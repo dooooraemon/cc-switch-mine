@@ -417,6 +417,25 @@ impl Database {
         )
         .map_err(|e| AppError::Database(e.to_string()))?;
 
+        // 19. Provider Switch History 表（生效供应商切换时间线，用于直连与无前缀会话按时刻归属）
+        conn.execute(
+            "CREATE TABLE IF NOT EXISTS provider_switch_history (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                app_type TEXT NOT NULL,
+                provider_id TEXT NOT NULL,
+                mode TEXT NOT NULL DEFAULT 'direct',
+                effective_from INTEGER NOT NULL
+            )",
+            [],
+        )
+        .map_err(|e| AppError::Database(e.to_string()))?;
+        conn.execute(
+            "CREATE INDEX IF NOT EXISTS idx_provider_switch_history_lookup
+             ON provider_switch_history(app_type, effective_from DESC, id DESC)",
+            [],
+        )
+        .map_err(|e| AppError::Database(e.to_string()))?;
+
         // 尝试添加 live_takeover_active 列到 proxy_config 表
         let _ = conn.execute(
             "ALTER TABLE proxy_config ADD COLUMN live_takeover_active INTEGER NOT NULL DEFAULT 0",

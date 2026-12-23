@@ -764,6 +764,33 @@ fn strip_model_prefix_sql(expr: &str) -> String {
     format!("REPLACE(TRIM({expr}), RTRIM(TRIM({expr}), REPLACE(TRIM({expr}), '/', '')), '')")
 }
 
+/// 归一化 Antigravity 代理请求模型（`request_model`）用于跨源去重比对：
+/// 1) 剥离 Stack 前缀 `ccs-<key>--`；
+/// 2) 剥离推理强度标记 `@effort-<level>` 与旧版 `@low|@medium|@high|@xhigh|@max`；
+/// 3) 剥离命名空间前缀 `provider/`。
+fn normalize_agy_proxy_request_model_sql(expr: &str) -> String {
+    let stripped_stack = format!(
+        "CASE WHEN LOWER(TRIM({expr})) LIKE 'ccs-%--%' \
+         THEN SUBSTR(TRIM({expr}), INSTR(TRIM({expr}), '--') + 2) \
+         ELSE TRIM({expr}) END"
+    );
+    let stripped_effort = format!(
+        "CASE \
+            WHEN LOWER({stripped_stack}) LIKE '%@effort-low' THEN SUBSTR({stripped_stack}, 1, LENGTH({stripped_stack}) - 11) \
+            WHEN LOWER({stripped_stack}) LIKE '%@effort-medium' THEN SUBSTR({stripped_stack}, 1, LENGTH({stripped_stack}) - 14) \
+            WHEN LOWER({stripped_stack}) LIKE '%@effort-high' THEN SUBSTR({stripped_stack}, 1, LENGTH({stripped_stack}) - 12) \
+            WHEN LOWER({stripped_stack}) LIKE '%@effort-xhigh' THEN SUBSTR({stripped_stack}, 1, LENGTH({stripped_stack}) - 13) \
+            WHEN LOWER({stripped_stack}) LIKE '%@effort-max' THEN SUBSTR({stripped_stack}, 1, LENGTH({stripped_stack}) - 11) \
+            WHEN LOWER({stripped_stack}) LIKE '%@low' THEN SUBSTR({stripped_stack}, 1, LENGTH({stripped_stack}) - 4) \
+            WHEN LOWER({stripped_stack}) LIKE '%@medium' THEN SUBSTR({stripped_stack}, 1, LENGTH({stripped_stack}) - 7) \
+            WHEN LOWER({stripped_stack}) LIKE '%@high' THEN SUBSTR({stripped_stack}, 1, LENGTH({stripped_stack}) - 5) \
+            WHEN LOWER({stripped_stack}) LIKE '%@xhigh' THEN SUBSTR({stripped_stack}, 1, LENGTH({stripped_stack}) - 6) \
+            WHEN LOWER({stripped_stack}) LIKE '%@max' THEN SUBSTR({stripped_stack}, 1, LENGTH({stripped_stack}) - 4) \
+            ELSE {stripped_stack} END"
+    );
+    strip_model_prefix_sql(&stripped_effort)
+}
+
 /// 跨来源去重的模型匹配条件。
 ///
 /// 常规路径按上游回显模型匹配（支持剥离 `provider/` 等命名空间前缀，如 `antigravity/`）。
@@ -773,6 +800,8 @@ fn strip_model_prefix_sql(expr: &str) -> String {
 ///   thinking 块），会话 jsonl 随之记录客户端模型名，而代理日志的 `model` 仍记录上游真实模型。
 ///   若 Claude 代理行本身已带 `session:{message_id}` 主键，则同一请求会直接命中主键去重，
 ///   此时不再放宽别名启发式匹配，避免把不同 `message_id` 的独立请求误判为重复。
+/// - Antigravity OpenAI/Responses 代理行的 `request_model` 可能带 `ccs-<key>--` 与 `@effort-*`
+///   变体标记，剥离后与会话记录的裸模型名比对。
 ///
 /// 空白或 `unknown` 请求模型不能放宽匹配，避免无有效别名时扩大启发式去重范围。
 fn session_proxy_model_match_sql(
@@ -786,6 +815,7 @@ fn session_proxy_model_match_sql(
     let p_model = strip_model_prefix_sql(proxy_model);
     let s_model = strip_model_prefix_sql(session_model);
     let p_req_model = strip_model_prefix_sql(proxy_request_model);
+    let p_agy_req_model = normalize_agy_proxy_request_model_sql(proxy_request_model);
     format!(
         "(
             (
@@ -809,6 +839,15 @@ fn session_proxy_model_match_sql(
                 AND NULLIF({s_model}, '') IS NOT NULL
                 AND LOWER({p_req_model}) = LOWER({s_model})
             )
+            OR (
+                {session_app_type} = 'agy'
+                AND {session_data_source} = 'agy_session'
+                AND {proxy_request_id} NOT LIKE 'agy:%'
+                AND NULLIF({p_agy_req_model}, '') IS NOT NULL
+                AND LOWER({p_agy_req_model}) <> 'unknown'
+                AND NULLIF({s_model}, '') IS NOT NULL
+                AND LOWER({p_agy_req_model}) = LOWER({s_model})
+            )
         )"
     )
 }
@@ -816,6 +855,7 @@ fn session_proxy_model_match_sql(
 pub(crate) fn effective_usage_log_filter(log_alias: &str) -> String {
     let data_source = data_source_expr(log_alias);
     let proxy_data_source = data_source_expr("proxy_dedup");
+    let fresh_proxy_input = fresh_input_sql("proxy_dedup");
     let app_type_match =
         dedup_app_type_match_sql("proxy_dedup.app_type", &format!("{log_alias}.app_type"));
     let model_match = session_proxy_model_match_sql(
@@ -828,15 +868,19 @@ pub(crate) fn effective_usage_log_filter(log_alias: &str) -> String {
     );
     format!(
         "NOT (
-            {data_source} IN ('session_log', 'codex_session', 'gemini_session', 'opencode_session')
+            {data_source} IN ({DEDUP_SESSION_SOURCES_SQL})
             AND EXISTS (
                 SELECT 1
                 FROM proxy_request_logs proxy_dedup
                 WHERE {proxy_data_source} = 'proxy'
                   AND {app_type_match}
+                  AND ({data_source} <> 'agy_session' OR proxy_dedup.request_id NOT LIKE 'agy:%')
                   AND proxy_dedup.status_code >= 200
                   AND proxy_dedup.status_code < 300
-                  AND proxy_dedup.input_tokens = {log_alias}.input_tokens
+                  AND (
+                      ({data_source} <> 'agy_session' AND proxy_dedup.input_tokens = {log_alias}.input_tokens)
+                      OR ({data_source} = 'agy_session' AND {fresh_proxy_input} = {log_alias}.input_tokens)
+                  )
                   AND proxy_dedup.output_tokens = {log_alias}.output_tokens
                   AND proxy_dedup.cache_read_tokens = {log_alias}.cache_read_tokens
                   AND (
@@ -850,6 +894,10 @@ pub(crate) fn effective_usage_log_filter(log_alias: &str) -> String {
                           AND proxy_dedup.input_token_semantics = {INPUT_TOKEN_SEMANTICS_LEGACY}
                           AND {data_source} = 'codex_session'
                       )
+                      OR (
+                          {data_source} = 'agy_session'
+                          AND ({log_alias}.cache_creation_tokens = 0 OR proxy_dedup.cache_creation_tokens = 0)
+                      )
                   )
                   AND proxy_dedup.created_at BETWEEN
                       {log_alias}.created_at - {SESSION_PROXY_DEDUP_WINDOW_SECONDS}
@@ -862,7 +910,7 @@ pub(crate) fn effective_usage_log_filter(log_alias: &str) -> String {
 
 /// 参与跨源去重的会话日志来源（和 [`effective_usage_log_filter`] 同口径）。
 const DEDUP_SESSION_SOURCES_SQL: &str =
-    "'session_log', 'codex_session', 'gemini_session', 'opencode_session'";
+    "'session_log', 'codex_session', 'gemini_session', 'opencode_session', 'agy_session'";
 
 /// Dashboard 读路径用的去重条件：语义和 [`effective_usage_log_filter`] 完全一致，
 /// 只是先看时间窗口里两类日志各有多少，再挑便宜的写法。
@@ -910,6 +958,7 @@ pub(crate) fn effective_usage_log_filter_for_range(
 
     let dp_source = data_source_expr("dedup_p");
     let ds_source = data_source_expr("dedup_s");
+    let fresh_proxy_input = fresh_input_sql("dedup_p");
     let model_match = session_proxy_model_match_sql(
         "dedup_p.request_id",
         "dedup_p.model",
@@ -928,7 +977,11 @@ pub(crate) fn effective_usage_log_filter_for_range(
                      CASE WHEN dedup_p.app_type = 'claude-desktop' THEN 'claude' ELSE dedup_p.app_type END
                  )
              AND {ds_source} IN ({DEDUP_SESSION_SOURCES_SQL})
-             AND dedup_s.input_tokens = dedup_p.input_tokens
+             AND ({ds_source} <> 'agy_session' OR dedup_p.request_id NOT LIKE 'agy:%')
+             AND (
+                 ({ds_source} <> 'agy_session' AND dedup_s.input_tokens = dedup_p.input_tokens)
+                 OR ({ds_source} = 'agy_session' AND {fresh_proxy_input} = dedup_s.input_tokens)
+             )
              AND dedup_s.output_tokens = dedup_p.output_tokens
              AND dedup_s.cache_read_tokens = dedup_p.cache_read_tokens
              AND dedup_s.created_at BETWEEN
@@ -944,6 +997,10 @@ pub(crate) fn effective_usage_log_filter_for_range(
                      dedup_p.cache_creation_tokens = 0
                      AND dedup_p.input_token_semantics = {INPUT_TOKEN_SEMANTICS_LEGACY}
                      AND {ds_source} = 'codex_session'
+                 )
+                 OR (
+                     {ds_source} = 'agy_session'
+                     AND (dedup_s.cache_creation_tokens = 0 OR dedup_p.cache_creation_tokens = 0)
                  )
              )
              AND {model_match}
@@ -1064,6 +1121,7 @@ pub(crate) fn proxy_request_id_exists(
 // prepare_cached 稳定命中，也省掉每行的 format! 分配。
 static MATCHING_PROXY_USAGE_LOG_SQL: LazyLock<String> = LazyLock::new(|| {
     let l_data_source = data_source_expr("l");
+    let fresh_proxy_input = fresh_input_sql("l");
     let app_type_match = dedup_app_type_match_sql("l.app_type", "?1");
     let model_match = session_proxy_model_match_sql(
         "l.request_id",
@@ -1079,9 +1137,13 @@ static MATCHING_PROXY_USAGE_LOG_SQL: LazyLock<String> = LazyLock::new(|| {
             FROM proxy_request_logs l
             WHERE {l_data_source} = 'proxy'
               AND {app_type_match}
+              AND (?11 <> 'agy_session' OR l.request_id NOT LIKE 'agy:%')
               AND l.status_code >= 200
               AND l.status_code < 300
-              AND l.input_tokens = ?3
+              AND (
+                  (?11 <> 'agy_session' AND l.input_tokens = ?3)
+                  OR (?11 = 'agy_session' AND {fresh_proxy_input} = ?3)
+              )
               AND l.output_tokens = ?4
               AND l.cache_read_tokens = ?5
               AND (
@@ -1091,6 +1153,10 @@ static MATCHING_PROXY_USAGE_LOG_SQL: LazyLock<String> = LazyLock::new(|| {
                       ?10 = 1
                       AND l.cache_creation_tokens = 0
                       AND l.input_token_semantics = {INPUT_TOKEN_SEMANTICS_LEGACY}
+                  )
+                  OR (
+                      ?11 = 'agy_session'
+                      AND l.cache_creation_tokens = 0
                   )
               )
               AND l.created_at BETWEEN ?7 - ?8 AND ?7 + ?8
@@ -1104,7 +1170,8 @@ pub(crate) fn has_matching_proxy_usage_log(
     key: &DedupKey,
 ) -> Result<bool, AppError> {
     let allow_missing_cache_creation =
-        matches!(key.app_type, "codex" | "gemini" | "opencode") && key.cache_creation_tokens == 0;
+        matches!(key.app_type, "codex" | "gemini" | "opencode" | "agy")
+            && key.cache_creation_tokens == 0;
     let allow_legacy_proxy_cache_creation = key.app_type == "codex";
 
     conn.prepare_cached(&MATCHING_PROXY_USAGE_LOG_SQL)

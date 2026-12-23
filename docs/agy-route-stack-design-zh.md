@@ -3,6 +3,8 @@
 > 状态：四期都已写完并提交。基于 agy CLI 1.5.20 / 桌面版 2.36.0 的实测，以及本仓 Claude Code、Codex、Claude Desktop 的路由和 Stack 实现（`mode/controller.rs`、`mode/stack.rs`、`mode/contract.rs`、`proxy/handlers.rs`）。2026-11-29 跑过一轮实测，结果见文末「实测结果」，正文已按结果改过；还剩一项没测成。
 >
 > **2026-12-22 增量提示**：关于直连后缀展开、OpenAI `/v1` 路径保留、`models.list[]` 扩展字段保真以及代理模式可选 OpenAI Responses 协议转换等部分历史约定已调整，详见文末「2026-12-22 增量变更说明」。
+>
+> **2026-12-23 增量提示**：关于 Antigravity OpenAI / Responses 协议代理模式“成功用量不经代理记录、仅交由会话日志导入”及“不做时间线”的历史约定已演进为**代理实时记账 + `TOTAL` vs `FRESH` 跨源指纹去重 + `provider_switch_history` 时间线与独立 Key Profile 归属**，详见文末「2026-12-23 增量变更说明」及 [usage-provider-attribution-and-dedup.md](./knowledge/features/usage-provider-attribution-and-dedup.md)。
 
 ## 一句话
 
@@ -232,3 +234,14 @@ CLI 用沙箱（`--gemini_dir` 指向只拷贝不链接的目录，加假 `open`
 3. **前端保真编辑与模型探测对齐**（`src/components/providers/forms/AgyGatewayFields.tsx`、`ProviderForm.tsx`、`hooks/useAgyLiveConfig.ts`、`src-tauri/src/commands/model_probe.rs`、`src-tauri/src/services/model_probe.rs`）：
    - 新增 `upstreamApiFormat` 下拉选项、`mergeAgyModelsFromLiveConfig`（保留非法/空串上限触发校验、`extra` 整体替换、无变化保引用）、`buildAgyDraftRow`、`agyModelMetaBackupRef` 与 `markProjectedDraft`，消除底部 JSON 编辑器 300ms 重投影覆写竞态；非官方 Agy 卡片始终渲染 `AgyConfigEditor`。
    - `extract_provider_probe_target` 的 `AppType::Agy` 分支按实际 `wireProtocol` 与 `upstreamApiFormat` 返回 `gemini_native` / `openai_chat` / `openai_responses`，`build_probe_url` 复用 `resolve_responses_url`。
+
+## 2026-12-23 增量变更说明（覆盖上文 OpenAI 用量与时间线旧约定）
+
+以下增量依据 `TaskList/20261223-01-用量统计-供应商显示会话日志bug/` 与当前源码记录，完整契约见 [usage-provider-attribution-and-dedup.md](./knowledge/features/usage-provider-attribution-and-dedup.md)：
+
+1. **OpenAI / OpenAI Responses 代理请求已改为实时记账 + 跨源指纹去重**（覆盖上文“openai 路由成功请求代理不记、仅靠会话导入”的旧限制）：
+   - `src-tauri/src/proxy/handlers.rs` 中 `handle_agy_responses_to_chat_transform` 的流式与非流式分支均已接入 `OPENAI_PARSER_CONFIG` 用量采集与 `spawn_log_usage`；`src-tauri/src/proxy/usage/parser.rs` 的 `response_id` 过滤合成占位 ID `"resp_agy"` 避免主键碰撞；`src-tauri/src/proxy/response_processor.rs` 的 `log_usage_internal` 对 `AppType::Agy` 在 `usage.has_billable_tokens()` 满足时放行无 `request_id` 的 OpenAI / Responses 请求按 `dedup_request_id` 落库（`genai` 仍沿用 `agy:<session>:<step>` 确定性主键）。
+   - `src-tauri/src/services/usage_stats.rs`（`DEDUP_SESSION_SOURCES_SQL`、`effective_usage_log_filter`、`effective_usage_log_filter_for_range`、`MATCHING_PROXY_USAGE_LOG_SQL`）与 `src-tauri/src/services/session_usage_agy.rs` 已将 `'agy_session'` 纳入跨源指纹去重：外层限定 `proxy.request_id NOT LIKE 'agy:%'` 保护 `genai` 确定性步骤，按 `fresh_input_sql` 对齐代理 `TOTAL` 与会话 `FRESH` 输入口径，并经 `normalize_agy_proxy_request_model_sql` 剥离 `ccs-<key>--` 与 `@effort-*` 后匹配模型。
+2. **新增 `provider_switch_history` 时间线与独立 Key Profile 归属**（覆盖上文“没做时间线、普通会话落 `_agy_session`”的旧描述）：
+   - `src-tauri/src/agy_config.rs` 新增 `resolve_key_profile_provider` 识别 `<app_config_dir>/agy/<profile_dir>/` 下的 `transcript_full.jsonl` 与规范化 `.db` 路径；`session_usage_agy.rs` 按 Stack 前缀（未知 key / `Malformed` 禁穿透）-> 独立 Key Profile 目录 -> `provider_switch_history` 切换时间线（严格区分 `mode.is_proxy() && mode.attached` 与 `op::DETACH` 回退直连）-> `_agy_session` 四级归属。
+   - 存量 `_agy_session` 中全局唯一路由卡下的 `@effort-*` / `@<level>` 历史记录由启动期 `Database::backfill_deterministic_session_providers` 一次性幂等回填。

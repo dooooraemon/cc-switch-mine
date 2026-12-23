@@ -1261,6 +1261,50 @@ pub fn run() {
                     state.inner().clone(),
                 );
 
+                // 在定时归档（rollup_and_prune）与后台会话同步启动前，先串行完成：
+                // 1) 为首次升级的各应用写入当前时刻的供应商时间线基线（不溯源覆盖旧历史）；
+                // 2) 对存量具备 100% 确定性线索的会话明细与汇总执行一次性幂等回填；
+                // 3) 若有回填更新，同步补算缺失成本并通知前端刷新。
+                {
+                    let _sync_guard = crate::services::session_usage::session_sync_mutex()
+                        .lock()
+                        .await;
+                    let db_for_init = state.db.clone();
+                    if let Err(e) = tauri::async_runtime::spawn_blocking(move || {
+                        let now = chrono::Utc::now().timestamp();
+                        let store = crate::live::engine::DeviceStore::for_device();
+                        for app in [
+                            crate::app_config::AppType::Claude,
+                            crate::app_config::AppType::Codex,
+                            crate::app_config::AppType::Agy,
+                            crate::app_config::AppType::ClaudeDesktop,
+                        ] {
+                            if let Err(err) =
+                                db_for_init.seed_provider_switch_baseline_if_empty(&store, &app, now)
+                            {
+                                log::warn!(
+                                    "初始化 {} 供应商时间线基线失败: {err}",
+                                    app.as_str()
+                                );
+                            }
+                        }
+                        match db_for_init.backfill_deterministic_session_providers() {
+                            Ok(updated) if updated > 0 => {
+                                if let Err(err) = db_for_init.backfill_missing_usage_costs() {
+                                    log::warn!("确定性供应商回填后补算成本失败: {err}");
+                                }
+                                crate::usage_events::notify_log_recorded();
+                            }
+                            Ok(_) => {}
+                            Err(err) => log::warn!("确定性历史供应商回填失败: {err}"),
+                        }
+                    })
+                    .await
+                    {
+                        log::warn!("启动用量归属初始化任务异常: {e}");
+                    }
+                }
+
                 // Backup and log maintenance can hold the database lock for a
                 // long time. Keep disk work off both the UI and async workers.
                 // The first interval tick runs startup maintenance; later ticks

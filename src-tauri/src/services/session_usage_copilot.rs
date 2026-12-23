@@ -5,9 +5,13 @@
 //! from `inputTokens - cacheReadTokens - cacheWriteTokens`. Older CLI versions do not write
 //! these events; their sessions are not imported rather than estimated from totals.
 //!
-//! 记录里的 model 只是发给上游的 wireModel，不带供应商。归属看会话当时选的模型：
-//! `session.start.data.selectedModel`，之后 `session.model_change.data.newModel`。选的是
-//! `<卡片 id>/<模型>` 且卡片在库里时记到那张卡，否则记 `_copilot_session`（官方模型）。
+//! 供应商归属优先从 `usage.model` 解析 `<供应商>/<模型>` 或 `customendpoint/<供应商>/<模型>`
+//! （并剥离前缀作为规范模型名用于展示与定价，`request_model` 保留原始值）；若 `usage.model`
+//! 无前缀，再回退到会话当时选的模型（`session.start`/`session.resume` 的 `selectedModel` 或
+//! `session.model_change` 的 `newModel`）。BYOK 候选依次按卡片 ID、唯一卡片名称、直存供应商名
+//! （显式前缀 / `isByok=true` / 命中实时 `providers.json` 键名）解析；非 BYOK 且携带官方
+//! Copilot 元数据时，库中存在唯一官方卡则归入该卡，否则记官方标签（默认 `GitHub Copilot`）；
+//! 仍无法确定归属时回退 `_copilot_session`。
 use crate::app_config::AppType;
 use crate::database::{lock_conn, Database};
 use crate::error::AppError;
@@ -22,7 +26,7 @@ use crate::services::{
 use rust_decimal::Decimal;
 use serde_json::Value;
 use std::{
-    collections::HashSet,
+    collections::{HashMap, HashSet},
     fs,
     io::{BufRead, BufReader},
     path::Path,
@@ -37,10 +41,12 @@ pub(crate) fn sync_copilot_usage(
 
 #[cfg(test)]
 fn sync_sessions(db: &Database, root: &Path) -> Result<SessionSyncResult, AppError> {
-    sync_sessions_with_cursors(
+    let resolver = CopilotProviderResolver::load_db_only(db)?;
+    sync_sessions_with_cursors_and_resolver(
         db,
         root,
         &crate::services::session_usage::load_sync_cursors(db)?,
+        &resolver,
     )
 }
 
@@ -49,8 +55,17 @@ fn sync_sessions_with_cursors(
     root: &Path,
     cursors: &crate::services::session_usage::SyncCursors,
 ) -> Result<SessionSyncResult, AppError> {
+    let resolver = CopilotProviderResolver::load(db)?;
+    sync_sessions_with_cursors_and_resolver(db, root, cursors, &resolver)
+}
+
+fn sync_sessions_with_cursors_and_resolver(
+    db: &Database,
+    root: &Path,
+    cursors: &crate::services::session_usage::SyncCursors,
+    resolver: &CopilotProviderResolver,
+) -> Result<SessionSyncResult, AppError> {
     let mut result = SessionSyncResult::default();
-    let provider_ids: HashSet<String> = db.get_provider_ids(&AppType::Copilot)?;
     let Ok(sessions) = fs::read_dir(root) else {
         return Ok(result);
     };
@@ -75,7 +90,7 @@ fn sync_sessions_with_cursors(
             &session.file_name().to_string_lossy(),
             &key,
             modified,
-            &provider_ids,
+            resolver,
         ) {
             Ok(part) => result.merge(part),
             Err(error) => result.errors.push(format!(
@@ -87,8 +102,135 @@ fn sync_sessions_with_cursors(
     Ok(result)
 }
 
-/// 官方模型（以及选了已不在库里的卡）的用量归到这个占位供应商。
+/// 无法确定供应商归属时的占位供应商 ID。
 const SESSION_PROVIDER_ID: &str = "_copilot_session";
+
+/// 会话专用模型供应商解析：
+/// - `customendpoint/<prov>/<model>` -> `Some((prov, model, true))`
+/// - `<prov>/<model>` -> `Some((prov, model, false))`
+pub(crate) fn parse_session_model_provider(raw: &str) -> Option<(&str, &str, bool)> {
+    let trimmed = raw.trim();
+    let custom_rest = trimmed
+        .get(..15)
+        .filter(|prefix| prefix.eq_ignore_ascii_case("customendpoint/"))
+        .map(|_| &trimmed[15..]);
+    if let Some(rest) = custom_rest {
+        let (prov, model) = rest.split_once('/')?;
+        let prov = prov.trim();
+        let model = model.trim();
+        return (!prov.is_empty() && !model.is_empty()).then_some((prov, model, true));
+    }
+    let (prov, model) = trimmed.split_once('/')?;
+    let prov = prov.trim();
+    let model = model.trim();
+    (!prov.is_empty() && !model.is_empty()).then_some((prov, model, false))
+}
+
+/// 在持有 `db.conn` 锁前构建的 Copilot 供应商归属解析器。
+pub(crate) struct CopilotProviderResolver {
+    cards_by_id: HashSet<String>,
+    unique_card_id_by_name: HashMap<String, String>,
+    unique_official_card_id: Option<String>,
+    live_byok_names: HashSet<String>,
+}
+
+impl CopilotProviderResolver {
+    pub(crate) fn load(db: &Database) -> Result<Self, AppError> {
+        let live_byok_names = crate::copilot_config::get_providers()
+            .ok()
+            .map(|map| map.into_keys().collect())
+            .unwrap_or_default();
+        Self::load_with_live_byok_names(db, live_byok_names)
+    }
+
+    #[cfg(test)]
+    fn load_db_only(db: &Database) -> Result<Self, AppError> {
+        Self::load_with_live_byok_names(db, HashSet::new())
+    }
+
+    fn load_with_live_byok_names(
+        db: &Database,
+        live_byok_names: HashSet<String>,
+    ) -> Result<Self, AppError> {
+        let mut cards_by_id = db.get_provider_ids(&AppType::Copilot)?;
+        let rows = db.get_provider_rows(&AppType::Copilot)?;
+        let mut name_counts: HashMap<String, usize> = HashMap::new();
+        let mut name_to_id: HashMap<String, String> = HashMap::new();
+        let mut official_ids: Vec<String> = Vec::new();
+        for (id, provider) in &rows.readable {
+            cards_by_id.insert(id.clone());
+            let trimmed_name = provider.name.trim();
+            if !trimmed_name.is_empty() {
+                *name_counts.entry(trimmed_name.to_string()).or_insert(0) += 1;
+                name_to_id.insert(trimmed_name.to_string(), id.clone());
+            }
+            if provider.category.as_deref() == Some("official") {
+                official_ids.push(id.clone());
+            }
+        }
+        let unique_card_id_by_name = name_to_id
+            .into_iter()
+            .filter(|(name, _)| name_counts.get(name).copied() == Some(1))
+            .collect();
+        let unique_official_card_id = (official_ids.len() == 1).then(|| official_ids.remove(0));
+        Ok(Self {
+            cards_by_id,
+            unique_card_id_by_name,
+            unique_official_card_id,
+            live_byok_names,
+        })
+    }
+
+    pub(crate) fn resolve_byok_candidate(
+        &self,
+        candidate: &str,
+        allow_direct_name: bool,
+    ) -> Option<String> {
+        if self.cards_by_id.contains(candidate) {
+            return Some(candidate.to_string());
+        }
+        if let Some(id) = self.unique_card_id_by_name.get(candidate) {
+            return Some(id.clone());
+        }
+        if allow_direct_name || self.live_byok_names.contains(candidate) {
+            return Some(candidate.to_string());
+        }
+        None
+    }
+
+    pub(crate) fn resolve_official(&self, label: Option<&str>) -> String {
+        if let Some(id) = &self.unique_official_card_id {
+            return id.clone();
+        }
+        label
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .unwrap_or("GitHub Copilot")
+            .to_string()
+    }
+}
+
+/// 从 `session.usage_record` 事件中提取官方 Copilot 元数据（返回官方标签）。
+pub(crate) fn extract_official_copilot_label(usage: &Value) -> Option<String> {
+    let is_byok = usage.get("isByok").and_then(Value::as_bool);
+    let provider = usage.get("provider");
+    let kind = provider
+        .and_then(|p| p.get("kind"))
+        .and_then(Value::as_str)
+        .map(str::trim);
+    let label = provider
+        .and_then(|p| p.get("label"))
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty());
+    if kind.is_some_and(|k| k.eq_ignore_ascii_case("copilot"))
+        || label.is_some()
+        || is_byok == Some(false)
+    {
+        return Some(label.unwrap_or("GitHub Copilot").to_string());
+    }
+    None
+}
 
 /// 会话里换模型的事件带出的新选择。
 fn selection_of(event: &Value) -> Option<&str> {
@@ -100,26 +242,23 @@ fn selection_of(event: &Value) -> Option<&str> {
     }
 }
 
-/// 选中的是 `<卡片 id>/<模型>` 且卡片在库里时归到那张卡。
-fn provider_for_selection(selected: Option<&str>, provider_ids: &HashSet<String>) -> String {
-    selected
-        .and_then(crate::copilot_config::selected_provider_name)
-        .filter(|id| provider_ids.contains(*id))
-        .unwrap_or(SESSION_PROVIDER_ID)
-        .to_string()
-}
-
 struct Record {
     request: String,
     provider_id: String,
     model: String,
+    request_model: String,
     usage: TokenUsage,
     created_ms: i64,
     latency_ms: i64,
     first_token_ms: Option<i64>,
 }
 
-fn record_of(session: &str, event: &Value, provider_id: String) -> Option<Record> {
+fn record_of(
+    session: &str,
+    event: &Value,
+    selected: Option<&str>,
+    resolver: &CopilotProviderResolver,
+) -> Option<Record> {
     if event["type"] != "session.usage_record" {
         return None;
     }
@@ -145,11 +284,34 @@ fn record_of(session: &str, event: &Value, provider_id: String) -> Option<Record
         return None;
     }
     let clamp = |value: u64| value.min(u32::MAX as u64) as u32;
-    let model = usage["model"]
+    let raw_usage_model = usage["model"]
         .as_str()
-        .filter(|model| !model.trim().is_empty())
-        .unwrap_or("unknown")
-        .to_string();
+        .map(str::trim)
+        .filter(|model| !model.is_empty())
+        .unwrap_or("unknown");
+    let (usage_prov, model, usage_explicit) =
+        match parse_session_model_provider(raw_usage_model) {
+            Some((prov, actual_model, explicit)) => {
+                (Some(prov), actual_model.to_string(), explicit)
+            }
+            None => (None, raw_usage_model.to_string(), false),
+        };
+    let request_model = raw_usage_model.to_string();
+    let is_byok = usage.get("isByok").and_then(Value::as_bool);
+    let selected_parsed = selected.and_then(parse_session_model_provider);
+    let byok_candidate = usage_prov
+        .map(|prov| (prov, usage_explicit))
+        .or_else(|| selected_parsed.map(|(prov, _, explicit)| (prov, explicit)));
+    let provider_id = if let Some((cand, explicit)) = byok_candidate {
+        let allow_direct = explicit || usage_prov.is_some() || is_byok == Some(true);
+        resolver
+            .resolve_byok_candidate(cand, allow_direct)
+            .unwrap_or_else(|| SESSION_PROVIDER_ID.to_string())
+    } else if let Some(label) = extract_official_copilot_label(usage) {
+        resolver.resolve_official(Some(&label))
+    } else {
+        SESSION_PROVIDER_ID.to_string()
+    };
     let identity = event["id"]
         .as_str()
         .filter(|id| !id.is_empty())
@@ -182,6 +344,7 @@ fn record_of(session: &str, event: &Value, provider_id: String) -> Option<Record
             message_id: None,
         },
         model,
+        request_model,
         created_ms,
         latency_ms: usage["duration"].as_i64().unwrap_or(0).max(0),
         first_token_ms,
@@ -194,7 +357,7 @@ fn sync_file(
     session: &str,
     key: &str,
     modified: i64,
-    provider_ids: &HashSet<String>,
+    resolver: &CopilotProviderResolver,
 ) -> Result<SessionSyncResult, AppError> {
     let file = fs::File::open(path).map_err(|error| AppError::io(path, error))?;
     let mut reader = BufReader::new(file);
@@ -226,8 +389,7 @@ fn sync_file(
             selected = Some(model.to_string());
             continue;
         }
-        let provider_id = provider_for_selection(selected.as_deref(), provider_ids);
-        if let Some(record) = record_of(session, &event, provider_id) {
+        if let Some(record) = record_of(session, &event, selected.as_deref(), resolver) {
             records.push(record);
         }
     }
@@ -254,7 +416,7 @@ fn sync_file(
             request_id, provider_id, app_type, model, request_model, input_tokens, output_tokens, cache_read_tokens, cache_creation_tokens,
             input_cost_usd, output_cost_usd, cache_read_cost_usd, cache_creation_cost_usd, total_cost_usd,
             latency_ms, first_token_ms, status_code, session_id, provider_type, is_streaming, cost_multiplier, created_at, data_source, input_token_semantics
-        ) VALUES (?1, ?17, 'copilot', ?2, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?15, ?16, 200, ?12, 'copilot_session', 1, '1', ?13, 'copilot_session', ?14)",
+        ) VALUES (?1, ?17, 'copilot', ?2, ?18, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?15, ?16, 200, ?12, 'copilot_session', 1, '1', ?13, 'copilot_session', ?14)",
             rusqlite::params![
                 record.request,
                 record.model,
@@ -272,7 +434,8 @@ fn sync_file(
                 INPUT_TOKEN_SEMANTICS_FRESH,
                 record.latency_ms,
                 record.first_token_ms,
-                record.provider_id
+                record.provider_id,
+                record.request_model
             ],
         )?;
         result.imported += 1;
@@ -472,5 +635,162 @@ mod tests {
         text.push_str(&usage_event("partial", true).to_string());
         fs::write(&path, text).unwrap();
         assert_eq!(sync_sessions(&db, root.path()).unwrap().imported, 0);
+    }
+
+    #[test]
+    #[serial_test::serial]
+    fn copilot_customendpoint_byok_name_match_official_and_pricing_strip() {
+        let _home = crate::test_support::TestHome::new();
+        let _env = crate::test_support::EnvVars::new()
+            .remove("COPILOT_HOME")
+            .remove("COPILOT_PROVIDERS_CONFIG");
+        let db = Database::memory().unwrap();
+        {
+            let conn = db.conn.lock().unwrap();
+            conn.execute(
+                "INSERT OR REPLACE INTO model_pricing (
+                    model_id, display_name, input_cost_per_million, output_cost_per_million,
+                    cache_read_cost_per_million, cache_creation_cost_per_million
+                 ) VALUES ('deepseek-flash', 'DeepSeek Flash', '2.0', '4.0', '0.5', '0')",
+                [],
+            )
+            .unwrap();
+        }
+        // 保存一张按唯一名称匹配的 BYOK 卡与一张官方卡
+        let unique_card = crate::provider::Provider::with_id(
+            "card-uuid-1".into(),
+            "公司提供-其他-李".into(),
+            json!({"provider":{"baseUrl":"https://api.example.com/v1"},"models":[{"id":"deepseek-flash"}]}),
+            None,
+        );
+        db.save_provider(&AppType::Copilot, &unique_card).unwrap();
+
+        let root = tempfile::tempdir().unwrap();
+        write_session(
+            root.path(),
+            &[
+                // 1) customendpoint/<prov>/<model> 且无同名卡 -> 直存供应商名，model 剥离前缀并命中定价
+                json!({"type":"session.start","data":{"selectedModel":"customendpoint/公司提供-其他/deepseek-flash"}}),
+                json!({
+                    "type":"session.usage_record",
+                    "id":"e1",
+                    "timestamp":"2026-12-20T09:00:00.000Z",
+                    "data":{"usage":{
+                        "model":"公司提供-其他/deepseek-flash",
+                        "isByok":true,
+                        "inputTokens":1_000_000,
+                        "outputTokens":500_000,
+                        "cacheReadTokens":0,
+                        "cacheWriteTokens":0
+                    }}
+                }),
+                // 2) 按唯一卡片名称匹配到 card-uuid-1
+                json!({"type":"session.model_change","data":{"newModel":"customendpoint/公司提供-其他-李/deepseek-flash"}}),
+                json!({
+                    "type":"session.usage_record",
+                    "id":"e2",
+                    "timestamp":"2026-12-20T09:01:00.000Z",
+                    "data":{"usage":{
+                        "model":"公司提供-其他-李/deepseek-flash",
+                        "isByok":true,
+                        "inputTokens":1000,
+                        "outputTokens":500,
+                        "cacheReadTokens":0,
+                        "cacheWriteTokens":0
+                    }}
+                }),
+                // 3) 官方 Copilot 会话 -> 无官方卡时归属 "GitHub Copilot"
+                json!({"type":"session.model_change","data":{"newModel":"auto"}}),
+                json!({
+                    "type":"session.usage_record",
+                    "id":"e3",
+                    "timestamp":"2026-12-20T09:02:00.000Z",
+                    "data":{"usage":{
+                        "model":"gpt-6-luna",
+                        "isByok":false,
+                        "provider":{"id":"copilot","kind":"copilot","label":"GitHub Copilot"},
+                        "inputTokens":1000,
+                        "outputTokens":200,
+                        "cacheReadTokens":0,
+                        "cacheWriteTokens":0
+                    }}
+                }),
+            ],
+        );
+        let cursors = crate::services::session_usage::load_sync_cursors(&db).unwrap();
+        assert_eq!(
+            sync_sessions_with_cursors(&db, root.path(), &cursors)
+                .unwrap()
+                .imported,
+            3
+        );
+        let conn = db.conn.lock().unwrap();
+        let mut stmt = conn
+            .prepare(
+                "SELECT request_id, provider_id, model, request_model, total_cost_usd
+                 FROM proxy_request_logs ORDER BY request_id",
+            )
+            .unwrap();
+        let rows: Vec<(String, String, String, String, String)> = stmt
+            .query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?)))
+            .unwrap()
+            .map(Result::unwrap)
+            .collect();
+        assert_eq!(rows[0].1, "公司提供-其他");
+        assert_eq!(rows[0].2, "deepseek-flash");
+        assert_eq!(rows[0].3, "公司提供-其他/deepseek-flash");
+        assert_eq!(rows[0].4.parse::<Decimal>().unwrap(), Decimal::from(4)); // 1M*2 + 0.5M*4 = 4
+        assert_eq!(rows[1].1, "card-uuid-1");
+        assert_eq!(rows[1].2, "deepseek-flash");
+        assert_eq!(rows[2].1, "GitHub Copilot");
+        assert_eq!(rows[2].2, "gpt-6-luna");
+        drop(stmt);
+        drop(conn);
+
+        // 4) 当库中存在唯一官方卡时，新的官方事件归属到该官方卡 ID
+        let mut official_card = crate::provider::Provider::with_id(
+            "official-copilot-card".into(),
+            "GitHub Copilot".into(),
+            json!({}),
+            None,
+        );
+        official_card.category = Some("official".to_string());
+        db.save_provider(&AppType::Copilot, &official_card).unwrap();
+        write_session(
+            root.path(),
+            &[
+                json!({"type":"session.start","data":{"selectedModel":"auto"}}),
+                json!({
+                    "type":"session.usage_record",
+                    "id":"e4",
+                    "timestamp":"2026-12-20T09:03:00.000Z",
+                    "data":{"usage":{
+                        "model":"gpt-6-luna",
+                        "isByok":false,
+                        "provider":{"id":"copilot","kind":"copilot","label":"GitHub Copilot"},
+                        "inputTokens":1000,
+                        "outputTokens":200,
+                        "cacheReadTokens":0,
+                        "cacheWriteTokens":0
+                    }}
+                }),
+            ],
+        );
+        let cursors = crate::services::session_usage::load_sync_cursors(&db).unwrap();
+        assert_eq!(
+            sync_sessions_with_cursors(&db, root.path(), &cursors)
+                .unwrap()
+                .imported,
+            1
+        );
+        let conn = db.conn.lock().unwrap();
+        let pid: String = conn
+            .query_row(
+                "SELECT provider_id FROM proxy_request_logs WHERE request_id = 'copilot:session-1:e4'",
+                [],
+                |r| r.get(0),
+            )
+            .unwrap();
+        assert_eq!(pid, "official-copilot-card");
     }
 }

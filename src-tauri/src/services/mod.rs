@@ -29,6 +29,7 @@ pub mod sql_helpers;
 pub mod stream_check;
 pub mod subscription;
 pub mod subscription_agy;
+pub mod usage_backfill;
 pub mod usage_cache;
 pub(crate) mod usage_http;
 pub mod usage_stats;

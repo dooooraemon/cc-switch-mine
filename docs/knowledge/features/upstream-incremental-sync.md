@@ -59,10 +59,11 @@ related_documents:
   - "./preset-manifest-hot-update.md"
   - "./model-connectivity-probe.md"
   - "./skills-sync-and-resync-conflict.md"
-last_verified: "2026-12-19"
-source_revision: "unavailable"
-verified_by: "文档维护代理（静态核对）"
-verification_scope: "2026-12-19 仅增量静态核对；测试结论引用任务归档，未重跑或进行实机验证"
+  - "./usage-provider-attribution-and-dedup.md"
+last_verified: "2026-12-23"
+source_revision: "91b03cb81+uncommitted"
+verified_by: "project-docs 增量同步（子代理）"
+verification_scope: "2026-12-23 仅核对本次 schema.rs / proxy / services 用量归属改动未破坏本文既有同步边界（新增表与用量归属契约另见专篇）；原上游同步各项能力与审查边界沿用 2026-12-19 归档，未重跑或实机验证"
 invalidated_by:
   - "src-tauri/src/proxy/**"
   - "src-tauri/src/services/**"
@@ -103,7 +104,7 @@ invalidated_by:
 | 导入恢复 | 导入和备份恢复后调用 run_post_import_sync，同步 live、重载设置及数据库全局代理；后置同步失败返回 warning，不等同于导入数据本身失败。 | src-tauri/src/commands/import_export.rs：run_post_import_sync、post_sync_warning_from_result、attach_warning |
 | 工具与窗口 | Windows NVM 路径识别、Scoop shim 对应 app 的升级命令已存在；窗口最低高度为 560，标题仍为 CC Switch Mine。安装目标选择和多源版本回退仍不完整，见下节。 | src-tauri/src/commands/tool_discovery.rs；src-tauri/src/commands/tool_lifecycle_command.rs：scoop_app_from_shim_text、scoop_update_command；src-tauri/tauri.windows.conf.json |
 
-数据库兼容方式是打开库时幂等补缺列：proxy_request_logs.reasoning_effort、pricing_tier 为可空列，session_log_sync.reasoning_effort_synced 默认 0；不能把该实现表述成已验证所有历史数据库的升级、降级兼容性。
+数据库兼容方式是打开库时幂等补缺列：proxy_request_logs.reasoning_effort、pricing_tier 为可空列，session_log_sync.reasoning_effort_synced 默认 0；不能把该实现表述成已验证所有历史数据库的升级、降级兼容性。（2026-12-23 增量复核：`src-tauri/src/database/schema.rs` 另幂等新增 `provider_switch_history` 表与索引且未升级 `SCHEMA_VERSION`，同时 `proxy/**` 与 `services/**` 新增用量统计供应商归属、Antigravity OpenAI/Responses 代理记账与跨源去重、确定性历史回填，详见专篇 [usage-provider-attribution-and-dedup.md](./usage-provider-attribution-and-dedup.md)；本文所述其余同步边界与审查未过审项保持不变。）
 
 ## 3. 必须保留的本地契约
 

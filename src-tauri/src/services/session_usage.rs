@@ -221,6 +221,7 @@ pub(crate) fn notify_sync_result(result: &SessionSyncResult) {
 struct ParsedAssistantUsage {
     message_id: String,
     model: String,
+    requested_model: Option<String>,
     reasoning_effort: Option<String>,
     input_tokens: u32,
     output_tokens: u32,
@@ -585,11 +586,19 @@ pub(crate) fn sync_claude_session_logs(
     // 收集所有 .jsonl 文件
     let jsonl_files = collect_jsonl_files(&projects_dir);
 
+    // 拿数据库锁前一次性读取 Claude Stack key 登记簿，避免每文件重复读 live-state.json。
+    let stack_keys = crate::mode::state::stack(
+        &crate::live::engine::DeviceStore::for_device(),
+        crate::app_config::AppType::Claude.as_str(),
+    )
+    .map(|stack| stack.keys)
+    .unwrap_or_default();
+
     for file_path in &jsonl_files {
         result.files_scanned += 1;
 
         let cursor = cursors.get(file_path.to_string_lossy().as_ref());
-        match sync_single_file(db, file_path, cursor) {
+        match sync_single_file_with_stack_keys(db, file_path, cursor, &stack_keys) {
             Ok(file_sync) => {
                 result.imported += file_sync.imported;
                 result.skipped += file_sync.skipped;
@@ -778,10 +787,21 @@ fn push_committed_tail(tail_buf: &mut Vec<u8>, bytes: &[u8]) {
 /// 只来自外部干预）的处理：截断（游标超过文件大小）与重写（游标边界前
 /// 尾部指纹失配——同尺寸/更大的替换靠 size 检测不出来）都把游标钉到
 /// 当前 EOF、不重放任何旧区间，之后的追加恢复正常增量。
+#[cfg(test)]
 fn sync_single_file(
     db: &Database,
     file_path: &Path,
     cursor: Option<&SyncCursor>,
+) -> Result<ClaudeFileSync, AppError> {
+    let empty_stack_keys = std::collections::BTreeMap::new();
+    sync_single_file_with_stack_keys(db, file_path, cursor, &empty_stack_keys)
+}
+
+fn sync_single_file_with_stack_keys(
+    db: &Database,
+    file_path: &Path,
+    cursor: Option<&SyncCursor>,
+    stack_keys: &std::collections::BTreeMap<String, String>,
 ) -> Result<ClaudeFileSync, AppError> {
     let file_path_str = file_path.to_string_lossy().to_string();
 
@@ -963,6 +983,12 @@ fn sync_single_file(
         let mut parsed = ParsedAssistantUsage {
             message_id: msg_id.clone(),
             reasoning_effort: claude_reasoning_effort(&value),
+            requested_model: value
+                .get("requestedModel")
+                .and_then(|v| v.as_str())
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .map(str::to_owned),
             model: message
                 .get("model")
                 .and_then(|v| v.as_str())
@@ -996,12 +1022,17 @@ fn sync_single_file(
             session_id: current_session_id.clone(),
         };
 
-        // 各流式块共享请求设置；最终块缺字段时保留先前块的强度。
+        // 各流式块共享请求设置；最终块缺字段时保留先前块的强度与请求模型。
         if let Some((existing, _)) = messages.get_mut(&msg_id) {
             if parsed.reasoning_effort.is_none() {
                 parsed.reasoning_effort = existing.reasoning_effort.clone();
             } else if existing.reasoning_effort.is_none() {
                 existing.reasoning_effort = parsed.reasoning_effort.clone();
+            }
+            if parsed.requested_model.is_none() {
+                parsed.requested_model = existing.requested_model.clone();
+            } else if existing.requested_model.is_none() {
+                existing.requested_model = parsed.requested_model.clone();
             }
         }
 
@@ -1108,6 +1139,7 @@ fn sync_single_file(
     // 只在这次持有连接锁的文件事务内复用定价（含未找到的模型）。
     // 下一文件/下一轮新建缓存，事务之间的定价更新或新增立即可见。
     let mut pricing_cache = SessionPricingCache::default();
+    let timeline = crate::database::load_provider_timeline_on_conn(&tx, "claude")?;
 
     for (msg, timing) in messages.values() {
         let request_id = format!(
@@ -1116,7 +1148,15 @@ fn sync_single_file(
             msg.message_id
         );
 
-        match upsert_session_log_entry_on_conn(&tx, &request_id, msg, *timing, &mut pricing_cache) {
+        match upsert_session_log_entry_on_conn_with_attribution(
+            &tx,
+            &request_id,
+            msg,
+            *timing,
+            &mut pricing_cache,
+            stack_keys,
+            &timeline,
+        ) {
             // 补全已有的行也算进 imported：数据变了，界面要跟着刷新
             Ok(SessionRowOutcome::Inserted | SessionRowOutcome::Updated) => imported += 1,
             Ok(SessionRowOutcome::Skipped) => skipped += 1,
@@ -1340,9 +1380,19 @@ impl SessionPricingCache {
 }
 
 /// 一条回复按定价算出来的五项成本：输入、输出、缓存读、缓存写、合计。
+#[cfg(test)]
 fn session_costs(
     conn: &rusqlite::Connection,
     msg: &ParsedAssistantUsage,
+    pricing_cache: &mut SessionPricingCache,
+) -> [String; 5] {
+    session_costs_for_model(conn, msg, &msg.model, pricing_cache)
+}
+
+fn session_costs_for_model(
+    conn: &rusqlite::Connection,
+    msg: &ParsedAssistantUsage,
+    effective_model: &str,
     pricing_cache: &mut SessionPricingCache,
 ) -> [String; 5] {
     let usage = TokenUsage {
@@ -1351,15 +1401,77 @@ fn session_costs(
         cache_read_tokens: msg.cache_read_tokens,
         cache_creation_tokens: msg.cache_creation_tokens,
         cache_creation_1h_tokens: msg.cache_creation_1h_tokens,
-        model: Some(msg.model.clone()),
+        model: Some(effective_model.to_string()),
         message_id: None,
     };
     cost_columns(
         "claude",
         &usage,
-        pricing_cache.get(conn, &msg.model),
+        pricing_cache.get(conn, effective_model),
         Decimal::ONE,
     )
+}
+
+/// 解析 Claude Code 会话消息的供应商归属与有效模型名：
+/// - 优先级 1（`ccs-claude-*` Stack 前缀）：未命中 `stack_keys` 或 `Malformed` 直接归 `"_session"`，
+///   严禁穿透回落时间线；
+/// - 优先级 2（仅 `Decoded::Plain` 无前缀请求）：按 `created_at` 查生效供应商时间线；
+/// - 优先级 3：兜底 `"_session"`。
+fn resolve_claude_session_attribution(
+    msg: &ParsedAssistantUsage,
+    created_at: i64,
+    stack_keys: &std::collections::BTreeMap<String, String>,
+    timeline: &[crate::database::ProviderTimelineEntry],
+) -> (String, String, String) {
+    use crate::app_config::AppType;
+    use crate::mode::stack::{self, Decoded};
+
+    let candidates = [msg.requested_model.as_deref(), Some(msg.model.as_str())];
+    let mut saw_malformed = false;
+    for candidate in candidates.into_iter().flatten() {
+        let trimmed = candidate.trim();
+        match stack::decode(&AppType::Claude, trimmed) {
+            Decoded::Stack { key, model, .. } => {
+                let decoded_clean =
+                    crate::proxy::model_mapper::strip_one_m_suffix_for_upstream(model)
+                        .trim()
+                        .to_string();
+                let effective_model = if matches!(
+                    stack::decode(&AppType::Claude, msg.model.trim()),
+                    Decoded::Plain
+                ) && !msg.model.trim().is_empty()
+                    && !msg.model.trim().eq_ignore_ascii_case("unknown")
+                {
+                    msg.model.clone()
+                } else {
+                    decoded_clean
+                };
+                let provider_id = stack_keys
+                    .get(key)
+                    .cloned()
+                    .unwrap_or_else(|| "_session".to_string());
+                return (effective_model, trimmed.to_string(), provider_id);
+            }
+            Decoded::Malformed => {
+                saw_malformed = true;
+            }
+            Decoded::Plain | Decoded::Code(_) => {}
+        }
+    }
+
+    let request_model = msg
+        .requested_model
+        .clone()
+        .unwrap_or_else(|| msg.model.clone());
+    if saw_malformed {
+        return (msg.model.clone(), request_model, "_session".to_string());
+    }
+
+    let provider_id = crate::database::resolve_provider_at(timeline, created_at)
+        .filter(|entry| !entry.provider_id.is_empty())
+        .map(|entry| entry.provider_id.clone())
+        .unwrap_or_else(|| "_session".to_string());
+    (msg.model.clone(), request_model, provider_id)
 }
 
 /// 五个金额列（输入、输出、缓存读、缓存写、合计）。查不到价格的全记 "0"，
@@ -1397,6 +1509,7 @@ fn refresh_session_log_entry_on_conn(
     conn: &rusqlite::Connection,
     request_id: &str,
     msg: &ParsedAssistantUsage,
+    effective_model: &str,
     timing: Option<EstimatedTiming>,
     stored: &StoredSessionRow,
     dedup_key: &DedupKey,
@@ -1449,7 +1562,7 @@ fn refresh_session_log_entry_on_conn(
     }
 
     let [input_cost, output_cost, cache_read_cost, cache_creation_cost, total_cost] =
-        session_costs(conn, msg, pricing_cache);
+        session_costs_for_model(conn, msg, effective_model, pricing_cache);
     conn.execute(
         "UPDATE proxy_request_logs SET
             input_tokens = ?1, output_tokens = ?2, cache_read_tokens = ?3,
@@ -1481,12 +1594,34 @@ fn refresh_session_log_entry_on_conn(
 ///
 /// 调用方持有连接锁（通常在事务内）。`timing` 是按日志时间戳估出来的
 /// 请求耗时（含首字等待）和首字时间，估不出来传 None。
+#[cfg(test)]
 fn upsert_session_log_entry_on_conn(
     conn: &rusqlite::Connection,
     request_id: &str,
     msg: &ParsedAssistantUsage,
     timing: Option<EstimatedTiming>,
     pricing_cache: &mut SessionPricingCache,
+) -> Result<SessionRowOutcome, AppError> {
+    let timeline = crate::database::load_provider_timeline_on_conn(conn, "claude")?;
+    upsert_session_log_entry_on_conn_with_attribution(
+        conn,
+        request_id,
+        msg,
+        timing,
+        pricing_cache,
+        &std::collections::BTreeMap::new(),
+        &timeline,
+    )
+}
+
+fn upsert_session_log_entry_on_conn_with_attribution(
+    conn: &rusqlite::Connection,
+    request_id: &str,
+    msg: &ParsedAssistantUsage,
+    timing: Option<EstimatedTiming>,
+    pricing_cache: &mut SessionPricingCache,
+    stack_keys: &std::collections::BTreeMap<String, String>,
+    timeline: &[crate::database::ProviderTimelineEntry],
 ) -> Result<SessionRowOutcome, AppError> {
     let created_at = msg
         .timestamp
@@ -1503,10 +1638,13 @@ fn upsert_session_log_entry_on_conn(
                 .unwrap_or(0)
         });
 
+    let (effective_model, request_model, provider_id) =
+        resolve_claude_session_attribution(msg, created_at, stack_keys, timeline);
+
     let dedup_key = DedupKey {
         app_type: "claude",
         data_source: "session_log",
-        model: &msg.model,
+        model: &effective_model,
         input_tokens: msg.input_tokens,
         output_tokens: msg.output_tokens,
         cache_read_tokens: msg.cache_read_tokens,
@@ -1518,6 +1656,7 @@ fn upsert_session_log_entry_on_conn(
             conn,
             request_id,
             msg,
+            &effective_model,
             timing,
             &stored,
             &dedup_key,
@@ -1529,7 +1668,7 @@ fn upsert_session_log_entry_on_conn(
     }
 
     let [input_cost, output_cost, cache_read_cost, cache_creation_cost, total_cost] =
-        session_costs(conn, msg, pricing_cache);
+        session_costs_for_model(conn, msg, &effective_model, pricing_cache);
 
     let inserted_rows = conn
         .execute(
@@ -1542,10 +1681,10 @@ fn upsert_session_log_entry_on_conn(
         ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?18, ?19, ?20, ?21, ?22, ?23, ?24, ?25)",
             rusqlite::params![
                 request_id,
-                "_session",         // provider_id: 标记为会话来源
+                provider_id,
                 "claude",           // app_type
-                msg.model,
-                msg.model,          // request_model = model
+                effective_model,
+                request_model,
                 msg.input_tokens,
                 msg.output_tokens,
                 msg.cache_read_tokens,
@@ -1593,6 +1732,7 @@ mod tests {
         ParsedAssistantUsage {
             message_id: "pricing-test".to_string(),
             model: model.to_string(),
+            requested_model: None,
             input_tokens: 100,
             output_tokens: 20,
             cache_read_tokens: 10,
@@ -1884,6 +2024,7 @@ mod tests {
         // 中间条目（无 stop_reason）
         let intermediate = ParsedAssistantUsage {
             reasoning_effort: None,
+            requested_model: None,
             message_id: "msg_1".to_string(),
             model: "claude-opus-4-6".to_string(),
             input_tokens: 3,
@@ -1900,6 +2041,7 @@ mod tests {
         // 最终条目（有 stop_reason）
         let final_entry = ParsedAssistantUsage {
             reasoning_effort: None,
+            requested_model: None,
             message_id: "msg_1".to_string(),
             model: "claude-opus-4-6".to_string(),
             input_tokens: 3,
@@ -1953,6 +2095,7 @@ mod tests {
 
         let msg = ParsedAssistantUsage {
             reasoning_effort: None,
+            requested_model: None,
             message_id: "msg_1".to_string(),
             model: "claude-sonnet-4-5".to_string(),
             input_tokens: 100,
@@ -2021,6 +2164,7 @@ mod tests {
         let msg = ParsedAssistantUsage {
             message_id: "msg_rewritten_1".to_string(),
             model: "claude-fable-5".to_string(),
+            requested_model: None,
             input_tokens: 100,
             output_tokens: 20,
             cache_read_tokens: 10,
@@ -3204,6 +3348,164 @@ mod tests {
         assert_eq!(count, 1);
         drop(conn);
 
+        fs::remove_dir_all(&tmp).ok();
+        Ok(())
+    }
+
+    #[test]
+    #[serial_test::serial]
+    fn claude_stack_requested_model_no_fallthrough_and_timeline_attribution() -> Result<(), AppError>
+    {
+        let _home = crate::test_support::TestHome::new();
+        let store = crate::live::engine::DeviceStore::for_device();
+        crate::mode::state::update(&store, |live| {
+            let entry = live.apps.entry("claude".to_string()).or_default();
+            entry
+                .stack
+                .keys
+                .insert("ds".to_string(), "provider-stack-ds".to_string());
+        })?;
+
+        let db = Database::memory()?;
+        {
+            let conn = lock_conn!(db.conn);
+            conn.execute(
+                "INSERT OR REPLACE INTO model_pricing (
+                    model_id, display_name, input_cost_per_million, output_cost_per_million,
+                    cache_read_cost_per_million, cache_creation_cost_per_million
+                 ) VALUES ('deepseek-flash', 'DeepSeek Flash', '2.0', '4.0', '0', '0')",
+                [],
+            )?;
+        }
+        // 时间线：t=2000 切 A，t=3000 切 B；t=1500 早于基线保持 _session
+        db.record_provider_switch("claude", Some("provider-a"), "direct", 2000)?;
+        db.record_provider_switch("claude", Some("provider-b"), "direct", 3000)?;
+
+        let (tmp, file) = temp_session_file();
+        // 1) 流式多块：首块带 requestedModel = ccs-claude-ds--deepseek-flash[1m]，终块缺 requestedModel -> 双向补全并归属 provider-stack-ds，model 清洗为 deepseek-flash
+        // 2) 未知 key：ccs-claude-unknown--deepseek-flash 在 t=2500 -> 绝不穿透到 provider-a，必须归 _session
+        // 3) Malformed：ccs-claude-bad 在 t=2500 -> 绝不穿透，必须归 _session
+        // 4) 普通请求：t=1500（基线前）->_session；t=2500 -> provider-a；t=3500 -> provider-b
+        let lines = [
+            serde_json::json!({
+                "type": "assistant",
+                "sessionId": "s1",
+                "requestedModel": "ccs-claude-ds--deepseek-flash[1m]",
+                "timestamp": "1970-01-01T00:41:40Z",
+                "message": {
+                    "id": "msg_stack_hit",
+                    "model": "ccs-claude-ds--deepseek-flash",
+                    "stop_reason": null,
+                    "usage": { "input_tokens": 1_000_000, "output_tokens": 5 }
+                }
+            })
+            .to_string(),
+            serde_json::json!({
+                "type": "assistant",
+                "sessionId": "s1",
+                "timestamp": "1970-01-01T00:41:41Z",
+                "message": {
+                    "id": "msg_stack_hit",
+                    "model": "ccs-claude-ds--deepseek-flash",
+                    "stop_reason": "end_turn",
+                    "usage": { "input_tokens": 1_000_000, "output_tokens": 500_000 }
+                }
+            })
+            .to_string(),
+            serde_json::json!({
+                "type": "assistant",
+                "sessionId": "s1",
+                "requestedModel": "ccs-claude-unknown--deepseek-flash",
+                "timestamp": "1970-01-01T00:41:40Z",
+                "message": {
+                    "id": "msg_stack_miss",
+                    "model": "deepseek-flash",
+                    "stop_reason": "end_turn",
+                    "usage": { "input_tokens": 100, "output_tokens": 10 }
+                }
+            })
+            .to_string(),
+            serde_json::json!({
+                "type": "assistant",
+                "sessionId": "s1",
+                "requestedModel": "ccs-claude-bad",
+                "timestamp": "1970-01-01T00:41:40Z",
+                "message": {
+                    "id": "msg_stack_malformed",
+                    "model": "claude-sonnet-4-5",
+                    "stop_reason": "end_turn",
+                    "usage": { "input_tokens": 100, "output_tokens": 10 }
+                }
+            })
+            .to_string(),
+            serde_json::json!({
+                "type": "assistant",
+                "sessionId": "s1",
+                "timestamp": "1970-01-01T00:25:00Z",
+                "message": {
+                    "id": "msg_before_baseline",
+                    "model": "claude-sonnet-4-5",
+                    "stop_reason": "end_turn",
+                    "usage": { "input_tokens": 100, "output_tokens": 10 }
+                }
+            })
+            .to_string(),
+            serde_json::json!({
+                "type": "assistant",
+                "sessionId": "s1",
+                "timestamp": "1970-01-01T00:41:40Z",
+                "message": {
+                    "id": "msg_at_a",
+                    "model": "claude-sonnet-4-5",
+                    "stop_reason": "end_turn",
+                    "usage": { "input_tokens": 100, "output_tokens": 10 }
+                }
+            })
+            .to_string(),
+            serde_json::json!({
+                "type": "assistant",
+                "sessionId": "s1",
+                "timestamp": "1970-01-01T00:58:20Z",
+                "message": {
+                    "id": "msg_at_b",
+                    "model": "claude-sonnet-4-5",
+                    "stop_reason": "end_turn",
+                    "usage": { "input_tokens": 100, "output_tokens": 10 }
+                }
+            })
+            .to_string(),
+        ];
+        fs::write(&file, format!("{}\n", lines.join("\n"))).unwrap();
+
+        let stack_keys =
+            crate::mode::state::stack(&store, crate::app_config::AppType::Claude.as_str())
+                .map(|stack| stack.keys)
+                .unwrap_or_default();
+        let synced = sync_single_file_with_stack_keys(&db, &file, None, &stack_keys)?;
+        assert_eq!(synced.imported, 6);
+
+        let conn = lock_conn!(db.conn);
+        let query = |msg_id: &str| -> (String, String, String, String) {
+            conn.query_row(
+                "SELECT provider_id, model, request_model, total_cost_usd
+                 FROM proxy_request_logs WHERE request_id = ?1",
+                [format!("session:{msg_id}")],
+                |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)),
+            )
+            .unwrap()
+        };
+        let stack_hit = query("msg_stack_hit");
+        assert_eq!(stack_hit.0, "provider-stack-ds");
+        assert_eq!(stack_hit.1, "deepseek-flash");
+        assert_eq!(stack_hit.2, "ccs-claude-ds--deepseek-flash[1m]");
+        assert_eq!(stack_hit.3.parse::<Decimal>().unwrap(), Decimal::from(4));
+
+        assert_eq!(query("msg_stack_miss").0, "_session");
+        assert_eq!(query("msg_stack_malformed").0, "_session");
+        assert_eq!(query("msg_before_baseline").0, "_session");
+        assert_eq!(query("msg_at_a").0, "provider-a");
+        assert_eq!(query("msg_at_b").0, "provider-b");
+        drop(conn);
         fs::remove_dir_all(&tmp).ok();
         Ok(())
     }

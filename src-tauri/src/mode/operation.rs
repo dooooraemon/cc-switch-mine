@@ -445,6 +445,25 @@ pub fn commit_target(
     if let Some(mode) = &target.state {
         mirror_proxy_flag(db, app, mode.is_proxy())?;
     }
+    if let Ok(app_type) = app.parse::<crate::app_config::AppType>() {
+        if !app_type.spec().additive {
+            match crate::database::resolve_effective_timeline_state(db, store, &app_type) {
+                Ok((in_use, mode_str)) => {
+                    if let Err(err) = db.record_provider_switch(
+                        app,
+                        in_use.as_deref(),
+                        mode_str,
+                        chrono::Utc::now().timestamp(),
+                    ) {
+                        log::warn!("[{app}] 记录供应商切换时间线失败: {err}");
+                    }
+                }
+                Err(err) => {
+                    log::warn!("[{app}] 解析生效供应商时间线状态失败: {err}");
+                }
+            }
+        }
+    }
     Ok(())
 }
 
