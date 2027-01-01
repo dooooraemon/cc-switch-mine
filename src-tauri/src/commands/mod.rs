@@ -96,4 +96,4 @@ pub(crate) use misc::tool_process::{
     detected_tool_command, is_safe_tool_command_arg, locate_detected_tool,
     run_detected_tool_command_with_timeout, terminate_child_tree, AGY_CONFIG_DIR_ENV,
 };
-pub(crate) use misc::tool_version::local_tool_version;
+pub(crate) use misc::tool_version::{extract_version, local_tool_version};

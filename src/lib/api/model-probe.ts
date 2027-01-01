@@ -14,6 +14,8 @@ export interface ProbeModelsForConfigParams {
   baseUrl: string;
   apiKey: string;
   models: string[];
+  appType?: AppId;
+  impersonateClaudeCode?: boolean;
   apiFormat?: string;
   isFullUrl?: boolean;
   apiKeyField?: string;
@@ -38,6 +40,8 @@ export async function probeModelsForConfig(
     baseUrl: params.baseUrl,
     apiKey: params.apiKey,
     models: params.models,
+    appType: params.appType,
+    impersonateClaudeCode: params.impersonateClaudeCode,
     apiFormat: params.apiFormat,
     isFullUrl: params.isFullUrl,
     apiKeyField: params.apiKeyField,

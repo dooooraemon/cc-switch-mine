@@ -554,7 +554,7 @@ fn is_shell_command_missing(err: &str, tool: &str) -> bool {
 }
 
 /// 从版本输出中提取纯版本号
-pub(super) fn extract_version(raw: &str) -> String {
+pub(crate) fn extract_version(raw: &str) -> String {
     VERSION_RE
         .find(raw)
         .map(|m| m.as_str().to_string())

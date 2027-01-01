@@ -66,6 +66,7 @@ pub(super) fn validate_codex_official_authorization(
 /// Claude Code client fingerprint (used for Codex→Anthropic emulation to pass a
 /// gateway's "Claude Code only" check).
 pub(super) const CLAUDE_CODE_USER_AGENT: &str = "claude-cli/1.0.119 (external, cli)";
+pub(crate) const CLAUDE_CODE_BETA: &str = "claude-code-20250219";
 
 pub(super) fn is_codex_client_fingerprint_header(key_str: &str) -> bool {
     matches!(
@@ -342,7 +343,6 @@ pub(super) fn anthropic_beta_value(
     codex_anthropic_one_m: bool,
 ) -> Option<String> {
     if should_send_anthropic_headers {
-        const CLAUDE_CODE_BETA: &str = "claude-code-20250219";
         Some(if let Some(beta) = headers.get("anthropic-beta") {
             if let Ok(beta_str) = beta.to_str() {
                 if beta_str.contains(CLAUDE_CODE_BETA) {
@@ -361,7 +361,7 @@ pub(super) fn anthropic_beta_value(
         // model injects the context-1m marker.
         let mut betas: Vec<&str> = Vec::new();
         if codex_impersonate_claude_code {
-            betas.push("claude-code-20250219");
+            betas.push(CLAUDE_CODE_BETA);
         }
         if codex_anthropic_one_m {
             betas.push("context-1m-2025-08-07");

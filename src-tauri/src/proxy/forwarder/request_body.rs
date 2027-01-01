@@ -133,7 +133,7 @@ pub(super) fn apply_native_responses_request_compat(
     Ok(changed)
 }
 
-pub(super) const CLAUDE_CODE_SYSTEM_IDENTITY: &str =
+pub(crate) const CLAUDE_CODE_SYSTEM_IDENTITY: &str =
     "You are Claude Code, Anthropic's official CLI for Claude.";
 
 /// Insert the Claude Code identity as the first line before the `system` field in

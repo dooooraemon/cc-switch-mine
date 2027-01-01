@@ -875,6 +875,7 @@ export function ClaudeFormFields({
                 ? () => ({
                     baseUrl,
                     apiKey,
+                    appType: "claude",
                     apiFormat,
                     isFullUrl,
                     apiKeyField,
@@ -988,6 +989,7 @@ export function ClaudeFormFields({
                       ? () => ({
                           baseUrl,
                           apiKey,
+                          appType: "claude",
                           apiFormat,
                           isFullUrl,
                           apiKeyField,

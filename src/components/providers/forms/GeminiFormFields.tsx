@@ -225,6 +225,7 @@ export function GeminiFormFields({
                   getProbeConfig={() => ({
                     baseUrl: baseUrl.trim(),
                     apiKey,
+                    appType: appId,
                     apiFormat: "gemini_native",
                   })}
                   configuredModelIds={model.trim() ? [model.trim()] : []}

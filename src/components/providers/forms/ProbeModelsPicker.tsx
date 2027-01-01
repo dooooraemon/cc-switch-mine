@@ -16,6 +16,7 @@ import {
   probeModelsForConfig,
   type ModelProbeResult,
 } from "@/lib/api/model-probe";
+import type { AppId } from "@/lib/api/types";
 import { toast } from "@/lib/toast";
 import { extractErrorMessage } from "@/utils/errorUtils";
 import { cn } from "@/lib/utils";
@@ -23,6 +24,8 @@ import { cn } from "@/lib/utils";
 export interface ProbeConfigSnapshot {
   baseUrl: string;
   apiKey: string;
+  appType?: AppId;
+  impersonateClaudeCode?: boolean;
   apiFormat?: string;
   isFullUrl?: boolean;
   apiKeyField?: string;
@@ -231,6 +234,8 @@ function ProbeModelsPickerBody({
         baseUrl: cfg.baseUrl,
         apiKey: cfg.apiKey,
         models: targets,
+        appType: cfg.appType,
+        impersonateClaudeCode: cfg.impersonateClaudeCode,
         apiFormat: cfg.apiFormat,
         isFullUrl: cfg.isFullUrl,
         apiKeyField: cfg.apiKeyField,

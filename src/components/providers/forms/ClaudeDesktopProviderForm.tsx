@@ -1236,9 +1236,16 @@ export function ClaudeDesktopProviderForm({
           getProbeConfig={() => ({
             baseUrl: baseUrl.trim(),
             apiKey: apiKey.trim(),
+            appType: "claude-desktop",
             apiFormat,
             isFullUrl,
             apiKeyField,
+            customUserAgent: supportsRequestOverrides
+              ? customUserAgent
+              : undefined,
+            requestHeaders: supportsRequestOverrides
+              ? modelFetchRequestHeaders(headersOverride)
+              : undefined,
           })}
           configuredModelIds={routes
             .map((r) => ((mode === "proxy" ? r.model : r.route) ?? "").trim())

@@ -32,6 +32,8 @@ pub async fn probe_models_for_config(
     base_url: String,
     api_key: String,
     models: Vec<String>,
+    app_type: Option<String>,
+    impersonate_claude_code: Option<bool>,
     api_format: Option<String>,
     is_full_url: Option<bool>,
     api_key_field: Option<String>,
@@ -41,6 +43,12 @@ pub async fn probe_models_for_config(
     timeout_secs: Option<u64>,
 ) -> Result<Vec<ModelProbeResult>, String> {
     let protocol = ProbeProtocol::parse(api_format.as_deref())?;
+    let parsed_app_type = parse_optional_app_type(app_type.as_deref())?;
+    let client_profile = model_probe::resolve_probe_client_profile(
+        parsed_app_type.as_ref(),
+        protocol,
+        impersonate_claude_code.unwrap_or(false),
+    );
     let user_agent = crate::provider::parse_custom_user_agent(custom_user_agent.as_deref())
         .ok()
         .flatten();
@@ -49,6 +57,7 @@ pub async fn probe_models_for_config(
             base_url: &base_url,
             api_key: &api_key,
             protocol,
+            client_profile,
             is_full_url: is_full_url.unwrap_or(false),
             api_key_field: api_key_field.as_deref(),
             custom_user_agent: user_agent,
@@ -80,6 +89,7 @@ pub async fn probe_provider_models(
 
     let extracted = extract_provider_probe_target(&app_type, provider)?;
     let protocol = ProbeProtocol::parse(Some(&extracted.api_format))?;
+    let client_profile = resolve_provider_probe_client_profile(&app_type, provider, protocol);
     let user_agent = provider
         .meta
         .as_ref()
@@ -93,23 +103,14 @@ pub async fn probe_provider_models(
         .meta
         .as_ref()
         .and_then(|meta| meta.api_key_field.as_deref());
-    let request_headers: Option<BTreeMap<String, String>> = provider
-        .meta
-        .as_ref()
-        .and_then(|meta| meta.local_proxy_request_overrides.as_ref())
-        .filter(|ov| !ov.headers.is_empty())
-        .map(|ov| {
-            ov.headers
-                .iter()
-                .map(|(k, v)| (k.clone(), v.clone()))
-                .collect()
-        });
+    let request_headers = merge_provider_probe_headers(&app_type, provider);
 
     model_probe::probe_models(
         ModelProbeConfig {
             base_url: &extracted.base_url,
             api_key: &extracted.api_key,
             protocol,
+            client_profile,
             is_full_url,
             api_key_field,
             custom_user_agent: user_agent,
@@ -120,6 +121,57 @@ pub async fn probe_provider_models(
         &models,
     )
     .await
+}
+
+fn resolve_provider_probe_client_profile(
+    app_type: &AppType,
+    provider: &Provider,
+    protocol: ProbeProtocol,
+) -> model_probe::ProbeClientProfile {
+    let impersonate_claude_code = provider
+        .meta
+        .as_ref()
+        .and_then(|meta| meta.impersonate_claude_code)
+        .unwrap_or(false);
+    model_probe::resolve_probe_client_profile(Some(app_type), protocol, impersonate_claude_code)
+}
+
+fn parse_optional_app_type(raw: Option<&str>) -> Result<Option<AppType>, String> {
+    let Some(trimmed) = raw.map(str::trim).filter(|s| !s.is_empty()) else {
+        return Ok(None);
+    };
+    trimmed
+        .parse::<AppType>()
+        .map(Some)
+        .map_err(|e: AppError| e.to_string())
+}
+
+fn merge_provider_probe_headers(
+    app_type: &AppType,
+    provider: &Provider,
+) -> Option<BTreeMap<String, String>> {
+    let mut merged: BTreeMap<String, String> = provider
+        .meta
+        .as_ref()
+        .and_then(|meta| meta.local_proxy_request_overrides.as_ref())
+        .map(|ov| {
+            ov.headers
+                .iter()
+                .map(|(k, v)| (k.clone(), v.clone()))
+                .collect()
+        })
+        .unwrap_or_default();
+
+    if *app_type == AppType::Agy {
+        for (name, raw_value) in
+            crate::live::project::agy::row_custom_headers(&provider.settings_config)
+        {
+            merged.retain(|existing, _| !existing.eq_ignore_ascii_case(&name));
+            merged.insert(name, raw_value);
+        }
+    }
+
+    (!merged.is_empty()).then_some(merged)
 }
 
 struct ExtractedProbeTarget {
@@ -344,5 +396,203 @@ mod tests {
         assert_eq!(responses_target.api_format, "openai_responses");
         assert_eq!(responses_target.base_url, "https://ag.fbox360.com/v1/codex");
         assert_eq!(responses_target.api_key, "k3");
+    }
+
+    #[test]
+    fn parse_optional_app_type_handles_empty_valid_and_invalid() {
+        assert_eq!(parse_optional_app_type(None).unwrap(), None);
+        assert_eq!(parse_optional_app_type(Some("")).unwrap(), None);
+        assert_eq!(parse_optional_app_type(Some("   ")).unwrap(), None);
+        assert_eq!(
+            parse_optional_app_type(Some("claude")).unwrap(),
+            Some(AppType::Claude)
+        );
+        assert_eq!(
+            parse_optional_app_type(Some("claude-desktop")).unwrap(),
+            Some(AppType::ClaudeDesktop)
+        );
+        assert_eq!(
+            parse_optional_app_type(Some("codex")).unwrap(),
+            Some(AppType::Codex)
+        );
+        assert_eq!(
+            parse_optional_app_type(Some(" agy ")).unwrap(),
+            Some(AppType::Agy)
+        );
+        assert!(parse_optional_app_type(Some("unknown")).is_err());
+    }
+
+    #[test]
+    fn merge_provider_probe_headers_prioritizes_agy_custom_headers_case_insensitively() {
+        let mut overrides = std::collections::HashMap::new();
+        overrides.insert("User-Agent".to_string(), "override-ua/1.0".to_string());
+        overrides.insert("X-Override".to_string(), "from-meta".to_string());
+
+        let mut provider = Provider::with_id(
+            "agy-p".into(),
+            "Agy".into(),
+            json!({
+                "gateway": {
+                    "customHeaders": {
+                        "user-agent": "agy-row-ua/2.0",
+                        "X-Agy-Token": "agy-secret-token"
+                    }
+                }
+            }),
+            None,
+        );
+        provider.meta = Some(ProviderMeta {
+            local_proxy_request_overrides: Some(crate::provider::LocalProxyRequestOverrides {
+                headers: overrides,
+                body: None,
+            }),
+            ..Default::default()
+        });
+
+        let agy_merged = merge_provider_probe_headers(&AppType::Agy, &provider).unwrap();
+        assert_eq!(agy_merged.len(), 3);
+        assert_eq!(agy_merged.get("user-agent").unwrap(), "agy-row-ua/2.0");
+        assert!(!agy_merged.contains_key("User-Agent"));
+        assert_eq!(agy_merged.get("X-Override").unwrap(), "from-meta");
+        assert_eq!(agy_merged.get("X-Agy-Token").unwrap(), "agy-secret-token");
+
+        // 非 Agy 仅保留 local_proxy_request_overrides
+        let claude_merged = merge_provider_probe_headers(&AppType::Claude, &provider).unwrap();
+        assert_eq!(claude_merged.len(), 2);
+        assert_eq!(claude_merged.get("User-Agent").unwrap(), "override-ua/1.0");
+        assert!(!claude_merged.contains_key("X-Agy-Token"));
+
+        let empty = Provider::with_id("e".into(), "Empty".into(), json!({}), None);
+        assert_eq!(merge_provider_probe_headers(&AppType::Agy, &empty), None);
+    }
+
+    #[tokio::test]
+    async fn agy_custom_header_secret_is_redacted_in_probe_error_summary() {
+        use axum::{http::StatusCode, routing::post, Json, Router};
+        use tokio::net::TcpListener;
+
+        let secret = "agy-row-secret-xyz987";
+        let secret_for_srv = secret.to_string();
+        let app = Router::new().route(
+            "/v1/chat/completions",
+            post(move || {
+                let s = secret_for_srv.clone();
+                async move {
+                    (
+                        StatusCode::UNAUTHORIZED,
+                        Json(json!({ "error": { "message": format!("bad token {s}") } })),
+                    )
+                }
+            }),
+        );
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let server = tokio::spawn(async move {
+            let _ = axum::serve(listener, app).await;
+        });
+
+        let provider = Provider::with_id(
+            "agy-sec".into(),
+            "AgySec".into(),
+            json!({
+                "gateway": {
+                    "customHeaders": {
+                        "X-Agy-Token": secret
+                    }
+                }
+            }),
+            None,
+        );
+        let headers = merge_provider_probe_headers(&AppType::Agy, &provider);
+        let base_url = format!("http://{addr}");
+        let identity = model_probe::ResolvedClientIdentity {
+            profile: model_probe::ProbeClientProfile::Antigravity,
+            version: "1.0.0".to_string(),
+            session_id: None,
+        };
+        let results = model_probe::probe_models_with_identity(
+            ModelProbeConfig {
+                base_url: &base_url,
+                api_key: "",
+                protocol: ProbeProtocol::OpenAiChat,
+                client_profile: model_probe::ProbeClientProfile::Antigravity,
+                is_full_url: false,
+                api_key_field: None,
+                custom_user_agent: None,
+                request_headers: headers.as_ref(),
+                concurrency: 1,
+                timeout_secs: 5,
+            },
+            &["gpt-4o".to_string()],
+            &identity,
+        )
+        .await
+        .unwrap();
+
+        assert_eq!(results.len(), 1);
+        assert!(!results[0].success);
+        assert!(results[0].message.contains("[REDACTED]"));
+        assert!(!results[0].message.contains(secret));
+
+        server.abort();
+    }
+
+    #[test]
+    fn resolve_provider_probe_client_profile_reads_impersonate_flag() {
+        let mut codex_impersonate =
+            Provider::with_id("c-imp".into(), "CodexImp".into(), json!({}), None);
+        codex_impersonate.meta = Some(ProviderMeta {
+            impersonate_claude_code: Some(true),
+            ..Default::default()
+        });
+        assert_eq!(
+            resolve_provider_probe_client_profile(
+                &AppType::Codex,
+                &codex_impersonate,
+                ProbeProtocol::Anthropic
+            ),
+            model_probe::ProbeClientProfile::ClaudeCode
+        );
+        assert_eq!(
+            resolve_provider_probe_client_profile(
+                &AppType::Codex,
+                &codex_impersonate,
+                ProbeProtocol::OpenAiResponses
+            ),
+            model_probe::ProbeClientProfile::CodexCli
+        );
+
+        let mut codex_explicit_off =
+            Provider::with_id("c-off".into(), "CodexOff".into(), json!({}), None);
+        codex_explicit_off.meta = Some(ProviderMeta {
+            impersonate_claude_code: Some(false),
+            ..Default::default()
+        });
+        assert_eq!(
+            resolve_provider_probe_client_profile(
+                &AppType::Codex,
+                &codex_explicit_off,
+                ProbeProtocol::Anthropic
+            ),
+            model_probe::ProbeClientProfile::CodexCli
+        );
+        assert_eq!(
+            resolve_provider_probe_client_profile(
+                &AppType::Codex,
+                &codex_explicit_off,
+                ProbeProtocol::OpenAiResponses
+            ),
+            model_probe::ProbeClientProfile::CodexCli
+        );
+
+        let codex_default = Provider::with_id("c-def".into(), "CodexDef".into(), json!({}), None);
+        assert_eq!(
+            resolve_provider_probe_client_profile(
+                &AppType::Codex,
+                &codex_default,
+                ProbeProtocol::Anthropic
+            ),
+            model_probe::ProbeClientProfile::CodexCli
+        );
     }
 }

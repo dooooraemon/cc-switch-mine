@@ -1234,6 +1234,8 @@ export function CodexFormFields({
           getProbeConfig={() => ({
             baseUrl: codexBaseUrl,
             apiKey: codexApiKey,
+            appType: "codex",
+            impersonateClaudeCode,
             apiFormat,
             isFullUrl,
             customUserAgent,
